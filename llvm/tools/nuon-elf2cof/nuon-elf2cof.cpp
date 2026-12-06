@@ -6,13 +6,18 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Writes the big-endian COFF used by the VM Labs NUON tools from a relocatable
-// NUON ELF object:
+// Writes the big-endian COFF used by the VM Labs NUON tools from a NUON ELF
+// file:
 //
-// * by default a relocatable object (magic $0121) for the VM Labs linker;
-// * with --executable, an executable (magic $0120) that the NUON BIOS, the
-//   VM Labs debugger and the Nuance emulator load directly. Every section
-//   must then have a run address (.origin) and no relocations may remain.
+// * from a relocatable object, by default a relocatable object (magic $0121)
+//   for the VM Labs linker;
+// * from a relocatable object with --executable, an executable (magic $0120)
+//   that the NUON BIOS, the VM Labs debugger and the Nuance emulator load
+//   directly. Every section must then have a run address (.origin) and no
+//   relocations may remain;
+// * from a linked executable (from ld.lld or nuon-ld), an executable. Each
+//   section's run address is its ELF address and its load address comes from
+//   the program header that loads it.
 //
 // The layout follows what the VM Labs assembler, llama, writes: 44-byte
 // section headers, 14-byte relocations that carry their addend, 18-byte
@@ -52,6 +57,10 @@ static cl::opt<bool>
                cl::desc("Write an executable COFF file (every section needs "
                         "an .origin and no relocations may remain)"),
                cl::cat(Category));
+static cl::opt<unsigned>
+    MPE("mpe",
+        cl::desc("MPE recorded in a linked executable's header (default 3)"),
+        cl::init(3), cl::cat(Category));
 
 namespace {
 
@@ -79,6 +88,7 @@ enum : uint16_t { T_LABEL = 4, T_EQUATE = 5 };
 struct OutSection {
   std::string Name;
   uint32_t VAddr = 0;
+  uint32_t PAddr = 0; // load address, in executables
   uint32_t Flags = 0;
   bool HasOrigin = false;
   bool NoBits = false;
@@ -112,10 +122,13 @@ class Converter {
   // ELF symbol index -> COFF symbol index.
   DenseMap<uint64_t, uint32_t> SymbolMap;
   StringMap<uint32_t> Origins;
+  // The input is a linked executable rather than a relocatable object.
+  bool Linked;
   bool HadError = false;
 
 public:
-  explicit Converter(const ELFObjectFile<ELF32BE> &Obj) : Obj(Obj) {}
+  explicit Converter(const ELFObjectFile<ELF32BE> &Obj)
+      : Obj(Obj), Linked(Obj.getELFFile().getHeader().e_type == ELF::ET_EXEC) {}
   bool run(raw_ostream &OS);
 
 private:
@@ -124,6 +137,7 @@ private:
     HadError = true;
   }
   void collectOrigins();
+  uint32_t loadAddress(const ELFSectionRef &Sec);
   void collectSections();
   void collectSymbols();
   void collectRelocations();
@@ -155,6 +169,25 @@ void Converter::collectOrigins() {
   }
 }
 
+// The load address of a section of a linked executable: where the program
+// header that covers it puts it.
+uint32_t Converter::loadAddress(const ELFSectionRef &Sec) {
+  const ELF32BE::Shdr &Hdr = *Obj.getSection(Sec.getRawDataRefImpl());
+  Expected<ArrayRef<ELF32BE::Phdr>> Phdrs = Obj.getELFFile().program_headers();
+  if (!Phdrs) {
+    error(toString(Phdrs.takeError()));
+    return Hdr.sh_addr;
+  }
+  for (const ELF32BE::Phdr &P : *Phdrs)
+    if (P.p_type == ELF::PT_LOAD && Hdr.sh_addr >= P.p_vaddr &&
+        Hdr.sh_addr + Hdr.sh_size <= P.p_vaddr + P.p_memsz &&
+        (Hdr.sh_type == ELF::SHT_NOBITS ||
+         (Hdr.sh_offset >= P.p_offset &&
+          Hdr.sh_offset + Hdr.sh_size <= P.p_offset + P.p_filesz)))
+      return P.p_paddr + (Hdr.sh_addr - P.p_vaddr);
+  return Hdr.sh_addr;
+}
+
 // COFF section names come from llama's spelling: no leading dot, at most
 // eight characters.
 static std::string coffSectionName(StringRef Name) {
@@ -164,7 +197,7 @@ static std::string coffSectionName(StringRef Name) {
 }
 
 void Converter::collectSections() {
-  for (const ELFSectionRef &Sec : Obj.sections()) {
+  for (ELFSectionRef Sec : Obj.sections()) {
     uint64_t Flags = Sec.getFlags();
     uint32_t Type = Sec.getType();
     if (!(Flags & ELF::SHF_ALLOC) ||
@@ -177,15 +210,19 @@ void Converter::collectSections() {
     }
     OutSection Out;
     Out.Name = coffSectionName(*Name);
-    auto It = Origins.find(*Name);
-    if (It != Origins.end()) {
+    if (Linked) {
       Out.HasOrigin = true;
-      Out.VAddr = It->second;
+      Out.VAddr = Sec.getAddress();
+      Out.PAddr = loadAddress(Sec);
+    } else if (auto It = Origins.find(*Name); It != Origins.end()) {
+      Out.HasOrigin = true;
+      Out.VAddr = Out.PAddr = It->second;
     }
     Out.NoBits = Type == ELF::SHT_NOBITS;
     Out.Flags = alignmentFlag(Sec.getAlignment().value());
+    // llama marks space-only sections as bss only in executables.
     if (Out.NoBits)
-      Out.Flags |= STYP_BSS;
+      Out.Flags |= Executable ? STYP_BSS : 0;
     else if (Flags & ELF::SHF_EXECINSTR)
       Out.Flags |= STYP_TEXT;
     if (!Out.NoBits) {
@@ -280,9 +317,9 @@ void Converter::collectSymbols() {
       S.Type = T_LABEL;
       if (Sec.HasOrigin) {
         // Labels in sections at fixed addresses are absolute, as in llama's
-        // output.
+        // output. In a linked executable the value is the address already.
         S.Section = N_ABS;
-        S.Value = Sec.VAddr + *Value;
+        S.Value = Linked ? *Value : Sec.VAddr + *Value;
       } else {
         S.Section = It->second + 1;
         S.Value = *Value;
@@ -307,7 +344,7 @@ void Converter::collectSymbols() {
 
   // Undefined (imported) symbols last; only those something refers to.
   DenseSet<uint64_t> Used;
-  for (const ELFSectionRef &RelSec : Obj.sections())
+  for (ELFSectionRef RelSec : Obj.sections())
     if (RelSec.getType() == ELF::SHT_RELA || RelSec.getType() == ELF::SHT_REL)
       for (const RelocationRef &R : RelSec.relocations())
         if (R.getSymbol() != Obj.symbol_end())
@@ -358,7 +395,7 @@ static std::optional<uint8_t> coffRelocKind(uint32_t Type) {
 }
 
 void Converter::collectRelocations() {
-  for (const ELFSectionRef &RelSec : Obj.sections()) {
+  for (ELFSectionRef RelSec : Obj.sections()) {
     if (RelSec.getType() != ELF::SHT_RELA && RelSec.getType() != ELF::SHT_REL)
       continue;
     Expected<section_iterator> Target = RelSec.getRelocatedSection();
@@ -382,7 +419,6 @@ void Converter::collectRelocations() {
               "' has no COFF equivalent");
         continue;
       }
-      Expected<int64_t> Addend = ER.getAddend();
       symbol_iterator SymI = R.getSymbol();
       if (SymI == Obj.symbol_end()) {
         error("relocation without a symbol in section '" + Sec.Name + "'");
@@ -391,8 +427,13 @@ void Converter::collectRelocations() {
       ELFSymbolRef Sym(*SymI);
       const ELF32BE::Sym &ES = elfSym(Sym);
       OutSection::Reloc Out;
-      Out.VAddr = Sec.VAddr + R.getOffset();
-      Out.Addend = Addend ? static_cast<int32_t>(*Addend) : 0;
+      // Relocation addresses are relative to the load address, which is
+      // zero in an object, even in a section with an .origin.
+      Out.VAddr = R.getOffset();
+      if (Expected<int64_t> Addend = ER.getAddend())
+        Out.Addend = static_cast<int32_t>(*Addend);
+      else
+        consumeError(Addend.takeError());
       if (ES.st_shndx == ELF::SHN_UNDEF || ES.st_shndx == ELF::SHN_COMMON) {
         // Relative to an imported symbol: the symbol's index.
         auto SI = SymbolMap.find(Sym.getRawDataRefImpl().d.b);
@@ -454,7 +495,11 @@ void Converter::write(raw_ostream &OS) {
 
   const uint32_t HeaderSize = 20;
   const uint32_t SectionHeaderSize = 44;
-  uint32_t Offset = HeaderSize + SectionHeaderSize * Sections.size();
+  // A linked executable has the VM Labs linker's optional header: the entry
+  // point and the MPE the program is linked for.
+  const uint32_t OptHeaderSize = Linked ? 8 : 0;
+  uint32_t Offset =
+      HeaderSize + OptHeaderSize + SectionHeaderSize * Sections.size();
   std::vector<uint32_t> DataPtr, RelPtr;
   for (const OutSection &Sec : Sections) {
     DataPtr.push_back(Sec.NoBits ? 0 : Offset);
@@ -486,8 +531,12 @@ void Converter::write(raw_ostream &OS) {
   W32(0); // time stamp
   W32(SymPtr);
   W32(NumSyms);
-  W16(0); // no optional header
+  W16(OptHeaderSize);
   W16(Executable ? FlagsExecutable : FlagsRelocatable);
+  if (Linked) {
+    W32(Obj.getELFFile().getHeader().e_entry);
+    W32(MPE);
+  }
 
   // Section headers.
   for (unsigned I = 0; I != Sections.size(); ++I) {
@@ -495,7 +544,7 @@ void Converter::write(raw_ostream &OS) {
     char Name[8] = {};
     memcpy(Name, Sec.Name.data(), std::min<size_t>(Sec.Name.size(), 8));
     OS.write(Name, 8);
-    W32(Executable ? Sec.VAddr : 0); // physical (load) address
+    W32(Executable ? Sec.PAddr : 0); // physical (load) address
     W32(Sec.VAddr);
     W32(Sec.Size);
     W32(DataPtr[I]);
@@ -564,9 +613,15 @@ int main(int argc, char **argv) {
         << InputFile << ": not a NUON ELF object\n";
     return 1;
   }
-  if (Obj->getELFFile().getHeader().e_type != ELF::ET_REL) {
+  switch (Obj->getELFFile().getHeader().e_type) {
+  case ELF::ET_REL:
+    break;
+  case ELF::ET_EXEC:
+    Executable = true;
+    break;
+  default:
     WithColor::error(errs(), "nuon-elf2cof")
-        << InputFile << ": not a relocatable object\n";
+        << InputFile << ": not a relocatable object or an executable\n";
     return 1;
   }
 
