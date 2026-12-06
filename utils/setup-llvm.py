@@ -78,8 +78,19 @@ def main():
 
     patch = os.path.join(ROOT, "patches", "llvm-nuon.patch")
     print("applying", patch)
-    subprocess.run(["git", "apply", "--whitespace=nowarn", patch],
-                   cwd=args.dest, check=True)
+    # Keep git from finding an enclosing repository (such as this one, when
+    # the tree is under build/): inside one, "git apply" would skip the
+    # patch's paths.
+    env = dict(os.environ)
+    env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.abspath(args.dest))
+    env.pop("GIT_DIR", None)
+    subprocess.run(["git", "apply", "--whitespace=nowarn", "--verbose", patch],
+                   cwd=args.dest, check=True, env=env)
+    # Make sure it took.
+    with open(os.path.join(args.dest, "llvm", "include", "llvm", "TargetParser",
+                           "Triple.h")) as f:
+        if "nuon," not in f.read():
+            sys.exit("patches/llvm-nuon.patch was not applied")
 
     for rel in OVERLAY:
         src = os.path.join(ROOT, rel)
