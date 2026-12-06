@@ -9,6 +9,7 @@
 #include "NUONPacket.h"
 #include "NUONBaseInfo.h"
 #include "NUONMCTargetDesc.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/MC/MCInstrInfo.h"
 
 using namespace llvm;
@@ -293,7 +294,8 @@ std::string NUON::checkPacket(const MCInst &Packet, const MCInstrInfo &MCII) {
       continue;
     }
     if (Unit != UnitCTL && ++UnitCount[Unit] > 1)
-      return ("more than one " + getUnitName(Unit) + " instruction in a packet")
+      return (Twine("more than one ") + getUnitName(Unit) +
+              " instruction in a packet")
           .str();
     if (hasPrefix(Desc) && ++Prefixes > 1)
       return "only one instruction per packet can use a 32-bit operand";
@@ -340,7 +342,7 @@ std::string NUON::finalizePacket(MCInst &Packet, const MCInstrInfo &MCII) {
     unsigned Unit = getUnit(Desc);
     if (Insts[I].getInst()->getOpcode() != NUON::DEC16 && Unit != UnitCTL &&
         ++UnitCount[Unit] > 1)
-      return ("more than one " + getUnitName(Unit) +
+      return (Twine("more than one ") + getUnitName(Unit) +
               " instruction in a packet")
           .str();
     if (hasPrefix(Desc) && ++Prefixes > 1)

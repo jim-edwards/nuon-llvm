@@ -9,6 +9,7 @@
 #ifndef LLVM_LIB_TARGET_NUON_MCTARGETDESC_NUONMCTARGETDESC_H
 #define LLVM_LIB_TARGET_NUON_MCTARGETDESC_NUONMCTARGETDESC_H
 
+#include <cstdint>
 #include <memory>
 
 namespace llvm {
