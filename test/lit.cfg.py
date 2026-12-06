@@ -1,4 +1,4 @@
-# Test suite for the NUON LLVM target and nuon-elf2cof.
+# Test suite for the NUON LLVM target, the converters and nuon-ld.
 #
 # Run with LLVM's lit, pointing it at the tools built from the patched tree:
 #   python3 <llvm-project>/llvm/utils/lit/lit.py -v test \
@@ -26,6 +26,7 @@ tools_dir = os.path.abspath(tools_dir)
 config.environment["PATH"] = os.pathsep.join(
     [tools_dir, config.environment.get("PATH", os.environ.get("PATH", ""))])
 for name in ("llvm-mc", "llvm-objdump", "llvm-readobj", "nuon-elf2cof",
+             "nuon-cof2elf", "nuon-ld", "ld.lld",
              "FileCheck", "not", "count"):
     exe = name + (".exe" if sys.platform == "win32" else "")
     if not os.path.exists(os.path.join(tools_dir, exe)):

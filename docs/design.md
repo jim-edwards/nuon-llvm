@@ -1,9 +1,10 @@
 # nuon-llvm design
 
-This document describes the first phase of nuon-llvm: an LLVM assembler and
-disassembler for the NUON media processor (MPE), and `nuon-elf2cof`. It records
-the decisions made and the facts about the hardware and the VM Labs tools they
-rest on.
+This document describes nuon-llvm so far: an LLVM assembler and disassembler
+for the NUON media processor (MPE), a linker (`ld.lld` with a NUON port and
+`nuon-ld`, a front end that works like the VM Labs linker), and converters
+between ELF and the VM Labs COFF format. It records the decisions made and the
+facts about the hardware and the VM Labs tools they rest on.
 
 ## Goals
 
@@ -17,8 +18,8 @@ rest on.
 4. Build on LLVM, so that later phases (a linker, a C compiler, debug
    information) extend the same target instead of starting again.
 
-Not in this phase: a linker, code generation, C/C++ libraries, debug
-information, and llama's optimizer (`-O`).
+Not yet done: code generation, C/C++ libraries, debug information, and
+llama's optimizer (`-O`).
 
 ## Repository layout and LLVM version
 
@@ -43,6 +44,7 @@ The core patch is kept to what a new target cannot do on its own:
 | `MCAsmInfo::AllowBackquoteAtStartOfIdentifier` and local scopes in `MCContext::parseSymbol` | llama's local labels (`` `loop``) start with a backquote and are scoped between ordinary labels. |
 | `MCAsmInfo::UseLlamaStyleMacros` | llama macros use bare parameter names (LLVM's `.altmacro` behaviour), end with `.mend`, and llama closes `.if` with `.end`. |
 | `llvm-mc` honours `MCAsmInfo::UseMotorolaIntegers` | llama writes hexadecimal as `$1F`. |
+| lld: register the NUON port and the `nuonelf` emulation | lld has no way to add a target from outside. |
 
 All of these are off unless a target asks for them, so the patch is a
 candidate for upstreaming along with the target.
@@ -133,6 +135,19 @@ layout pass:
 Pads depend on absolute addresses, so a section with a run address (below)
 uses it in the calculation.
 
+Code that runs from the instruction cache has a second rule: a packet may not
+cross a cache line, so it is moved to the start of the next line the same way.
+llama does this with its `-c` option (`-c#` for lines of # bytes), which the
+SDK makefiles and `mgcc` always give, and between `.cache` and `.nocache`.
+`llvm-mc -nuon-cache[=N]` is the equivalent. A section holding cached code is
+aligned to the line length, as llama records it.
+
+A branch to a label in another section or object is left to the linker in the
+48-bit form, which reaches anywhere (llama rejects such branches). A branch to
+a label in its own section is resolved by the assembler even if the label is
+exported: NUON symbols cannot be preempted, so ELF's usual relocation is not
+needed, and the branch is relaxed as llama does.
+
 ### Fixed addresses: `.origin`
 
 llama code places sections at run addresses with `.origin`. The assembler
@@ -143,6 +158,14 @@ the same symbols to set COFF section addresses. Without an `.origin`, a
 section is relocatable and references become ELF relocations.
 
 As in llama, code before any section directive goes to `iram` at $20300000.
+Objects list llama's predefined sections first, in llama's order (text, data,
+bss, iram, irom, dtram, dtrom, sdram), and the others in the order they are
+first used; the linker lays sections out in that order.
+
+One difference remains: llama gives iram, irom, dtram and dtrom their default
+origins only in its executable output formats, while the assembler always
+does. A program that relies on the default origins is better given explicit
+`.origin` directives.
 
 ### ELF relocations
 
@@ -152,7 +175,11 @@ forms. The data and instruction types correspond one-to-one with the COFF
 relocation kinds of the VM Labs tools, so `nuon-elf2cof` converts them
 directly. The branch types and the `st_s #imm,<addr>` address have no COFF
 equivalent: the assembler must resolve them, and `nuon-elf2cof` reports them
-if it cannot.
+if it cannot. `vmld` has a 48-bit branch relocation, but it writes the absolute
+target address into the branch, so it is not used. `vmld` also cannot apply
+the addr/mvr immediate relocation (it reports "Unknown relocation mvr48"), and
+it does not apply 8- and 16-bit data relocations correctly. `ld.lld` handles
+all of these.
 
 ### Disassembler
 
@@ -170,8 +197,8 @@ Supported: packets in braces; `;` and `//` comments; `$` hexadecimal; local
 labels; `name::` exports; `=` equates, including register equates; `addrof()`;
 `.import`/`.export`; the `.dc.*`, `.duc.*`, `.ds.*` and `.align.*` families;
 `.section`/`.segment`/`.overlay` with llama's names; `.origin`; `.include`;
-`.if`/`.else`/`.endif` and `.if` closed by `.end`; macros with bare parameter
-names and `.mend`; `.cache`/`.nocache` for `jmp`/`jsr` sizing.
+`.binclude`; `.if`/`.else`/`.endif` and `.if` closed by `.end`; macros with
+bare parameter names and `.mend`; `.cache`/`.nocache`.
 
 Some llama behaviours that differ from its manual and are reproduced here:
 
@@ -190,8 +217,12 @@ Not supported yet:
 - llama's operator precedence, where shifts bind tighter than `+` (LLVM uses
   C precedence);
 - `.module` name spaces;
-- `.binclude` (use LLVM's `.incbin`);
-- llama's C-preprocessor directives.
+- llama's C-preprocessor directives;
+- vector element operands (`v1[3]`) and the two-operand forms of `add_p`,
+  `sub_p`, `addm` and `subm`;
+- with `-c`, llama also pads around stores to absolute addresses (such as
+  `st_s r0,odmacptr`) in a way that depends on the packets that follow. The
+  rule is not known yet, so such code can be laid out differently.
 
 ## nuon-elf2cof
 
@@ -201,18 +232,87 @@ The VM Labs COFF variant, as llama writes it and `vmld` reads it:
   and $0120 for executable ones. The flags are $4204 and $4006.
 - **Section headers:** 44 bytes, with 32-bit relocation and line counts. The
   flags hold the type (text $20, data $40, bss $80) plus bit 16 + log2 of the
-  alignment. Data that only reserves space gets no type bit. Sizes are rounded
-  up to 4, and names are cut to 8 characters.
+  alignment. In objects, sections that only reserve space (bss included) get
+  no type bit; executables mark them bss. Sizes are rounded up to 4, and names
+  are cut to 8 characters.
 - **Relocations:** 14 bytes (address, symbol, type, addend). The type's high
   byte is the kind; the low byte is 1 for a section of this file (the symbol
   field then holds the section number and the addend the offset) or 2 for an
-  imported symbol.
+  imported symbol. The address counts from the section's load address, which
+  is zero in an object, even in a section with an `.origin`.
 - **Symbols:** 18 bytes. Every name goes in the string table, because `vmld`
   rejects names stored in the entry. Labels in fixed-address sections are
   absolute. Section symbols carry their length and relocation count in an
   auxiliary entry.
 - `vmld` reads the file in order and requires the symbol table to follow the
   relocations (or line numbers) directly.
+- **Executables** from a linker have an 8-byte optional header: the entry
+  point and the MPE number. `nuon-elf2cof` writes it when converting a linked
+  ELF executable, taking each section's load address from the program header
+  that loads it.
+
+## Linking
+
+### ld.lld
+
+`lld/ELF/Arch/NUON.cpp` applies the relocations described above. Each
+instruction relocation clears its field and writes the value, so the result
+does not depend on what the object had there. Branch relocations are
+PC-relative: the assembler puts the distance from the start of the packet to
+the branch into the addend, so S + A - P is the offset from the packet start.
+There is no default program layout; programs are laid out by a linker script,
+which `nuon-ld` writes.
+
+### nuon-cof2elf
+
+Converts VM Labs COFF objects, and archives of them, to ELF, so that `ld.lld`
+can link the SDK's libraries. Facts it relies on, learned from llama's and
+`mgcc`'s output:
+
+- Section addresses in an object are load addresses (zero). A section with an
+  `.origin` has its run address in the virtual address field. Relocation
+  addresses and symbol values count from the load address.
+- A relocation's low type byte is 1 when it refers to a section of the object
+  (the symbol field holds the section number and the addend the offset) and 2
+  when it refers to a symbol.
+- Kind 2 covers the 48- and 64-bit ALU immediates in the first word after the
+  prefix; the size of that word tells which.
+- The fields the tools relocate are zero, so the COFF addend is the whole
+  addend.
+- A common symbol's value is its size, with log2 of its alignment in the top
+  four bits (zero means word alignment).
+
+### nuon-ld
+
+Takes `vmld`'s options (`-e`, `-B`, `-T`, `-R`, `-L`, `-l`, `-b`, `-p`, `-r`)
+and lays the program out the way `vmld` does:
+
+- Library members are loaded the classic way: each library in turn is scanned
+  for members that define a symbol still undefined, again and again until it
+  supplies nothing more. (lld itself loads members in a different order.)
+- Sections are output in the order first seen; sections with the same name are
+  concatenated.
+- Each section has a location (load address) and a run-time address.
+  Locations follow one another from `-B` (default $80000000), each aligned to
+  its section's alignment, except for sections given a location with `-T`.
+  The run-time address is the one given with `-R`, else the section's
+  `.origin`, else its location.
+- Sections that only reserve space are rounded up to 16 bytes.
+- Common symbols are allocated in "comm", in the order first seen, with the
+  largest size and alignment given. `vmld` always has a "comm" section.
+- `-b file` adds the file as a section named after the file (up to seven
+  letters, digits or underscores), its size rounded up to a word.
+- For each section `foo` the linker defines `_foo_start` (location),
+  `_foo_rta` (run-time address) and `_foo_size`, with at most eight characters
+  of the name.
+- The executable's optional header holds the entry point and the MPE the
+  program is linked for (`-p`, default 3); Nuance starts the program there.
+
+It runs in two steps. A relocatable `ld.lld -r` link of the selected objects
+gives the sections, their order and their sizes. `nuon-ld` then assigns the
+addresses and links again with a linker script that places every section and
+defines the symbols. COFF inputs are converted with `nuon-cof2elf` first, and
+the output with `nuon-elf2cof`.
 
 ## Verification
 
@@ -232,20 +332,29 @@ by hand because those tools are proprietary.
    three minibios variants and some test programs.
 4. **Linking.** A 28 KB test program converted by `nuon-elf2cof` links with
    `vmld` to the same executable as llama's own object.
+5. **The SDK samples.** All 55 sample programs of the NUON SDK that build on
+   Linux were built with `vmld`, recording each link, and relinked by
+   `nuon-ld` from the same objects and libraries. Every one is identical to
+   `vmld`'s output: each section's load and run address, size and contents,
+   and every global symbol. Programs from both linkers run in Nuance with
+   identical screenshots. With their assembly sources assembled by `llvm-mc`
+   instead of llama, 20 of the 21 that the assembler accepts are still
+   identical; the other one hits the unknown `-c` padding rule above.
+   `utils/nuon-link-compare.py` repeats the comparison.
 
 The lit suite in `test` keeps the results: about 800 llama-verified
-encodings, layout tests whose expected bytes came from llama, and COFF
-headers, relocations and symbols.
+encodings, layout tests whose expected bytes came from llama, COFF headers,
+relocations and symbols, and linked programs whose expected contents came from
+`vmld`.
 
 ## Roadmap
 
-1. **Linker:** add NUON to `lld`'s ELF port, using the relocations above.
-2. **Compiler:** NUON code generation in LLVM, with a calling convention
+1. **Compiler:** NUON code generation in LLVM, with a calling convention
    compatible with the SDK's GCC 2.95 libraries during the transition.
    Packetisation and the MPEs' small local memories are the hard parts.
-3. **Libraries and headers:** clean-room replacements for the SDK's C
+2. **Libraries and headers:** clean-room replacements for the SDK's C
    library, BIOS interface and media libraries.
-4. **Upstreaming:** propose the target and the core patch to LLVM once the
+3. **Upstreaming:** propose the target and the core patch to LLVM once the
    compiler exists.
 
 ## Clean-room notes
@@ -253,7 +362,7 @@ headers, relocations and symbols.
 The encodings were learned from:
 
 - the behaviour of the VM Labs tools (assembling, disassembling and linking
-  test inputs);
+  test inputs) and the facts in their usage messages;
 - the architecture documentation;
 - the instruction decoder of the Nuance emulator.
 

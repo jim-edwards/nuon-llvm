@@ -2,9 +2,9 @@
 """Prepare an LLVM source tree with the NUON target.
 
 Downloads the LLVM release named in llvm-version.txt (once; it is cached),
-checks its SHA-256, extracts the parts needed to build the assembler tools,
-applies patches/llvm-nuon.patch and installs this repository's NUON sources
-into the tree, by symbolic link (--link, for development) or by copy.
+checks its SHA-256, extracts the parts needed to build the tools (LLVM and
+lld), applies patches/llvm-nuon.patch and installs this repository's NUON
+sources into the tree, by symbolic link (--link, for development) or by copy.
 
 usage: setup-llvm.py [--dest DIR] [--cache DIR] [--link]
 """
@@ -19,12 +19,16 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Paths in this repository that are added to the LLVM tree.
-OVERLAY = ["llvm/lib/Target/NUON", "llvm/tools/nuon-elf2cof"]
-# Parts of the release archive the build needs.
-KEEP = ("llvm/", "cmake/", "third-party/", "libc/")
+OVERLAY = ["llvm/lib/Target/NUON", "llvm/tools/nuon-elf2cof",
+           "llvm/tools/nuon-cof2elf", "llvm/tools/nuon-ld",
+           "lld/ELF/Arch/NUON.cpp"]
+# Parts of the release archive the build needs. lld's build also wants its
+# docs directory and libunwind's headers.
+KEEP = ("llvm/", "cmake/", "third-party/", "libc/", "lld/",
+        "libunwind/include/")
 SKIP = ("llvm/test/", "llvm/unittests/", "llvm/docs/", "llvm/benchmarks/",
         "llvm/examples/", "libc/test/", "libc/docs/", "libc/utils/",
-        "libc/benchmarks/")
+        "libc/benchmarks/", "lld/test/", "lld/unittests/")
 
 
 def sha256(path):
@@ -95,10 +99,13 @@ def main():
     for rel in OVERLAY:
         src = os.path.join(ROOT, rel)
         dst = os.path.join(args.dest, rel)
+        is_dir = os.path.isdir(src)
         if args.link:
-            os.symlink(src, dst, target_is_directory=True)
-        else:
+            os.symlink(src, dst, target_is_directory=is_dir)
+        elif is_dir:
             shutil.copytree(src, dst)
+        else:
+            shutil.copy2(src, dst)
         print("installed", rel)
 
 
