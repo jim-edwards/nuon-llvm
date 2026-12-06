@@ -355,5 +355,9 @@ DecodeStatus NUONDisassembler::getInstruction(MCInst &MI, uint64_t &Size,
     }
   }
   Size = Pos;
+  // Bytes that decode to a packet the MPE cannot execute (two instructions
+  // for one unit, say) are data, not code.
+  if (!NUON::checkPacket(MI, *MCII).empty())
+    return Fail;
   return Success;
 }

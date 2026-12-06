@@ -54,6 +54,26 @@ unsigned getPacketBodySize(const MCInst &Packet, const MCInstrInfo &MCII);
 // Bytes of the encoded packet, with inserted pads and nop packet.
 unsigned getPacketSize(const MCInst &Packet, const MCInstrInfo &MCII);
 
+// Checks a packet in the order given without changing it: at most one
+// instruction per unit, one extension prefix, a 16-bit ALU instruction only
+// at the end, and no more than 16 bytes. Returns an error message, or an
+// empty string.
+std::string checkPacket(const MCInst &Packet, const MCInstrInfo &MCII);
+
+// Size markers. A disassembled instruction whose encoding differs from the
+// one the assembler would choose for the same text is printed with ".l" (the
+// 32-bit form), ".x" (the form with an extension prefix) or ".s" (the 16-bit
+// mul_sv, which llama never uses) after the mnemonic; the assembler then
+// keeps that size. llama has no such syntax;
+// code llama produced only needs a marker where llama could not see an
+// operand's value (a symbol resolved by the linker).
+enum class SizeMarker { None, Short, Long, Extended };
+SizeMarker getSizeMarker(const MCInst &Inst, int64_t PacketAddress);
+// The opcode of the forced-size form, or 0 if there is none. Operands keep
+// their order except where noted in the implementation.
+unsigned getLongOpcode(unsigned Opcode);
+unsigned getExtendedOpcode(unsigned Opcode);
+
 // Merges DEC requests, moves a 16-bit ALU instruction to the end (it has no
 // stop bit) and checks that the packet is legal. Returns an error message, or
 // an empty string.

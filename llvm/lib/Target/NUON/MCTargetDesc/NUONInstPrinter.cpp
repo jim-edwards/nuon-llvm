@@ -39,8 +39,19 @@ void NUONInstPrinter::printPacketInst(const MCInst &MI, uint64_t Address,
   std::string Text;
   raw_string_ostream OS(Text);
   printInstruction(&MI, Address, OS);
-  StringRef S(Text);
-  O << S.ltrim('\t').rtrim();
+  StringRef S = StringRef(Text).ltrim('\t').rtrim();
+  NUON::SizeMarker Marker = NUON::getSizeMarker(MI, Address);
+  if (Marker == NUON::SizeMarker::None) {
+    O << S;
+    return;
+  }
+  auto [Mnemonic, Rest] = S.split('\t');
+  O << Mnemonic
+    << (Marker == NUON::SizeMarker::Long    ? ".l"
+        : Marker == NUON::SizeMarker::Short ? ".s"
+                                            : ".x");
+  if (!Rest.empty())
+    O << '\t' << Rest;
 }
 
 void NUONInstPrinter::printInst(const MCInst *MI, uint64_t Address,

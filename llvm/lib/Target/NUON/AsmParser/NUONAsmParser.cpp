@@ -47,12 +47,6 @@ using namespace llvm;
 
 #define DEBUG_TYPE "nuon-asm-parser"
 
-static cl::opt<bool> ExactEncoding(
-    "nuon-exact-encoding",
-    cl::desc("Keep each NUON instruction in the form it is written in; only "
-             "choose the encoding size (for reassembling disassembly)"),
-    cl::init(false));
-
 static cl::opt<bool> JumpExtern(
     "nuon-jextern",
     cl::desc("Assume jmp/jsr targets outside the current object are in "
@@ -74,6 +68,8 @@ class NUONAsmParser : public MCTargetAsmParser {
   bool ClosePacketAfterLine = false;
   // .cache was given: external jmp/jsr targets use the 64-bit form.
   bool CacheMode = false;
+  // A size marker on the current instruction (see NUONPacket.h).
+  NUON::SizeMarker ForcedSize = NUON::SizeMarker::None;
   unsigned LabelScope = 0;
 
 #define GET_ASSEMBLER_HEADER
@@ -112,6 +108,7 @@ class NUONAsmParser : public MCTargetAsmParser {
   bool closePacket(SMLoc Loc, MCStreamer &Out);
   bool emitPacket(MCInst &P, SMLoc Loc, MCStreamer &Out);
   void selectEncoding(MCInst &Inst, bool TwoOperandSyntax);
+  bool applySizeMarker(MCInst &Inst);
 
   bool parseDataDirective(unsigned Size, bool Align);
   bool parseSpaceDirective(unsigned Size);
@@ -616,6 +613,15 @@ bool NUONAsmParser::parseMnemonicAndOperands(StringRef Name, SMLoc NameLoc,
                                              OperandVector &Operands) {
   std::string Lower = Name.lower();
   StringRef Mnemonic = Lower;
+  // Size markers written by the disassembler: ".l" keeps the 32-bit form,
+  // ".x" the extended one.
+  ForcedSize = NUON::SizeMarker::None;
+  if (Mnemonic.consume_back(".l"))
+    ForcedSize = NUON::SizeMarker::Long;
+  else if (Mnemonic.consume_back(".s"))
+    ForcedSize = NUON::SizeMarker::Short;
+  else if (Mnemonic.consume_back(".x"))
+    ForcedSize = NUON::SizeMarker::Extended;
   if (StringRef C = canonicalMnemonic(Mnemonic); !C.empty())
     Mnemonic = C;
   Operands.push_back(NUONOperand::createToken(
@@ -836,7 +842,7 @@ void NUONAsmParser::selectEncoding(MCInst &Inst, bool TwoOperandSyntax) {
   static const AddSubForms SubF = {NUON::SUB_ri16,   NUON::SUB_ir32,
                                    NUON::SUB_ishr32, NUON::SUB_ri48,
                                    NUON::SUB_irr32,  NUON::SUB_irr64};
-  const bool Llama = !ExactEncoding;
+  const bool Llama = !NUON::useExactEncoding();
 
   // add/sub #imm,Sk
   auto addSub2 = [&](bool IsAdd, MCOperand Sk, MCOperand ImmOp) {
@@ -966,7 +972,7 @@ void NUONAsmParser::selectEncoding(MCInst &Inst, bool TwoOperandSyntax) {
   case NUON::AND_rrr32:
   case NUON::OR_rrr32:
   case NUON::EOR_rrr32: {
-    if (ExactEncoding)
+    if (NUON::useExactEncoding())
       return;
     MCOperand C = Inst.getOperand(0), A = Inst.getOperand(1),
               B = Inst.getOperand(2);
@@ -986,7 +992,7 @@ void NUONAsmParser::selectEncoding(MCInst &Inst, bool TwoOperandSyntax) {
   case NUON::ASL_rir32:
   case NUON::ASR_rir32:
   case NUON::LSR_rir32: {
-    if (ExactEncoding)
+    if (NUON::useExactEncoding())
       return;
     MCOperand B = Inst.getOperand(0), M = Inst.getOperand(1),
               A = Inst.getOperand(2);
@@ -1007,12 +1013,10 @@ void NUONAsmParser::selectEncoding(MCInst &Inst, bool TwoOperandSyntax) {
     return;
   }
   case NUON::MULSV_rr16: {
-    // llama always uses the 32-bit form.
+    // llama always uses the 32-bit form; the 16-bit one needs ".s".
     MCOperand Vk = Inst.getOperand(0), Vi = Inst.getOperand(1),
               VkIn = Inst.getOperand(2);
-    if (!ExactEncoding || !sameReg(Vk, VkIn))
-      return set(NUON::MULSV_V_s, {Vk, Vi, VkIn});
-    return;
+    return set(NUON::MULSV_V_s, {Vk, Vi, VkIn});
   }
   case NUON::MUL_rrr32: {
     // mul Si,Sj,>>acshift,Sk with Sj (or, swapping, Si) equal to Sk
@@ -1024,14 +1028,7 @@ void NUONAsmParser::selectEncoding(MCInst &Inst, bool TwoOperandSyntax) {
       return set(NUON::MUL_rr16, {C, A, C});
     return;
   }
-  case NUON::MULSV_V_s: {
-    // In exact mode "mul_sv Vi,Vk,>>svshift,Vk" may be the 16-bit form.
-    MCOperand C = Inst.getOperand(0), X = Inst.getOperand(1),
-              Y = Inst.getOperand(2);
-    if (ExactEncoding && sameReg(Y, C))
-      return set(NUON::MULSV_rr16, {C, X, C});
-    return;
-  }
+
 
   // eor #imm,Sk
   case NUON::EOR_ri16:
@@ -1204,6 +1201,60 @@ void NUONAsmParser::selectEncoding(MCInst &Inst, bool TwoOperandSyntax) {
   }
 }
 
+// Moves the chosen encoding to the size a ".l" or ".x" marker asks for.
+// Returns true on error.
+bool NUONAsmParser::applySizeMarker(MCInst &Inst) {
+  unsigned Opc = Inst.getOpcode();
+  if (ForcedSize == NUON::SizeMarker::Short) {
+    // mul_sv Vi,Vk,>>svshift,Vk in 16 bits.
+    if (Opc == NUON::MULSV_rr16)
+      return false;
+    if (Opc != NUON::MULSV_V_s ||
+        Inst.getOperand(0).getReg() != Inst.getOperand(2).getReg())
+      return true;
+    MCInst Out;
+    Out.setOpcode(NUON::MULSV_rr16);
+    Out.setLoc(Inst.getLoc());
+    Out.addOperand(Inst.getOperand(0));
+    Out.addOperand(Inst.getOperand(1));
+    Out.addOperand(Inst.getOperand(0));
+    Inst = Out;
+    return false;
+  }
+  bool Long = ForcedSize == NUON::SizeMarker::Long;
+  unsigned Size = MII.get(Opc).getSize();
+  // cmpwc has two 32-bit forms; ".l" picks the "#n" one.
+  if (Long && Size == 4 && !NUON::getLongOpcode(Opc))
+    return false;
+  if (!Long && NUON::hasPrefix(MII.get(Opc)))
+    return false;
+  unsigned New = Long ? NUON::getLongOpcode(Opc) : NUON::getExtendedOpcode(Opc);
+  if (!New)
+    return true;
+  MCInst Out;
+  Out.setOpcode(New);
+  Out.setLoc(Inst.getLoc());
+  switch (Opc) {
+  case NUON::BRA16:
+    // bra <label> has no condition operand.
+    Out.addOperand(MCOperand::createImm(NUON::CC_T));
+    Out.addOperand(Inst.getOperand(0));
+    break;
+  case NUON::MUL_rr16:
+    // (Sk, Si, Sk) -> mul Si,Sk,>>acshift,Sk as (c, b, a)
+    Out.addOperand(Inst.getOperand(0));
+    Out.addOperand(Inst.getOperand(1));
+    Out.addOperand(Inst.getOperand(2));
+    break;
+  default:
+    for (const MCOperand &Op : Inst)
+      Out.addOperand(Op);
+    break;
+  }
+  Inst = Out;
+  return false;
+}
+
 //===----------------------------------------------------------------------===//
 // Packets
 //===----------------------------------------------------------------------===//
@@ -1303,6 +1354,8 @@ bool NUONAsmParser::matchAndEmitInstruction(SMLoc IDLoc, unsigned &Opcode,
   // "op #imm,Sk" rather than "op #imm,Sj,Sk".
   bool TwoOperandSyntax = Operands.size() == 3;
   selectEncoding(Inst, TwoOperandSyntax);
+  if (ForcedSize != NUON::SizeMarker::None && applySizeMarker(Inst))
+    return Error(IDLoc, "this instruction has no form of that size");
   Inst.setLoc(IDLoc);
   if (emitPacketInst(Inst, IDLoc, Out))
     return true;

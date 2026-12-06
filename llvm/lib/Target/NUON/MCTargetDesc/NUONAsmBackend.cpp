@@ -310,6 +310,9 @@ static unsigned padBytesFor(uint64_t Start, unsigned Size) {
 }
 
 bool NUONAsmBackend::packetNeedsChange(const MCFragment &F) const {
+  // Disassembled code carries its pads already.
+  if (NUON::useExactEncoding())
+    return false;
   MCInst P = F.getInst();
   unsigned CurPads = P.getOperand(NUON::PacketPadOp).getImm();
   unsigned CurNop = P.getOperand(NUON::PacketNopOp).getImm();

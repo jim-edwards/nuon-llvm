@@ -8,8 +8,18 @@
 
 #include "NUONBaseInfo.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/Support/CommandLine.h"
 
 using namespace llvm;
+
+static cl::opt<bool> ExactEncoding(
+    "nuon-exact-encoding",
+    cl::desc("Keep each NUON instruction in the form it is written in and add "
+             "no pad words; only choose the encoding size (for reassembling "
+             "disassembly)"),
+    cl::init(false));
+
+bool NUON::useExactEncoding() { return ExactEncoding; }
 
 StringRef NUON::getUnitName(unsigned Unit) {
   switch (Unit) {
