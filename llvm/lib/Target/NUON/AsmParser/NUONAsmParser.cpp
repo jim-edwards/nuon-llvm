@@ -54,6 +54,13 @@ static cl::opt<bool> JumpExtern(
              "external memory, like llama -jextern"),
     cl::init(false));
 
+static cl::opt<unsigned> CacheLine(
+    "nuon-cache",
+    cl::desc("Pad code to run from the instruction cache, with lines of this "
+             "many bytes, like llama -c# (llama's -c is -nuon-cache=32). "
+             ".cache and .nocache switch it on and off"),
+    cl::init(0));
+
 namespace {
 
 class NUONOperand;
@@ -67,8 +74,10 @@ class NUONAsmParser : public MCTargetAsmParser {
   MCInst *Packet = nullptr;
   // Set when a "}" follows the instruction on the same line.
   bool ClosePacketAfterLine = false;
-  // .cache was given: external jmp/jsr targets use the 64-bit form.
-  bool CacheMode = false;
+  // Code runs from the instruction cache (-nuon-cache or .cache): packets may
+  // not cross a cache line, and external jmp/jsr targets use the 64-bit
+  // form.
+  bool CacheMode = CacheLine != 0;
   // A size marker on the current instruction (see NUONPacket.h).
   NUON::SizeMarker ForcedSize = NUON::SizeMarker::None;
   unsigned LabelScope = 0;
@@ -118,6 +127,7 @@ class NUONAsmParser : public MCTargetAsmParser {
   bool parseStringDirective(bool ZeroTerminated);
   bool parseSymbolListDirective(MCSymbolAttr Attr);
   bool parseOrigin();
+  bool parseBinclude();
   bool skipToEndOfStatement();
 
 public:
@@ -1264,9 +1274,19 @@ bool NUONAsmParser::emitPacket(MCInst &P, SMLoc Loc, MCStreamer &Out) {
   std::string Err = NUON::finalizePacket(P, MII);
   if (!Err.empty())
     return Error(Loc, Err);
-  // Packet placement assumes code starts on an 8-byte boundary.
+  // Packet placement assumes code starts on an 8-byte boundary, or on a cache
+  // line for cached code.
+  unsigned Line = CacheMode ? (CacheLine ? unsigned(CacheLine) : 32) : 0;
+  P.setFlags(Line);
   if (MCSection *Sec = Out.getCurrentSectionOnly())
-    Sec->ensureMinAlignment(llvm::Align(8));
+    Sec->ensureMinAlignment(llvm::Align(std::max(Line, 8u)));
+  // The streamer only looks at a packet's own operands for the symbols it
+  // uses, so register those of the instructions inside it here. Otherwise a
+  // symbol used only by instructions would be missing from the object.
+  for (unsigned I = 0, E = NUON::getNumPacketInsts(P); I != E; ++I)
+    for (const MCOperand &Op : NUON::getPacketInst(P, I))
+      if (Op.isExpr())
+        Out.visitUsedExpr(*Op.getExpr());
   Out.emitInstruction(P, getSTI());
   return false;
 }
@@ -1378,7 +1398,17 @@ void NUONAsmParser::onLabelParsed(MCSymbol *Symbol) {
 }
 
 // llama assembles into instruction RAM until told otherwise.
-void NUONAsmParser::onBeginOfFile() { switchToSection("iram"); }
+void NUONAsmParser::onBeginOfFile() {
+  // llama writes its predefined sections first, in this order, and the
+  // others in the order they are first used. Creating them now gives the
+  // object the same order. Empty sections are left out of COFF output and
+  // ignored by the linker.
+  for (StringRef Name : {"text", "data", "bss", "iram", "irom", "dtram",
+                         "dtrom", "sdram"})
+    switchToSection(Name);
+  // As in llama, code before any section directive goes in iram.
+  switchToSection("iram");
+}
 
 void NUONAsmParser::onEndOfFile() {
   if (InPacket)
@@ -1633,6 +1663,30 @@ bool NUONAsmParser::parseOrigin() {
   return false;
 }
 
+// .binclude "file": the file's bytes, word aligned. The file is looked for as
+// .include files are. (llama's manual says the data is padded to a whole
+// number of words, but llama puts a label that follows right after the
+// file's last byte.)
+bool NUONAsmParser::parseBinclude() {
+  MCAsmParser &Parser = getParser();
+  SMLoc Loc = getLexer().getLoc();
+  std::string Name;
+  if (getLexer().isNot(AsmToken::String))
+    return Error(Loc, "expected a file name in quotes");
+  if (Parser.parseEscapedString(Name) || Parser.parseEOL())
+    return true;
+  std::string Path;
+  SourceMgr &SM = Parser.getSourceManager();
+  unsigned Buf = SM.AddIncludeFile(Name, Loc, Path);
+  if (!Buf)
+    return Error(Loc, "could not find binary file '" + Name + "'");
+  StringRef Bytes = SM.getMemoryBuffer(Buf)->getBuffer();
+  MCStreamer &Out = Parser.getStreamer();
+  Out.emitValueToAlignment(llvm::Align(4));
+  Out.emitBytes(Bytes);
+  return false;
+}
+
 ParseStatus NUONAsmParser::parseDirective(AsmToken DirectiveID) {
   StringRef ID = DirectiveID.getIdentifier();
   std::string L = ID.lower();
@@ -1699,6 +1753,8 @@ ParseStatus NUONAsmParser::parseDirective(AsmToken DirectiveID) {
     return parseSymbolListDirective(MCSA_Invalid);
   if (D == ".origin")
     return parseOrigin();
+  if (D == ".binclude")
+    return parseBinclude();
   if (D == ".cache") {
     CacheMode = true;
     return getParser().parseEOL();

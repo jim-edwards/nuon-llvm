@@ -41,6 +41,10 @@ enum : unsigned {
 // No packet may span more than two aligned 64-bit blocks.
 constexpr unsigned MaxPacketBytes = 16;
 
+// A packet's MCInst flags hold the instruction cache line length when the
+// code runs from the cache (llama -c, .cache), and zero otherwise. A packet
+// may not cross a cache line either.
+
 bool isPacket(const MCInst &MI);
 void initPacket(MCInst &Packet);
 unsigned getNumPacketInsts(const MCInst &Packet);

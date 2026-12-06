@@ -10,10 +10,12 @@
 //
 // * Branches start in their shortest form and grow (16, 32, 48 bits) until
 //   the target is in range.
-// * No packet may span more than two aligned 64-bit blocks. As llama does, a
-//   packet that would is moved to the next 8-byte boundary by putting pad
-//   words at the start of the packet before it, or, when there is no packet
-//   before it (data precedes it), by emitting a {pad..., nop} packet in front.
+// * No packet may span more than two aligned 64-bit blocks, and a packet run
+//   from the instruction cache (llama -c) may not cross a cache line. As llama
+//   does, a packet that would is moved to the next 8-byte boundary (or cache
+//   line) by putting pad words at the start of the packet before it, or, when
+//   there is no packet before it (data precedes it), by emitting a
+//   {pad..., nop} packet in front.
 //
 //===----------------------------------------------------------------------===//
 
@@ -268,7 +270,8 @@ static std::optional<uint64_t> getOrigin(MCContext &Ctx,
 }
 
 // Sections placed with .origin are at fixed addresses, so references to them
-// are resolved here instead of becoming relocations.
+// are resolved here instead of becoming relocations, as are branches within a
+// section.
 std::optional<bool> NUONAsmBackend::evaluateFixup(const MCFragment &F,
                                                   MCFixup &Fixup,
                                                   MCValue &Target,
@@ -277,7 +280,18 @@ std::optional<bool> NUONAsmBackend::evaluateFixup(const MCFragment &F,
     return std::nullopt;
   MCContext &Ctx = getContext();
   int64_t V = Target.getConstant();
-  if (const MCSymbol *Add = Target.getAddSym()) {
+  const MCSymbol *Add = Target.getAddSym();
+  // A branch to a label in its own section is resolved here even when the
+  // label is exported: unlike ELF's default, NUON symbols cannot be
+  // preempted. This lets the branch be relaxed as llama does.
+  if (Fixup.isPCRel() && Add && Add->isInSection() && !Add->isVariable() &&
+      &Add->getSection() == F.getParent()) {
+    Value = static_cast<uint64_t>(V + Asm->getSymbolOffset(*Add) -
+                                  Asm->getFragmentOffset(F) -
+                                  Fixup.getOffset());
+    return true;
+  }
+  if (Add) {
     if (!Add->isInSection())
       return std::nullopt;
     std::optional<uint64_t> Origin = getOrigin(Ctx, Add->getSection());
@@ -304,9 +318,15 @@ static unsigned packetBytes(const MCInst &P, const MCInstrInfo &MCII) {
          2 * P.getOperand(NUON::PacketPadOp).getImm();
 }
 
-static unsigned padBytesFor(uint64_t Start, unsigned Size) {
-  unsigned Mis = Start % 8;
-  return Mis + Size > NUON::MaxPacketBytes ? 8 - Mis : 0;
+// Pad bytes to put in front of a packet. Line is the packet's cache line
+// length, or zero.
+static unsigned padBytesFor(uint64_t Start, unsigned Size, unsigned Line) {
+  uint64_t New = Start;
+  if (New % 8 + Size > NUON::MaxPacketBytes)
+    New = alignTo(New, 8);
+  if (Line && New % Line + Size > Line)
+    New = alignTo(New, Line);
+  return New - Start;
 }
 
 bool NUONAsmBackend::packetNeedsChange(const MCFragment &F) const {
@@ -323,7 +343,7 @@ bool NUONAsmBackend::packetNeedsChange(const MCFragment &F) const {
   // A packet with data in front of it pads itself with a nop packet.
   unsigned Nop = 0;
   if (F.getFixedSize() != 0 || !FollowsPacket.count(&F))
-    Nop = padBytesFor(Start, packetBytes(P, *MCII)) / 2;
+    Nop = padBytesFor(Start, packetBytes(P, *MCII), P.getFlags()) / 2;
 
   // Pads at our start keep the next packet within two 64-bit blocks.
   unsigned Pads = CurPads;
@@ -334,7 +354,7 @@ bool NUONAsmBackend::packetNeedsChange(const MCFragment &F) const {
     MCInst NP = N->getInst();
     unsigned Body = NUON::getPacketBodySize(P, *MCII);
     uint64_t NextStart = Start + 2 * Nop + Body;
-    Pads = padBytesFor(NextStart, packetBytes(NP, *MCII)) / 2;
+    Pads = padBytesFor(NextStart, packetBytes(NP, *MCII), NP.getFlags()) / 2;
   } else {
     Pads = 0;
   }
@@ -359,23 +379,26 @@ bool NUONAsmBackend::fixupNeedsRelaxationAdvanced(const MCFragment &F,
   unsigned Kind = Fixup.getKind();
   if (Kind == NUON::fixup_nuon_packet)
     return packetNeedsChange(F);
-  if (!Resolved)
-    return false;
   int64_t S = static_cast<int64_t>(Value);
   bool InRange;
   switch (Kind) {
   case NUON::fixup_nuon_jmp_local:
-    // A target outside local instruction memory needs the 64-bit form.
-    InRange = NUON::encodeJmpLocal(static_cast<uint32_t>(Value)).has_value();
+    // A target outside local instruction memory needs the 64-bit form. One
+    // outside this object is assumed local unless .cache says otherwise, as
+    // in llama.
+    InRange = !Resolved ||
+              NUON::encodeJmpLocal(static_cast<uint32_t>(Value)).has_value();
     break;
+  // A branch to another section or object is left to the linker, in the
+  // 48-bit form, which reaches anywhere. (llama rejects these.)
   case NUON::fixup_nuon_bra16cc:
-    InRange = S >= -128 && S <= 126;
+    InRange = Resolved && S >= -128 && S <= 126;
     break;
   case NUON::fixup_nuon_bra16:
-    InRange = S >= -1024 && S <= 1022;
+    InRange = Resolved && S >= -1024 && S <= 1022;
     break;
   case NUON::fixup_nuon_bra32:
-    InRange = S >= -16384 && S <= 16382;
+    InRange = Resolved && S >= -16384 && S <= 16382;
     break;
   default:
     return false;

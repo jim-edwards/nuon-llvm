@@ -45,7 +45,7 @@ d:	.dc.s ext
 	.dc.b ext
 
 ; CHECK: magic 0121 flags 4204 sections 2 symbols 9
-; CHECK-NEXT: section 1 text paddr 00000000 vaddr 00000000 size 78 flags 00080020 relocs 22
+; CHECK-NEXT: section 1 text paddr 00000000 vaddr 00000000 size 78 flags 00200020 relocs 22
 ; CHECK-NEXT:   data 0000 88000000dc009220bc009220ba008800
 ; CHECK-NEXT:   data 0010 0000040188000000f40488000000f810
 ; CHECK-NEXT:   data 0020 9402b2009402ba009405b3009403b000
@@ -113,7 +113,7 @@ d:	.dc.s ext
 ; ELF-NEXT: 0x62 R_NUON_MVS_EXT f 0x0
 ; ELF-NEXT: 0x68 R_NUON_MVS_EXT .data 0x8
 ; ELF-NEXT: 0x6E R_NUON_JMP_ABS ext 0x0
-; ELF: Section (6) .rela.data {
+; ELF: Section ({{[0-9]+}}) .rela.data {
 ; ELF-NEXT: 0x0 R_NUON_32 ext 0x0
 ; ELF-NEXT: 0x4 R_NUON_32 f 0x0
 ; ELF-NEXT: 0x8 R_NUON_32 .data 0x8
