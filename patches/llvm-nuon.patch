@@ -1,0 +1,397 @@
+diff --git a/llvm/include/llvm/BinaryFormat/ELF.h b/llvm/include/llvm/BinaryFormat/ELF.h
+index 3f1889f..349a77c 100644
+--- a/llvm/include/llvm/BinaryFormat/ELF.h
++++ b/llvm/include/llvm/BinaryFormat/ELF.h
+@@ -325,6 +325,8 @@ enum {
+   EM_VE = 251,            // NEC SX-Aurora VE
+   EM_CSKY = 252,          // C-SKY 32-bit processor
+   EM_LOONGARCH = 258,     // LoongArch
++  // Not assigned by the gABI registry; chosen by the nuon-llvm project ("NU").
++  EM_NUON = 0x4E55,       // VM Labs NUON media processor (MPE)
+ };
+ 
+ // Object file classes.
+@@ -1103,6 +1105,11 @@ enum {
+ #include "ELFRelocs/Xtensa.def"
+ };
+ 
++// ELF Relocation types for NUON
++enum {
++#include "ELFRelocs/NUON.def"
++};
++
+ #undef ELF_RELOC
+ 
+ // Section header.
+diff --git a/llvm/include/llvm/BinaryFormat/ELFRelocs/NUON.def b/llvm/include/llvm/BinaryFormat/ELFRelocs/NUON.def
+new file mode 100644
+index 0000000..079f0ea
+--- /dev/null
++++ b/llvm/include/llvm/BinaryFormat/ELFRelocs/NUON.def
+@@ -0,0 +1,30 @@
++#ifndef ELF_RELOC
++#error "ELF_RELOC must be defined"
++#endif
++
++// NUON MPE relocations (RELA). The instruction relocations apply at the start
++// of the instruction, which for 48- and 64-bit instructions is the extension
++// prefix; the type says where the bits go.
++ELF_RELOC(R_NUON_NONE,           0)
++ELF_RELOC(R_NUON_32,             1)  // 32-bit data word
++ELF_RELOC(R_NUON_16,             2)  // 16-bit data word
++ELF_RELOC(R_NUON_8,              3)  // 8-bit data byte
++ELF_RELOC(R_NUON_ALU16_EXT,      4)  // 48-bit ALU immediate
++ELF_RELOC(R_NUON_ALU32_EXT_A,    5)  // 64-bit ALU immediate, low bits in a
++ELF_RELOC(R_NUON_ALU32_EXT_B,    6)  // 64-bit ALU immediate, low bits in b
++ELF_RELOC(R_NUON_ALU32_EXT_C,    7)  // 64-bit ALU immediate, low bits in c
++ELF_RELOC(R_NUON_MVS_EXT,        8)  // 48-bit mv_s immediate
++ELF_RELOC(R_NUON_RCU_EXT,        9)  // 48-bit addr/mvr immediate
++ELF_RELOC(R_NUON_STS_EXT,       10)  // 64-bit st_s immediate
++ELF_RELOC(R_NUON_MEM_B,         11)  // ld_b absolute address
++ELF_RELOC(R_NUON_MEM_W,         12)  // ld_w/ld_p/ld_pz/st_p/st_pz address
++ELF_RELOC(R_NUON_MEM_S,         13)  // ld_s/st_s absolute address
++ELF_RELOC(R_NUON_MEM_SV,        14)  // ld_sv/st_sv absolute address
++ELF_RELOC(R_NUON_MEM_V,         15)  // ld_v/st_v absolute address
++ELF_RELOC(R_NUON_JMP_LOCAL,     16)  // 32-bit jmp/jsr local address
++ELF_RELOC(R_NUON_JMP_ABS,       17)  // 64-bit jmp/jsr address
++ELF_RELOC(R_NUON_BRA16CC,       18)  // 16-bit conditional bra
++ELF_RELOC(R_NUON_BRA16,         19)  // 16-bit bra
++ELF_RELOC(R_NUON_BRA32,         20)  // 32-bit bra
++ELF_RELOC(R_NUON_BRA48,         21)  // 48-bit bra
++ELF_RELOC(R_NUON_STS_ADDR,      22)  // 64-bit st_s #imm destination address
+diff --git a/llvm/include/llvm/MC/MCAsmInfo.h b/llvm/include/llvm/MC/MCAsmInfo.h
+index 6b29225..e7a636c 100644
+--- a/llvm/include/llvm/MC/MCAsmInfo.h
++++ b/llvm/include/llvm/MC/MCAsmInfo.h
+@@ -193,6 +193,16 @@ protected:
+   /// still be lexed as a comment.
+   bool AllowDollarAtStartOfIdentifier = false;
+ 
++  /// This is true if the assembler allows the "`" character at the start of
++  /// a string to be lexed as an AsmToken::Identifier. Such names are local
++  /// labels whose scope is set by MCContext::setBackquoteLabelScope.
++  bool AllowBackquoteAtStartOfIdentifier = false;
++
++  /// Assemblers in the style of VM Labs' llama: macro parameters are written
++  /// as bare names (as in .altmacro mode), ".mend" ends a macro definition and
++  /// ".end" closes a conditional instead of ending the file.
++  bool UseLlamaStyleMacros = false;
++
+   /// This is true if the assembler allows the "@" character at the start of
+   /// a string to be lexed as an AsmToken::Identifier.
+   /// If the AsmLexer determines that the string can be lexed as a possible
+@@ -590,6 +600,10 @@ public:
+   bool doesAllowDollarAtStartOfIdentifier() const {
+     return AllowDollarAtStartOfIdentifier;
+   }
++  bool doesAllowBackquoteAtStartOfIdentifier() const {
++    return AllowBackquoteAtStartOfIdentifier;
++  }
++  bool useLlamaStyleMacros() const { return UseLlamaStyleMacros; }
+   bool supportsNameQuoting() const { return SupportsQuotedNames; }
+ 
+   bool doesSupportDataRegionDirectives() const {
+diff --git a/llvm/include/llvm/MC/MCContext.h b/llvm/include/llvm/MC/MCContext.h
+index 7e76abe..991c3ec 100644
+--- a/llvm/include/llvm/MC/MCContext.h
++++ b/llvm/include/llvm/MC/MCContext.h
+@@ -323,6 +323,9 @@ private:
+ 
+   SpecificBumpPtrAllocator<MCSubtargetInfo> MCSubtargetAllocator;
+ 
++  /// Scope number for backquote local labels.
++  unsigned BackquoteLabelScope = 0;
++
+   /// Do automatic reset in destructor
+   bool AutoReset;
+ 
+@@ -485,6 +488,11 @@ public:
+   /// For example, parse "a\"b\\" as a"\.
+   LLVM_ABI MCSymbol *parseSymbol(const Twine &Name);
+ 
++  /// Set the scope for local labels written with a leading backquote (see
++  /// MCAsmInfo::AllowBackquoteAtStartOfIdentifier). parseSymbol gives "`name"
++  /// a private name unique to the current scope.
++  void setBackquoteLabelScope(unsigned Scope) { BackquoteLabelScope = Scope; }
++
+   /// Gets a symbol that will be defined to the final stack offset of a local
+   /// variable after codegen.
+   ///
+diff --git a/llvm/include/llvm/Object/ELFObjectFile.h b/llvm/include/llvm/Object/ELFObjectFile.h
+index 6d72741..cc286a7 100644
+--- a/llvm/include/llvm/Object/ELFObjectFile.h
++++ b/llvm/include/llvm/Object/ELFObjectFile.h
+@@ -1323,6 +1323,8 @@ StringRef ELFObjectFile<ELFT>::getFileFormatName() const {
+       return "elf32-loongarch";
+     case ELF::EM_XTENSA:
+       return "elf32-xtensa";
++    case ELF::EM_NUON:
++      return "elf32-nuon";
+     default:
+       return "elf32-unknown";
+     }
+@@ -1456,6 +1458,9 @@ template <class ELFT> Triple::ArchType ELFObjectFile<ELFT>::getArch() const {
+   case ELF::EM_XTENSA:
+     return Triple::xtensa;
+ 
++  case ELF::EM_NUON:
++    return Triple::nuon;
++
+   default:
+     return Triple::UnknownArch;
+   }
+diff --git a/llvm/include/llvm/TargetParser/Triple.h b/llvm/include/llvm/TargetParser/Triple.h
+index c5af232..b936328 100644
+--- a/llvm/include/llvm/TargetParser/Triple.h
++++ b/llvm/include/llvm/TargetParser/Triple.h
+@@ -64,6 +64,7 @@ public:
+     loongarch32, // LoongArch (32-bit): loongarch32
+     loongarch64, // LoongArch (64-bit): loongarch64
+     m68k,        // M68k: Motorola 680x0 family
++    nuon,        // NUON: VM Labs NUON media processor (MPE)
+     mips,        // MIPS: mips, mipsallegrex, mipsr6
+     mipsel,      // MIPSEL: mipsel, mipsallegrexe, mipsr6el
+     mips64,      // MIPS64: mips64, mips64r6, mipsn32, mipsn32r6
+diff --git a/llvm/lib/BinaryFormat/ELF.cpp b/llvm/lib/BinaryFormat/ELF.cpp
+index 4b430bc..204a22a 100644
+--- a/llvm/lib/BinaryFormat/ELF.cpp
++++ b/llvm/lib/BinaryFormat/ELF.cpp
+@@ -197,6 +197,7 @@ uint16_t ELF::convertArchNameToEMachine(StringRef Arch) {
+       .Case("ve", EM_VE)
+       .Case("csky", EM_CSKY)
+       .Case("loongarch", EM_LOONGARCH)
++      .Case("nuon", EM_NUON)
+       .Default(EM_NONE);
+ }
+ 
+@@ -262,6 +263,8 @@ uint16_t ELF::convertTripleArchTypeToEMachine(Triple::ArchType ArchType) {
+     return EM_XCORE;
+   case Triple::xtensa:
+     return EM_XTENSA;
++  case Triple::nuon:
++    return EM_NUON;
+   }
+ }
+ 
+@@ -628,6 +631,8 @@ StringRef ELF::convertEMachineToArchName(uint16_t EMachine) {
+     return "csky";
+   case EM_LOONGARCH:
+     return "loongarch";
++  case EM_NUON:
++    return "nuon";
+   default:
+     return "None";
+   }
+diff --git a/llvm/lib/MC/MCContext.cpp b/llvm/lib/MC/MCContext.cpp
+index cea521d..952127a 100644
+--- a/llvm/lib/MC/MCContext.cpp
++++ b/llvm/lib/MC/MCContext.cpp
+@@ -253,6 +253,11 @@ MCSymbol *MCContext::parseSymbol(const Twine &Name) {
+     NameRef = SV;
+   }
+ 
++  if (NameRef.starts_with("`") && MAI.doesAllowBackquoteAtStartOfIdentifier())
++    return getOrCreateSymbol(MAI.getInternalSymbolPrefix() + "local" +
++                             Twine(BackquoteLabelScope) + "." +
++                             NameRef.drop_front());
++
+   return getOrCreateSymbol(NameRef);
+ }
+ 
+diff --git a/llvm/lib/MC/MCParser/AsmLexer.cpp b/llvm/lib/MC/MCParser/AsmLexer.cpp
+index 8e4b7be..9089fda 100644
+--- a/llvm/lib/MC/MCParser/AsmLexer.cpp
++++ b/llvm/lib/MC/MCParser/AsmLexer.cpp
+@@ -876,6 +876,8 @@ AsmToken AsmLexer::LexToken() {
+     // respective switch cases.
+     if (isalpha(CurChar) || CurChar == '_' || CurChar == '.')
+       return LexIdentifier();
++    if (CurChar == '`' && MAI.doesAllowBackquoteAtStartOfIdentifier())
++      return LexIdentifier();
+ 
+     // Unknown character, emit an error.
+     return ReturnError(TokStart, "invalid character in input");
+diff --git a/llvm/lib/MC/MCParser/AsmParser.cpp b/llvm/lib/MC/MCParser/AsmParser.cpp
+index e0ad48f..b9d3bda 100644
+--- a/llvm/lib/MC/MCParser/AsmParser.cpp
++++ b/llvm/lib/MC/MCParser/AsmParser.cpp
+@@ -803,6 +803,7 @@ AsmParser::AsmParser(SourceMgr &SM, MCContext &Ctx, MCStreamer &Out,
+     LFIParser->Initialize(*this);
+   }
+   initializeDirectiveKindMap();
++  AltMacroMode = MAI.useLlamaStyleMacros();
+   initializeCVDefRangeTypeMap();
+ }
+ 
+@@ -4780,7 +4781,9 @@ bool AsmParser::parseDirectiveMacro(SMLoc DirectiveLoc) {
+     // preprocessor line marker.
+     if (getLexer().is(AsmToken::Identifier)) {
+       if (getTok().getIdentifier() == ".endm" ||
+-          getTok().getIdentifier() == ".endmacro") {
++          getTok().getIdentifier() == ".endmacro" ||
++          (MAI.useLlamaStyleMacros() &&
++           getTok().getIdentifier().equals_insensitive(".mend"))) {
+         if (MacroDepth == 0) { // Outermost macro.
+           EndToken = getTok();
+           Lexer.Lex();
+@@ -5647,7 +5650,7 @@ void AsmParser::initializeDirectiveKindMap() {
+   DirectiveKindMap[".ifnotdef"] = DK_IFNOTDEF;
+   DirectiveKindMap[".elseif"] = DK_ELSEIF;
+   DirectiveKindMap[".else"] = DK_ELSE;
+-  DirectiveKindMap[".end"] = DK_END;
++  DirectiveKindMap[".end"] = MAI.useLlamaStyleMacros() ? DK_ENDIF : DK_END;
+   DirectiveKindMap[".endif"] = DK_ENDIF;
+   DirectiveKindMap[".skip"] = DK_SKIP;
+   DirectiveKindMap[".space"] = DK_SPACE;
+diff --git a/llvm/lib/Object/ELF.cpp b/llvm/lib/Object/ELF.cpp
+index 5dbdecc..8179140 100644
+--- a/llvm/lib/Object/ELF.cpp
++++ b/llvm/lib/Object/ELF.cpp
+@@ -183,6 +183,13 @@ StringRef llvm::object::getELFRelocationTypeName(uint32_t Machine,
+       break;
+     }
+     break;
++  case ELF::EM_NUON:
++    switch (Type) {
++#include "llvm/BinaryFormat/ELFRelocs/NUON.def"
++    default:
++      break;
++    }
++    break;
+   default:
+     break;
+   }
+diff --git a/llvm/lib/ObjectYAML/ELFYAML.cpp b/llvm/lib/ObjectYAML/ELFYAML.cpp
+index 0d742e3..2a6a2d4 100644
+--- a/llvm/lib/ObjectYAML/ELFYAML.cpp
++++ b/llvm/lib/ObjectYAML/ELFYAML.cpp
+@@ -358,6 +358,7 @@ void ScalarEnumerationTraits<ELFYAML::ELF_EM>::enumeration(
+   ECase(EM_VE);
+   ECase(EM_CSKY);
+   ECase(EM_LOONGARCH);
++  ECase(EM_NUON);
+   ECase(EM_INTELGT);
+ #undef ECase
+   IO.enumFallback<Hex16>(Value);
+@@ -923,6 +924,9 @@ void ScalarEnumerationTraits<ELFYAML::ELF_REL>::enumeration(
+   case ELF::EM_XTENSA:
+ #include "llvm/BinaryFormat/ELFRelocs/Xtensa.def"
+     break;
++  case ELF::EM_NUON:
++#include "llvm/BinaryFormat/ELFRelocs/NUON.def"
++    break;
+   default:
+     // Nothing to do.
+     break;
+diff --git a/llvm/lib/TargetParser/Triple.cpp b/llvm/lib/TargetParser/Triple.cpp
+index 2e4fe7c..c648536 100644
+--- a/llvm/lib/TargetParser/Triple.cpp
++++ b/llvm/lib/TargetParser/Triple.cpp
+@@ -84,6 +84,8 @@ StringRef Triple::getArchTypeName(ArchType Kind) {
+     return "loongarch64";
+   case m68k:
+     return "m68k";
++  case nuon:
++    return "nuon";
+   case mips64:
+     return "mips64";
+   case mips64el:
+@@ -329,6 +331,8 @@ StringRef Triple::getArchTypePrefix(ArchType Kind) {
+ 
+   case m68k:
+     return "m68k";
++  case nuon:
++    return "nuon";
+ 
+   case mips:
+   case mipsel:
+@@ -512,6 +516,7 @@ Triple::ArchType Triple::getArchTypeForLLVMName(StringRef Name) {
+       .Case("avr", avr)
+       .StartsWith("bpf", BPFArch)
+       .Case("m68k", m68k)
++      .Case("nuon", nuon)
+       .Case("mips", mips)
+       .Case("mipsel", mipsel)
+       .Case("mips64", mips64)
+@@ -666,6 +671,7 @@ Triple::ArchType Triple::parseArch(StringRef ArchName) {
+           .Case("thumbeb", Triple::thumbeb)
+           .Case("avr", Triple::avr)
+           .Case("m68k", Triple::m68k)
++          .Case("nuon", Triple::nuon)
+           .Case("msp430", Triple::msp430)
+           .Cases({"mips", "mipseb", "mipsallegrex", "mipsisa32r6", "mipsr6"},
+                  Triple::mips)
+@@ -1023,6 +1029,7 @@ static Triple::ObjectFormatType getDefaultFormat(const Triple &T) {
+   case Triple::loongarch32:
+   case Triple::loongarch64:
+   case Triple::m68k:
++  case Triple::nuon:
+   case Triple::mips64:
+   case Triple::mips64el:
+   case Triple::mips:
+@@ -1795,6 +1802,7 @@ unsigned Triple::getArchPointerBitWidth(llvm::Triple::ArchType Arch) {
+   case llvm::Triple::lanai:
+   case llvm::Triple::loongarch32:
+   case llvm::Triple::m68k:
++  case llvm::Triple::nuon:
+   case llvm::Triple::mips:
+   case llvm::Triple::mipsel:
+   case llvm::Triple::nvptx:
+@@ -1906,6 +1914,7 @@ Triple Triple::get32BitArchVariant() const {
+   case Triple::lanai:
+   case Triple::loongarch32:
+   case Triple::m68k:
++  case Triple::nuon:
+   case Triple::mips:
+   case Triple::mipsel:
+   case Triple::nvptx:
+@@ -2005,6 +2014,7 @@ Triple Triple::get64BitArchVariant() const {
+   case Triple::kalimba:
+   case Triple::lanai:
+   case Triple::m68k:
++  case Triple::nuon:
+   case Triple::msp430:
+   case Triple::r600:
+   case Triple::shave:
+@@ -2207,6 +2217,7 @@ Triple Triple::getLittleEndianArchVariant() const {
+   case Triple::sparcv9:
+   case Triple::systemz:
+   case Triple::m68k:
++  case Triple::nuon:
+ 
+   // ARM is intentionally unsupported here, changing the architecture would
+   // drop any arch suffixes.
+@@ -2544,6 +2555,7 @@ ExceptionHandling Triple::getDefaultExceptionHandling() const {
+   case Triple::hexagon:
+   case Triple::lanai:
+   case Triple::m68k:
++  case Triple::nuon:
+   case Triple::msp430:
+   case Triple::systemz:
+   case Triple::xcore:
+diff --git a/llvm/tools/llvm-mc/llvm-mc.cpp b/llvm/tools/llvm-mc/llvm-mc.cpp
+index 903f82e..a877dc9 100644
+--- a/llvm/tools/llvm-mc/llvm-mc.cpp
++++ b/llvm/tools/llvm-mc/llvm-mc.cpp
+@@ -371,7 +371,8 @@ static int AssembleInput(const char *ProgName, const Target *TheTarget,
+   Parser->setTargetParser(*TAP);
+   Parser->getLexer().setLexMasmIntegers(LexMasmIntegers);
+   Parser->getLexer().setLexMasmHexFloats(LexMasmHexFloats);
+-  Parser->getLexer().setLexMotorolaIntegers(LexMotorolaIntegers);
++  Parser->getLexer().setLexMotorolaIntegers(LexMotorolaIntegers ||
++                                            MAI.shouldUseMotorolaIntegers());
+ 
+   int Res = Parser->Run(NoInitialTextSection);
+ 
+diff --git a/llvm/tools/llvm-readobj/ELFDumper.cpp b/llvm/tools/llvm-readobj/ELFDumper.cpp
+index bdc3062..da20ee7 100644
+--- a/llvm/tools/llvm-readobj/ELFDumper.cpp
++++ b/llvm/tools/llvm-readobj/ELFDumper.cpp
+@@ -1331,6 +1331,7 @@ constexpr EnumStringDef<unsigned, 2> ElfMachineTypeDefs[] = {
+   ENUM_ENT(EM_BPF,           "EM_BPF"),
+   ENUM_ENT(EM_VE,            "NEC SX-Aurora Vector Engine"),
+   ENUM_ENT(EM_LOONGARCH,     "LoongArch"),
++  ENUM_ENT(EM_NUON,          "VM Labs NUON"),
+   ENUM_ENT(EM_INTELGT,       "Intel Graphics Technology"),
+ };
+ // clang-format on

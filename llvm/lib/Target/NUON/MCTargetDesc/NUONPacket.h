@@ -1,0 +1,65 @@
+//===-- NUONPacket.h - NUON instruction packets -----------------*- C++ -*-===//
+//
+// Part of the nuon-llvm project, under the Apache License v2.0 with LLVM
+// Exceptions. See the LICENSE file for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// A packet is an MCInst with opcode TargetOpcode::BUNDLE:
+//   operand 0  pad words at the start of the packet (inserted by the
+//              assembler so that the next packet is placed correctly)
+//   operand 1  words of a separate nop packet emitted in front of this one,
+//              used when there is no previous packet to hold the pads
+//   operand 2+ the instructions, in encoding order
+//
+// "dec rc0"/"dec rc1" are DEC16 instructions in the packet. When the packet
+// has another RCU instruction they are encoded in its low two bits instead of
+// as a word of their own.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef LLVM_LIB_TARGET_NUON_MCTARGETDESC_NUONPACKET_H
+#define LLVM_LIB_TARGET_NUON_MCTARGETDESC_NUONPACKET_H
+
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/MC/MCInst.h"
+#include "llvm/CodeGen/TargetOpcodes.h"
+#include <string>
+
+namespace llvm {
+class MCInstrInfo;
+
+namespace NUON {
+
+enum : unsigned {
+  PacketPadOp = 0,
+  PacketNopOp = 1,
+  PacketFirstInst = 2,
+};
+
+// No packet may span more than two aligned 64-bit blocks.
+constexpr unsigned MaxPacketBytes = 16;
+
+bool isPacket(const MCInst &MI);
+void initPacket(MCInst &Packet);
+unsigned getNumPacketInsts(const MCInst &Packet);
+const MCInst &getPacketInst(const MCInst &Packet, unsigned I);
+
+// Index of the RCU instruction that DEC requests are folded into, or -1.
+int getDecCarrier(const MCInst &Packet, const MCInstrInfo &MCII);
+
+// Bytes of the instructions alone, without inserted pads.
+unsigned getPacketBodySize(const MCInst &Packet, const MCInstrInfo &MCII);
+// Bytes of the encoded packet, with inserted pads and nop packet.
+unsigned getPacketSize(const MCInst &Packet, const MCInstrInfo &MCII);
+
+// Merges DEC requests, moves a 16-bit ALU instruction to the end (it has no
+// stop bit) and checks that the packet is legal. Returns an error message, or
+// an empty string.
+std::string finalizePacket(MCInst &Packet, const MCInstrInfo &MCII);
+
+} // namespace NUON
+} // namespace llvm
+
+#endif
