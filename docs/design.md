@@ -783,7 +783,17 @@ by hand because those tools are proprietary.
    run next to `blessdriver`, `blessdisk` and `hash-image` on programs and
    images of many sizes, with and without a `nuon.dat`, and at the 128 KiB
    block boundaries: every `.bless` and `.hash` file matches byte for byte.
-9. **Graphics tools.** The SDK samples' images convert to the files the
+9. **cctest.** `bench/cctest` runs 42 feature tests and 22 benchmarks,
+   built by `mgcc`/`mg++` and by clang, and checks that both builds compute
+   what the `mgcc` build computes; each build also runs the other
+   compiler's copy of the C benchmarks, linked in, so speed is compared on
+   the same machine and calls cross between the compilers' code. Both builds
+   pass at -O0, -O1, -O2, -O3 and -Os. The program reports through the
+   screen (data pages a script reads from screenshots or captured frames),
+   so it runs on a NUON as well as in Nuance. It found that computed `goto`
+   could not be compiled, and three faults of the SDK's runtime, which its
+   tests avoid (see `bench/cctest/README.md`).
+10. **Graphics tools.** The SDK samples' images convert to the files the
    samples ship with, and about a thousand random images and option sets
    give the same files and messages from `nuon-bmp2mbm` as from `BMP2MBM`.
    The MBM tools and `nuon-rgb2ycrcb` were compared the same way. The test

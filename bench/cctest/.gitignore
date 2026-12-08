@@ -1,0 +1,5 @@
+obj-mgcc/
+obj-clang/
+cd-mgcc/
+cd-clang/
+cctest-*.cof

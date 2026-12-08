@@ -33,6 +33,7 @@ SDK, the NUON BIOS and the
 
 How this was checked:
 
+- `bench/cctest`, a test and benchmark program, runs 42 feature tests and 22 benchmarks built by `mgcc`/`mg++` and by clang, at every optimisation level, in Nuance or on a NUON: both builds compute the same, and each build also runs the other compiler's copy of the C benchmarks, so their speed is compared on the same machine. Results come back from the screen; `utils/nuon-cctest.py` builds, runs and reads them.
 - C test programs (integer and floating-point arithmetic, memory, calls, control flow) print the same results when built by clang at every optimisation level as when built by `mgcc`. An ABI test is built from two files compiled by each compiler and linked in all four combinations.
 - All the SDK's C sample programs that `mgcc` builds on Linux also build with clang standing in for it. Run in Nuance, 37 of the 53 programs give screenshots identical to the `mgcc` builds'. The other 15 that draw a screen depend on timing (clocks, animations, random seeds), and their screens were checked by eye. (Two SDK samples are C++ and use the SDK's C++ libraries, so they need `mg++`.)
 - A C++ test program using what `mg++` supports (classes, multiple and virtual inheritance, templates, RTTI, exceptions, static construction) prints the same built by `mg++` and by clang at every optimisation level. A second one uses libc++ (containers, strings, algorithms, smart pointers, `std::function`, `<variant>`, library exceptions) and prints what it prints built natively on the host.
@@ -131,6 +132,14 @@ nuon-mbm2bmp -mips sprite.MBM                            # sprite_0.bmp, ...
 nuon-ycrcb2bmp -w 64 -o logo.bmp logo.ycrcb
 ```
 
+Test the compiler against the SDK's, in Nuance or on a NUON (see
+`bench/cctest/README.md`):
+
+```sh
+utils/nuon-cctest.py run --tools build/bin --nuance-cli /path/to/nuance-cli
+utils/nuon-cctest.py decode capture-*.png     # frames captured from a NUON
+```
+
 Disassemble:
 
 ```sh
@@ -214,6 +223,7 @@ splitting programs into assembly and data, matching decompiled C) live in
 - `runtime/c99`: C99 additions to the SDK's C library, for libc++. `runtime/builtins`: compiler helpers of our own.
 - `utils/build-runtime.py`: builds compiler-rt's builtins into `libclang_rt.builtins.a`, and the C++ runtime.
 - `test`: the lit test suite; `test/run`: C and C++ programs run in Nuance by `utils/nuon-run-tests.py`.
+- `bench/cctest`: the test and benchmark program; `utils/nuon-cctest.py` builds, runs and reads it.
 - `docs/design.md`: how it fits together and why.
 
 ## License
