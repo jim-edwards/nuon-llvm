@@ -354,6 +354,12 @@ built by both compilers. C++ is described in its own section below.
   checked on 2000 generated structures. One difference remains: a structure
   of nothing but zero-width bit-fields (size 0) takes their type's alignment
   in `mgcc` and 4 in clang.
+- `bool` from `<stdbool.h>` is the SDK's: an enum of 4 bytes, not C99's
+  1-byte `_Bool`, and a value converted to it is kept (`bool b = 2` stays
+  2), as in `mgcc`. The driver looks in `include/nuon/c` (from
+  `runtime/c/include`) before clang's own headers, whose `stdbool.h` would
+  give `_Bool`. In C23 `bool` is a keyword and stays `_Bool`; C++ has its own
+  `bool` (1 byte; `mg++`'s is 4, but clang++ uses another C++ ABI anyway).
 - An enum is 4 bytes. One whose values do not all fit in an `int` or an
   `unsigned int` (such as -1 and 0x80000000) is 8 bytes in clang; `mgcc`
   keeps 4.
@@ -718,9 +724,8 @@ are left out. Names get the C underscore: `_tag_member`, `_tag$size`, and
 from clang's record layout, which follows `mgcc` (see "Types and layout"),
 and the order from walking the declarations, nested ones first. It leaves out
 definitions in clang's own headers (`max_align_t`). On all 278 SDK headers it
-writes what `h2i` writes, except for `<stdbool.h>`: clang's own comes first
-on the include path, so there `bool` is `_Bool` and not the SDK's enum. An
-enum whose values do not fit in 32 bits is 8 bytes in clang and 4 in `mgcc`.
+writes what `h2i` writes. An enum whose values do not fit in 32 bits is 8
+bytes in clang and 4 in `mgcc`.
 
 ### DataTool
 

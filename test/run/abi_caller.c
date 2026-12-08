@@ -24,6 +24,12 @@ int main(void) {
     b.g = 1; b.h = 100; b.s = -200; b.q = 0x123456789aLL;
     kprintf("bf %d size %d %d\n", f_bf(b, 3), f_bfsize(), (int)sizeof(struct BF));
   }
+  {
+    struct BB b = f_retbb(7);
+    kprintf("retbb %d %d %d %d\n", b.a, b.c, b.b[0], b.b[1]);
+    b.a = true; b.b[0] = true; b.b[1] = false;
+    kprintf("bb %d\n", f_bb(b));
+  }
   kprintf("chars %d %d %d\n", f_chars(-5, 200, -1000, 60000), f_retc(50), f_retus(10000));
   p.x = 2; p.y = 5;
   r = f_var(1, 2, 0x100000003LL, p, 1.25, 6);

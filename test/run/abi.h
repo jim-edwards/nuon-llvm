@@ -2,6 +2,7 @@
    the two files with different compilers checks that their calling
    conventions agree. */
 #include <stdarg.h>
+#include <stdbool.h>
 extern void kprintf(const char *fmt, ...);
 
 struct P { int x, y; };
@@ -11,6 +12,8 @@ struct Mid { int a[9]; };
 /* Bit-fields packed across their types' boundaries, as mgcc packs them. */
 struct BF { char c; unsigned g:2; unsigned char h:7; int s:9; int :0;
             long long q:40; char d; };
+/* bool is the SDK's 4-byte enum in both compilers. */
+struct BB { bool a; char c; bool b[2]; };
 
 int f_many(int a, int b, int c, int d, int e, int f, int g, int h, int i,
            int j, int k, int l);
@@ -26,6 +29,8 @@ int f_mid(int a, int b, struct Mid m, int c);
 int f_bf(struct BF b, int z);
 struct BF f_retbf(int x);
 int f_bfsize(void);
+int f_bb(struct BB b);
+struct BB f_retbb(int x);
 int f_chars(signed char a, unsigned char b, short c, unsigned short d);
 signed char f_retc(int x);
 unsigned short f_retus(int x);

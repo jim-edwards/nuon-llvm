@@ -48,6 +48,14 @@ void NUONToolChain::AddClangSystemIncludeArgs(const ArgList &DriverArgs,
                                               ArgStringList &CC1Args) const {
   if (DriverArgs.hasArg(options::OPT_nostdinc))
     return;
+  // include/nuon/c, next to the compiler's bin directory, comes before
+  // clang's own headers: its stdbool.h makes bool the SDK's 4-byte enum, so
+  // that structures holding one are laid out as mgcc lays them out.
+  if (!DriverArgs.hasArg(options::OPT_nostdlibinc)) {
+    SmallString<128> Dir(getDriver().Dir);
+    llvm::sys::path::append(Dir, "..", "include", "nuon", "c");
+    addSystemInclude(DriverArgs, CC1Args, Dir);
+  }
   if (!DriverArgs.hasArg(options::OPT_nobuiltininc)) {
     SmallString<128> Dir(getDriver().ResourceDir);
     llvm::sys::path::append(Dir, "include");

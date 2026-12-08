@@ -26,6 +26,12 @@ struct BF f_retbf(int x) {
   return b;
 }
 int f_bfsize(void) { return sizeof(struct BF); }
+int f_bb(struct BB b) { return b.a * 1000 + b.c * 10 + b.b[0] * 2 + b.b[1] + sizeof(b); }
+struct BB f_retbb(int x) {
+  struct BB b;
+  b.a = x > 0; b.c = x; b.b[0] = false; b.b[1] = true;
+  return b;
+}
 int f_chars(signed char a, unsigned char b, short c, unsigned short d) { return a * 1000000 + b * 10000 + c * 3 + d; }
 signed char f_retc(int x) { return (signed char)(x * 3); }
 unsigned short f_retus(int x) { return (unsigned short)(x * 7); }

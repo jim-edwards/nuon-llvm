@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Build the runtime libraries for NUON.
 
+Installs the C headers of runtime/c next to the tools (in
+../include/nuon/c), where clang --target=nuon looks first: stdbool.h, whose
+bool is the SDK's 4-byte enum, as mgcc has it.
+
 Builds, with the NUON clang:
 
 * compiler-rt's builtins (integer, soft-float and conversion helpers), as
@@ -32,6 +36,8 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# Headers that take the place of clang's own for NUON C.
+C_HEADERS = os.path.join(ROOT, "runtime", "c", "include")
 # Builtins of our own, and the C99 additions to the SDK's C library.
 OWN_BUILTINS = os.path.join(ROOT, "runtime", "builtins")
 C99 = os.path.join(ROOT, "runtime", "c99")
@@ -127,6 +133,14 @@ IEEE_FP = ["addsf3", "subsf3", "mulsf3", "divsf3", "adddf3", "subdf3",
            "muldf3", "divdf3", "truncdfsf2"]
 
 
+def install_c_headers(prefix):
+    dest = os.path.join(prefix, "include", "nuon", "c")
+    if os.path.exists(dest):
+        shutil.rmtree(dest)
+    shutil.copytree(C_HEADERS, dest)
+    print("installed the C headers in", dest, flush=True)
+
+
 def build_builtins(args, clang, ar, prefix):
     res = subprocess.run([clang, "--target=nuon", "-print-resource-dir"],
                          capture_output=True, text=True, check=True)
@@ -210,6 +224,7 @@ def main():
         args.sdk = os.path.abspath(args.sdk)
         if not os.path.exists(os.path.join(args.sdk, "include", "stdio.h")):
             sys.exit("no SDK headers in " + os.path.join(args.sdk, "include"))
+    install_c_headers(prefix)
     build_builtins(args, clang, ar, prefix)
     if not args.sdk:
         print("no SDK given: not building the C++ runtime")
