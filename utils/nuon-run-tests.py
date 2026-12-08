@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Compile the C tests in test/run with clang and run them in Nuance.
+"""Compile the C and C++ tests in test/run with clang and run them in Nuance.
 
 Each test prints its results with kprintf. The output must match the
 .expected file next to the test, which holds what the program prints when
-built with the VM Labs compiler (mgcc). With --mgcc the expected output is
-produced again from mgcc builds and compared too.
+built with the VM Labs compiler (mgcc, or mg++ for C++). With --mgcc the
+expected output is produced again from mgcc and mg++ builds and compared
+too. Tests of the C++ standard library, which the VM Labs SDK does not have,
+are built with clang only; their expected output is the program's on the
+host.
 
 The ABI test is built from two files, abi_callee.c and abi_caller.c. Both
 are compiled by each compiler and linked in all four combinations, so calls
@@ -22,6 +25,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(ROOT, "test", "run")
+# Tests the VM Labs compilers cannot build.
+CLANG_ONLY = {"cxx_lib"}
 
 
 def run(cmd, **kw):
@@ -64,15 +69,17 @@ def main():
     clang = os.path.join(os.path.abspath(args.tools), "clang")
     work = args.keep or tempfile.mkdtemp(prefix="nuon-run-")
     os.makedirs(work, exist_ok=True)
-    names = args.tests or sorted(
-        f[:-2] for f in os.listdir(TESTS)
-        if f.endswith(".c") and not f.startswith("abi_")) + ["abi"]
+    sources = {os.path.splitext(f)[0]: f for f in os.listdir(TESTS)
+               if f.endswith((".c", ".cpp")) and not f.startswith("abi_")}
+    names = args.tests or sorted(sources) + ["abi"]
 
     def cc(compiler, src, out, link=True):
+        cxx = src[0].endswith(".cpp")
         if compiler == "clang":
-            cmd = [clang, "--target=nuon", args.opt, "-I", TESTS]
+            cmd = [clang + ("++" if cxx else ""), "--target=nuon", args.opt,
+                   "-I", TESTS]
         else:
-            cmd = ["mgcc", "-O2", "-I", TESTS]
+            cmd = ["mg++" if cxx else "mgcc", "-O2", "-I", TESTS]
         if not link:
             cmd.append("-c")
         run(cmd + src + ["-o", out])
@@ -100,8 +107,10 @@ def main():
                     builds.append(("callee %s, caller %s" % (a, b), out))
         else:
             for c in compilers:
+                if c != "clang" and name in CLANG_ONLY:
+                    continue
                 out = os.path.join(work, "%s.%s.cof" % (name, c))
-                cc(c, [os.path.join(TESTS, name + ".c")], out)
+                cc(c, [os.path.join(TESTS, sources[name])], out)
                 builds.append((c, out))
         for what, cof in builds:
             try:

@@ -9,6 +9,7 @@
 #ifndef LLVM_LIB_TARGET_NUON_NUONISELLOWERING_H
 #define LLVM_LIB_TARGET_NUON_NUONISELLOWERING_H
 
+#include "MCTargetDesc/NUONMCTargetDesc.h"
 #include "llvm/CodeGen/SelectionDAG.h"
 #include "llvm/CodeGen/TargetLowering.h"
 
@@ -49,6 +50,17 @@ public:
                               MachineBasicBlock *MBB) const override;
 
   bool areJTsAllowed(const Function *Fn) const override { return false; }
+
+  // The unwinder enters a landing pad with the exception in r0 and the
+  // selector in r1.
+  Register
+  getExceptionPointerRegister(const Constant *PersonalityFn) const override {
+    return NUON::R0;
+  }
+  Register
+  getExceptionSelectorRegister(const Constant *PersonalityFn) const override {
+    return NUON::R1;
+  }
 
   std::pair<unsigned, const TargetRegisterClass *>
   getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI,

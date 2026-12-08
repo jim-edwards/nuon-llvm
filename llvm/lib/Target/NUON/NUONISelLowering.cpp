@@ -231,6 +231,22 @@ SDValue NUONTargetLowering::LowerFormalArguments(
     int FI = MFI.CreateFixedObject(4, CCInfo.getStackSize(), true);
     MF.getInfo<NUONMachineFunctionInfo>()->setVarArgsFrameIndex(FI);
   }
+
+  // As in the VM Labs compiler, main starts by calling __main, which runs the
+  // static constructors listed in the ctors section.
+  const Function &F = MF.getFunction();
+  if (F.hasExternalLinkage() && F.getName() == "main") {
+    SmallVector<SDValue, 4> Chains = {Chain};
+    for (SDValue V : InVals)
+      if (V.getNode()->getNumValues() > 1)
+        Chains.push_back(V.getValue(1));
+    TargetLowering::CallLoweringInfo CLI(DAG);
+    CLI.setDebugLoc(DL)
+        .setChain(DAG.getNode(ISD::TokenFactor, DL, MVT::Other, Chains))
+        .setLibCallee(CallingConv::C, Type::getVoidTy(*DAG.getContext()),
+                      DAG.getExternalSymbol("__main", MVT::i32), {});
+    Chain = LowerCallTo(CLI).second;
+  }
   return Chain;
 }
 
@@ -484,12 +500,15 @@ SDValue NUONTargetLowering::lowerVASTART(SDValue Op, SelectionDAG &DAG) const {
 // Stores a byte or halfword by rewriting the word that holds it. Scalar
 // loads and stores ignore the low two address bits; the rotate by eight
 // times the address moves the mask and the value to the addressed position.
+// A halfword that may cross a word boundary is stored as two bytes.
 SDValue NUONTargetLowering::lowerSTORE(SDValue Op, SelectionDAG &DAG) const {
   auto *ST = cast<StoreSDNode>(Op);
   assert(ST->isTruncatingStore() && ST->isUnindexed() &&
          "only byte and halfword stores are lowered");
   SDLoc DL(Op);
   unsigned Bits = ST->getMemoryVT().getSizeInBits();
+  if (Bits == 16 && ST->getAlign() < Align(2))
+    return expandUnalignedStore(ST, DAG);
   SDValue Ptr = ST->getBasePtr();
   MachineFunction &MF = DAG.getMachineFunction();
   MachineMemOperand *MMO = ST->getMemOperand();

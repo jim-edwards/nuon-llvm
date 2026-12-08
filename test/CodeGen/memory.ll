@@ -54,3 +54,28 @@ define i32 @mul(i32 %a, i32 %b) {
   %r = add i32 %m, 1
   ret i32 %r
 }
+
+; A halfword that may cross a word boundary is stored as two bytes: the high
+; byte at the address, the low byte after it.
+; CHECK-LABEL: _st16u:
+; CHECK: mv_s #$ffffff,r3
+; CHECK: st_s r2,(r0)
+; CHECK: add #1,r0,r0
+; CHECK: st_s r1,(r0)
+; CHECK-NEXT: rts nop
+define void @st16u(ptr %p, i32 %v) {
+  %t = trunc i32 %v to i16
+  store i16 %t, ptr %p, align 1
+  ret void
+}
+
+; Aligned, it rewrites one word.
+; CHECK-LABEL: _st16a:
+; CHECK: mv_s #$ffff,r3
+; CHECK: st_s r1,(r0)
+; CHECK-NEXT: rts nop
+define void @st16a(ptr %p, i32 %v) {
+  %t = trunc i32 %v to i16
+  store i16 %t, ptr %p, align 2
+  ret void
+}

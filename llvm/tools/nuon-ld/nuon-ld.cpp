@@ -676,9 +676,13 @@ std::string Linker::writeScript(ArrayRef<Section> Sections) {
   auto Hex = [](uint64_t V) { return "0x" + utohexstr(V); };
   OS << "SECTIONS\n{\n";
   for (const Section &S : Sections) {
+    // The unwinder finds the call frame information between
+    // __eh_frame_start and __eh_frame_end (C names, so with an underscore).
+    bool EhFrame = S.Name == ".eh_frame";
     OS << "  " << S.Name << " " << Hex(S.RunAddr)
        << (S.NoBits ? " (NOLOAD)" : "") << " : AT(" << Hex(S.Location)
-       << ") { *(" << S.Name << ")";
+       << ") { " << (EhFrame ? "___eh_frame_start = .; " : "") << "*("
+       << S.Name << ")" << (EhFrame ? " ___eh_frame_end = .;" : "");
     // Common symbols are allocated here by assignment, which keeps ld.lld
     // from allocating them itself in its own order.
     if (S.COFFName == "comm")
@@ -691,6 +695,10 @@ std::string Linker::writeScript(ArrayRef<Section> Sections) {
     OS << " }\n";
   }
   OS << "}\n";
+  // A program without call frame information, and no index of it.
+  for (const char *Sym : {"___eh_frame_start", "___eh_frame_end",
+                          "___eh_frame_hdr_start", "___eh_frame_hdr_end"})
+    OS << "PROVIDE(" << Sym << " = 0);\n";
   for (const Section &S : Sections) {
     OS << "PROVIDE(_" << S.COFFName << "_start = " << Hex(S.Location)
        << ");\n";

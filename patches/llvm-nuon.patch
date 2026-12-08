@@ -176,6 +176,489 @@ index e606cdc..0a97cc6 100644
        case llvm::Triple::xcore:
          TC = std::make_unique<toolchains::XCoreToolChain>(*this, Target, Args);
          break;
+diff --git a/libcxx/include/string b/libcxx/include/string
+index a297a05..cf33e85 100644
+--- a/libcxx/include/string
++++ b/libcxx/include/string
+@@ -723,8 +723,9 @@ inline const bool __can_be_converted_to_string_view_v =
+ struct __uninitialized_size_tag {};
+ struct __init_with_sentinel_tag {};
+ 
++// Packed for targets that give every structure a minimum alignment (NUON).
+ template <size_t _PaddingSize>
+-struct __padding {
++struct _LIBCPP_PACKED __padding {
+   char __padding_[_PaddingSize];
+ };
+ 
+diff --git a/libunwind/include/__libunwind_config.h b/libunwind/include/__libunwind_config.h
+index a1179c7..6d8958f 100644
+--- a/libunwind/include/__libunwind_config.h
++++ b/libunwind/include/__libunwind_config.h
+@@ -31,6 +31,7 @@
+ #define _LIBUNWIND_HIGHEST_DWARF_REGISTER_VE        143
+ #define _LIBUNWIND_HIGHEST_DWARF_REGISTER_S390X     83
+ #define _LIBUNWIND_HIGHEST_DWARF_REGISTER_LOONGARCH 64
++#define _LIBUNWIND_HIGHEST_DWARF_REGISTER_NUON      32
+ 
+ #if defined(_LIBUNWIND_IS_NATIVE_ONLY)
+ # if defined(__linux__)
+@@ -98,6 +99,11 @@
+ #  define _LIBUNWIND_CONTEXT_SIZE 16
+ #  define _LIBUNWIND_CURSOR_SIZE 24
+ #  define _LIBUNWIND_HIGHEST_DWARF_REGISTER _LIBUNWIND_HIGHEST_DWARF_REGISTER_OR1K
++# elif defined(__nuon__)
++#  define _LIBUNWIND_TARGET_NUON 1
++#  define _LIBUNWIND_CONTEXT_SIZE 17
++#  define _LIBUNWIND_CURSOR_SIZE 24
++#  define _LIBUNWIND_HIGHEST_DWARF_REGISTER _LIBUNWIND_HIGHEST_DWARF_REGISTER_NUON
+ # elif defined(__hexagon__)
+ #  define _LIBUNWIND_TARGET_HEXAGON 1
+ // Values here change when : Registers.hpp - hexagon_thread_state_t change
+@@ -207,6 +213,7 @@
+ # define _LIBUNWIND_TARGET_VE 1
+ # define _LIBUNWIND_TARGET_S390X 1
+ # define _LIBUNWIND_TARGET_LOONGARCH 1
++# define _LIBUNWIND_TARGET_NUON 1
+ # define _LIBUNWIND_CONTEXT_SIZE 167
+ # define _LIBUNWIND_CURSOR_SIZE 204
+ # define _LIBUNWIND_HIGHEST_DWARF_REGISTER 287
+diff --git a/libunwind/include/libunwind.h b/libunwind/include/libunwind.h
+index 6c2dfe5..3b5d51a 100644
+--- a/libunwind/include/libunwind.h
++++ b/libunwind/include/libunwind.h
+@@ -1406,4 +1406,42 @@ enum {
+   UNW_LOONGARCH_F31 = 63,
+ };
+ 
++// NUON MPE registers: the DWARF numbers are r0-r31 and rz, which holds the
++// return address.
++enum {
++  UNW_NUON_R0 = 0,
++  UNW_NUON_R1 = 1,
++  UNW_NUON_R2 = 2,
++  UNW_NUON_R3 = 3,
++  UNW_NUON_R4 = 4,
++  UNW_NUON_R5 = 5,
++  UNW_NUON_R6 = 6,
++  UNW_NUON_R7 = 7,
++  UNW_NUON_R8 = 8,
++  UNW_NUON_R9 = 9,
++  UNW_NUON_R10 = 10,
++  UNW_NUON_R11 = 11,
++  UNW_NUON_R12 = 12,
++  UNW_NUON_R13 = 13,
++  UNW_NUON_R14 = 14,
++  UNW_NUON_R15 = 15,
++  UNW_NUON_R16 = 16,
++  UNW_NUON_R17 = 17,
++  UNW_NUON_R18 = 18,
++  UNW_NUON_R19 = 19,
++  UNW_NUON_R20 = 20,
++  UNW_NUON_R21 = 21,
++  UNW_NUON_R22 = 22,
++  UNW_NUON_R23 = 23,
++  UNW_NUON_R24 = 24,
++  UNW_NUON_R25 = 25,
++  UNW_NUON_R26 = 26,
++  UNW_NUON_R27 = 27,
++  UNW_NUON_R28 = 28,
++  UNW_NUON_R29 = 29,
++  UNW_NUON_R30 = 30,
++  UNW_NUON_R31 = 31,
++  UNW_NUON_RZ = 32,
++};
++
+ #endif
+diff --git a/libunwind/src/Registers.hpp b/libunwind/src/Registers.hpp
+index c88422a..a89c5fb 100644
+--- a/libunwind/src/Registers.hpp
++++ b/libunwind/src/Registers.hpp
+@@ -49,6 +49,7 @@ enum {
+   REGISTERS_VE,
+   REGISTERS_S390X,
+   REGISTERS_LOONGARCH,
++  REGISTERS_NUON,
+ };
+ 
+ #if defined(_LIBUNWIND_TARGET_I386)
+@@ -2788,6 +2789,132 @@ inline void Registers_arm::setVectorRegister(int, v128) {
+ #endif // _LIBUNWIND_TARGET_ARM
+ 
+ 
++#if defined(_LIBUNWIND_TARGET_NUON)
++/// Registers_nuon holds the register state of a thread on a NUON MPE: r0-r31,
++/// rz (the return address of a call) and the pc.
++class _LIBUNWIND_HIDDEN Registers_nuon {
++public:
++  Registers_nuon();
++  Registers_nuon(const void *registers);
++
++  typedef uint32_t reg_t;
++  typedef uint32_t link_reg_t;
++  typedef const link_reg_t &link_hardened_reg_arg_t;
++
++  bool        validRegister(int num) const;
++  uint32_t    getRegister(int num) const;
++  void        setRegister(int num, uint32_t value);
++  bool        validFloatRegister(int) const { return false; }
++  double      getFloatRegister(int num) const;
++  void        setFloatRegister(int num, double value);
++  bool        validVectorRegister(int) const { return false; }
++  v128        getVectorRegister(int num) const;
++  void        setVectorRegister(int num, v128 value);
++  static const char *getRegisterName(int num);
++  void        jumpto();
++  static constexpr int lastDwarfRegNum() {
++    return _LIBUNWIND_HIGHEST_DWARF_REGISTER_NUON;
++  }
++  static int  getArch() { return REGISTERS_NUON; }
++
++  uint64_t  getSP() const         { return _registers.__r[31]; }
++  void      setSP(uint32_t value) { _registers.__r[31] = value; }
++  uint64_t  getIP() const         { return _registers.__pc; }
++  void      setIP(uint32_t value) { _registers.__pc = value; }
++
++private:
++  // The layout __unw_getcontext and jumpto use.
++  struct nuon_thread_state_t {
++    uint32_t __r[32];
++    uint32_t __rz;
++    uint32_t __pc;
++  };
++
++  nuon_thread_state_t _registers;
++};
++
++inline Registers_nuon::Registers_nuon(const void *registers) {
++  static_assert((check_fit<Registers_nuon, unw_context_t>::does_fit),
++                "nuon registers do not fit into unw_context_t");
++  memcpy(&_registers, static_cast<const uint8_t *>(registers),
++         sizeof(_registers));
++}
++
++inline Registers_nuon::Registers_nuon() {
++  memset(&_registers, 0, sizeof(_registers));
++}
++
++inline bool Registers_nuon::validRegister(int regNum) const {
++  if (regNum == UNW_REG_IP || regNum == UNW_REG_SP)
++    return true;
++  return regNum >= UNW_NUON_R0 && regNum <= UNW_NUON_RZ;
++}
++
++inline uint32_t Registers_nuon::getRegister(int regNum) const {
++  if (regNum >= UNW_NUON_R0 && regNum <= UNW_NUON_R31)
++    return _registers.__r[regNum - UNW_NUON_R0];
++  switch (regNum) {
++  case UNW_NUON_RZ:
++    return _registers.__rz;
++  case UNW_REG_IP:
++    return _registers.__pc;
++  case UNW_REG_SP:
++    return _registers.__r[31];
++  }
++  _LIBUNWIND_ABORT("unsupported nuon register");
++}
++
++inline void Registers_nuon::setRegister(int regNum, uint32_t value) {
++  if (regNum >= UNW_NUON_R0 && regNum <= UNW_NUON_R31) {
++    _registers.__r[regNum - UNW_NUON_R0] = value;
++    return;
++  }
++  switch (regNum) {
++  case UNW_NUON_RZ:
++    _registers.__rz = value;
++    return;
++  case UNW_REG_IP:
++    _registers.__pc = value;
++    return;
++  case UNW_REG_SP:
++    _registers.__r[31] = value;
++    return;
++  }
++  _LIBUNWIND_ABORT("unsupported nuon register");
++}
++
++inline double Registers_nuon::getFloatRegister(int) const {
++  _LIBUNWIND_ABORT("nuon has no float registers");
++}
++
++inline void Registers_nuon::setFloatRegister(int, double) {
++  _LIBUNWIND_ABORT("nuon has no float registers");
++}
++
++inline v128 Registers_nuon::getVectorRegister(int) const {
++  _LIBUNWIND_ABORT("nuon vector registers are not unwound");
++}
++
++inline void Registers_nuon::setVectorRegister(int, v128) {
++  _LIBUNWIND_ABORT("nuon vector registers are not unwound");
++}
++
++inline const char *Registers_nuon::getRegisterName(int regNum) {
++  static const char *const Names[] = {
++      "r0",  "r1",  "r2",  "r3",  "r4",  "r5",  "r6",  "r7",  "r8",
++      "r9",  "r10", "r11", "r12", "r13", "r14", "r15", "r16", "r17",
++      "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25", "r26",
++      "r27", "r28", "r29", "r30", "r31", "rz"};
++  if (regNum == UNW_REG_IP)
++    return "pc";
++  if (regNum == UNW_REG_SP)
++    return "r31";
++  if (regNum >= UNW_NUON_R0 && regNum <= UNW_NUON_RZ)
++    return Names[regNum];
++  return "unknown register";
++}
++#endif // _LIBUNWIND_TARGET_NUON
++
+ #if defined(_LIBUNWIND_TARGET_OR1K)
+ /// Registers_or1k holds the register state of a thread in an OpenRISC1000
+ /// process.
+diff --git a/libunwind/src/UnwindCursor.hpp b/libunwind/src/UnwindCursor.hpp
+index 537dbd8..0731d62 100644
+--- a/libunwind/src/UnwindCursor.hpp
++++ b/libunwind/src/UnwindCursor.hpp
+@@ -1292,6 +1292,12 @@ private:
+   }
+ #endif
+ 
++#if defined(_LIBUNWIND_TARGET_NUON)
++  compact_unwind_encoding_t dwarfEncoding(Registers_nuon &) const {
++    return 0;
++  }
++#endif
++
+ #if defined (_LIBUNWIND_TARGET_HEXAGON)
+   compact_unwind_encoding_t dwarfEncoding(Registers_hexagon &) const {
+     return 0;
+diff --git a/libunwind/src/UnwindRegistersRestore.S b/libunwind/src/UnwindRegistersRestore.S
+index 37e8156..21f8980 100644
+--- a/libunwind/src/UnwindRegistersRestore.S
++++ b/libunwind/src/UnwindRegistersRestore.S
+@@ -891,6 +891,86 @@ DEFINE_LIBUNWIND_FUNCTION(_ZN9libunwind13Registers_arm19restoreiWMMXControlEPj)
+ 
+ #endif
+ 
++#elif defined(__nuon__)
++
++/*
++ * void libunwind::Registers_nuon::jumpto()
++ *
++ * On entry the thread_state pointer is in r0. The new pc goes in rz, for rts.
++ * The registers are loaded one at a time, as the state is not 16-byte
++ * aligned, through r1 and lastly r0.
++ */
++DEFINE_LIBUNWIND_FUNCTION(_ZN9libunwind14Registers_nuon6jumptoEv)
++  add #132,r0,r1
++  ld_s (r1),r2
++  nop
++  st_s r2,rz
++  add #8,r0,r1
++  ld_s (r1),r2
++  add #12,r0,r1
++  ld_s (r1),r3
++  add #16,r0,r1
++  ld_s (r1),r4
++  add #20,r0,r1
++  ld_s (r1),r5
++  add #24,r0,r1
++  ld_s (r1),r6
++  add #28,r0,r1
++  ld_s (r1),r7
++  add #32,r0,r1
++  ld_s (r1),r8
++  add #36,r0,r1
++  ld_s (r1),r9
++  add #40,r0,r1
++  ld_s (r1),r10
++  add #44,r0,r1
++  ld_s (r1),r11
++  add #48,r0,r1
++  ld_s (r1),r12
++  add #52,r0,r1
++  ld_s (r1),r13
++  add #56,r0,r1
++  ld_s (r1),r14
++  add #60,r0,r1
++  ld_s (r1),r15
++  add #64,r0,r1
++  ld_s (r1),r16
++  add #68,r0,r1
++  ld_s (r1),r17
++  add #72,r0,r1
++  ld_s (r1),r18
++  add #76,r0,r1
++  ld_s (r1),r19
++  add #80,r0,r1
++  ld_s (r1),r20
++  add #84,r0,r1
++  ld_s (r1),r21
++  add #88,r0,r1
++  ld_s (r1),r22
++  add #92,r0,r1
++  ld_s (r1),r23
++  add #96,r0,r1
++  ld_s (r1),r24
++  add #100,r0,r1
++  ld_s (r1),r25
++  add #104,r0,r1
++  ld_s (r1),r26
++  add #108,r0,r1
++  ld_s (r1),r27
++  add #112,r0,r1
++  ld_s (r1),r28
++  add #116,r0,r1
++  ld_s (r1),r29
++  add #120,r0,r1
++  ld_s (r1),r30
++  add #124,r0,r1
++  ld_s (r1),r31
++  add #4,r0,r1
++  ld_s (r1),r1
++  ld_s (r0),r0
++  nop
++  rts nop
++
+ #elif defined(__or1k__)
+ 
+ DEFINE_LIBUNWIND_FUNCTION(_ZN9libunwind14Registers_or1k6jumptoEv)
+diff --git a/libunwind/src/UnwindRegistersSave.S b/libunwind/src/UnwindRegistersSave.S
+index f44f6a1..56e4db1 100644
+--- a/libunwind/src/UnwindRegistersSave.S
++++ b/libunwind/src/UnwindRegistersSave.S
+@@ -1050,6 +1050,90 @@ DEFINE_LIBUNWIND_FUNCTION(_ZN9libunwind13Registers_arm16saveiWMMXControlEPj)
+ 
+ #endif
+ 
++#elif defined(__nuon__)
++
++/*
++ * extern int __unw_getcontext(unw_context_t* thread_state)
++ *
++ * On entry the thread_state pointer is in r0. Saves r0-r31, then the return
++ * address in rz as both rz and the pc. The context is not 16-byte aligned,
++ * so the registers are stored one at a time: r1 is kept in r0's slot while
++ * r1 addresses r2's.
++ */
++DEFINE_LIBUNWIND_FUNCTION(__unw_getcontext)
++  st_s r1,(r0)
++  add #8,r0,r1
++  st_s r2,(r1)
++  ld_s (r0),r2
++  add #4,r0,r1
++  st_s r2,(r1)
++  st_s r0,(r0)
++  add #12,r0,r1
++  st_s r3,(r1)
++  add #16,r0,r1
++  st_s r4,(r1)
++  add #20,r0,r1
++  st_s r5,(r1)
++  add #24,r0,r1
++  st_s r6,(r1)
++  add #28,r0,r1
++  st_s r7,(r1)
++  add #32,r0,r1
++  st_s r8,(r1)
++  add #36,r0,r1
++  st_s r9,(r1)
++  add #40,r0,r1
++  st_s r10,(r1)
++  add #44,r0,r1
++  st_s r11,(r1)
++  add #48,r0,r1
++  st_s r12,(r1)
++  add #52,r0,r1
++  st_s r13,(r1)
++  add #56,r0,r1
++  st_s r14,(r1)
++  add #60,r0,r1
++  st_s r15,(r1)
++  add #64,r0,r1
++  st_s r16,(r1)
++  add #68,r0,r1
++  st_s r17,(r1)
++  add #72,r0,r1
++  st_s r18,(r1)
++  add #76,r0,r1
++  st_s r19,(r1)
++  add #80,r0,r1
++  st_s r20,(r1)
++  add #84,r0,r1
++  st_s r21,(r1)
++  add #88,r0,r1
++  st_s r22,(r1)
++  add #92,r0,r1
++  st_s r23,(r1)
++  add #96,r0,r1
++  st_s r24,(r1)
++  add #100,r0,r1
++  st_s r25,(r1)
++  add #104,r0,r1
++  st_s r26,(r1)
++  add #108,r0,r1
++  st_s r27,(r1)
++  add #112,r0,r1
++  st_s r28,(r1)
++  add #116,r0,r1
++  st_s r29,(r1)
++  add #120,r0,r1
++  st_s r30,(r1)
++  add #124,r0,r1
++  st_s r31,(r1)
++  ld_s rz,r2
++  add #128,r0,r1
++  st_s r2,(r1)
++  add #132,r0,r1
++  st_s r2,(r1)
++  mv_s #0,r0
++  rts nop
++
+ #elif defined(__or1k__)
+ 
+ #
+diff --git a/libunwind/src/assembly.h b/libunwind/src/assembly.h
+index 84c9d52..dfe49a3 100644
+--- a/libunwind/src/assembly.h
++++ b/libunwind/src/assembly.h
+@@ -34,6 +34,9 @@
+ #define PPC64_OFFS_V      824
+ #elif defined(__APPLE__) && defined(__aarch64__)
+ #define SEPARATOR %%
++#elif defined(__nuon__)
++// ';' starts a comment in NUON assembly.
++#define SEPARATOR %%
+ #elif defined(__riscv)
+ # define RISCV_ISIZE (__riscv_xlen / 8)
+ # define RISCV_FOFFSET (RISCV_ISIZE * 32)
+diff --git a/libunwind/src/config.h b/libunwind/src/config.h
+index f017403..c68c76a 100644
+--- a/libunwind/src/config.h
++++ b/libunwind/src/config.h
+@@ -126,7 +126,8 @@
+ #if defined(__i386__) || defined(__x86_64__) || defined(__powerpc__) ||        \
+     (!defined(__APPLE__) && defined(__arm__)) || defined(__aarch64__) ||       \
+     defined(__mips__) || defined(__riscv) || defined(__hexagon__) ||           \
+-    defined(__sparc__) || defined(__s390x__) || defined(__loongarch__)
++    defined(__sparc__) || defined(__s390x__) || defined(__loongarch__) ||     \
++    defined(__nuon__)
+ #if !defined(_LIBUNWIND_BUILD_SJLJ_APIS)
+ #define _LIBUNWIND_BUILD_ZERO_COST_APIS
+ #endif
+diff --git a/libunwind/src/libunwind.cpp b/libunwind/src/libunwind.cpp
+index 0b9d56e..5daddaf 100644
+--- a/libunwind/src/libunwind.cpp
++++ b/libunwind/src/libunwind.cpp
+@@ -59,6 +59,8 @@ _LIBUNWIND_HIDDEN int __unw_init_local(unw_cursor_t *cursor,
+ # define REGISTER_KIND Registers_arm
+ #elif defined(__or1k__)
+ # define REGISTER_KIND Registers_or1k
++#elif defined(__nuon__)
++# define REGISTER_KIND Registers_nuon
+ #elif defined(__hexagon__)
+ # define REGISTER_KIND Registers_hexagon
+ #elif defined(__mips__) && defined(_ABIO32) && _MIPS_SIM == _ABIO32
 diff --git a/lld/ELF/CMakeLists.txt b/lld/ELF/CMakeLists.txt
 index e22897c..f42cd60 100644
 --- a/lld/ELF/CMakeLists.txt
@@ -445,6 +928,21 @@ index cea521d..952127a 100644
    return getOrCreateSymbol(NameRef);
  }
  
+diff --git a/llvm/lib/MC/MCObjectFileInfo.cpp b/llvm/lib/MC/MCObjectFileInfo.cpp
+index e9a8612..300523f 100644
+--- a/llvm/lib/MC/MCObjectFileInfo.cpp
++++ b/llvm/lib/MC/MCObjectFileInfo.cpp
+@@ -384,6 +384,10 @@ void MCObjectFileInfo::initELFMCObjectFileInfo(const Triple &T, bool Large) {
+   case Triple::xtensa:
+     FDECFIEncoding = dwarf::DW_EH_PE_sdata4;
+     break;
++  case Triple::nuon:
++    // NUON has no PC-relative data relocation.
++    FDECFIEncoding = dwarf::DW_EH_PE_absptr;
++    break;
+   default:
+     FDECFIEncoding = dwarf::DW_EH_PE_pcrel | dwarf::DW_EH_PE_sdata4;
+     break;
 diff --git a/llvm/lib/MC/MCParser/AsmLexer.cpp b/llvm/lib/MC/MCParser/AsmLexer.cpp
 index 8e4b7be..9089fda 100644
 --- a/llvm/lib/MC/MCParser/AsmLexer.cpp

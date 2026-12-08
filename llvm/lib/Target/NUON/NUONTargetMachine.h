@@ -16,8 +16,10 @@
 
 namespace llvm {
 
-// Code and data go in the sections the VM Labs tools use: text, data, bss
-// and rodata. There are no per-function or mergeable sections.
+// Code and data go in the sections the VM Labs tools use: text, data, bss,
+// rodata, and ctors and dtors for static constructors and destructors. There
+// are no per-function or mergeable sections, nor per-function exception
+// tables.
 class NUONTargetObjectFile : public TargetLoweringObjectFileELF {
   MCSection *RodataSection = nullptr;
 
@@ -28,6 +30,14 @@ public:
   MCSection *getSectionForConstant(const DataLayout &DL, SectionKind Kind,
                                    const Constant *C, Align &Alignment,
                                    const Function *F) const override;
+  MCSection *getStaticCtorSection(unsigned Priority,
+                                  const MCSymbol *KeySym) const override;
+  MCSection *getStaticDtorSection(unsigned Priority,
+                                  const MCSymbol *KeySym) const override;
+  MCSection *getSectionForLSDA(const Function &F, const MCSymbol &FnSym,
+                               const TargetMachine &TM) const override {
+    return LSDASection;
+  }
 };
 
 class NUONTargetMachine : public CodeGenTargetMachineImpl {

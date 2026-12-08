@@ -60,7 +60,44 @@ void NUONToolChain::AddClangSystemIncludeArgs(const ArgList &DriverArgs,
     return;
   SmallString<128> Dir(SysRoot);
   llvm::sys::path::append(Dir, "include");
-  addSystemInclude(DriverArgs, CC1Args, Dir);
+  // Many SDK headers declare C functions without extern "C" blocks; the VM
+  // Labs C++ compiler treats system headers as extern "C", and so do we.
+  addExternCSystemInclude(DriverArgs, CC1Args, Dir);
+}
+
+// libc++ built for NUON: include/nuon/c++/v1 holds its configuration and
+// include/c++/v1 the headers, both next to the compiler's bin directory.
+// include/nuon/c99 adds what libc++ needs of C99 to the SDK's C headers.
+void NUONToolChain::AddClangCXXStdlibIncludeArgs(const ArgList &DriverArgs,
+                                                 ArgStringList &CC1Args) const {
+  if (DriverArgs.hasArg(options::OPT_nostdinc, options::OPT_nostdlibinc,
+                        options::OPT_nostdincxx))
+    return;
+  if (GetCXXStdlibType(DriverArgs) != ToolChain::CST_Libcxx)
+    return;
+  std::optional<std::string> TargetDir = getStdlibIncludePath();
+  if (TargetDir) {
+    SmallString<128> P(*TargetDir);
+    llvm::sys::path::append(P, "c++", "v1");
+    addSystemInclude(DriverArgs, CC1Args, P);
+  }
+  SmallString<128> P(getDriver().Dir);
+  llvm::sys::path::append(P, "..", "include", "c++", "v1");
+  addSystemInclude(DriverArgs, CC1Args, P);
+  if (TargetDir) {
+    SmallString<128> P(*TargetDir);
+    llvm::sys::path::append(P, "c99");
+    addSystemInclude(DriverArgs, CC1Args, P);
+  }
+}
+
+void NUONToolChain::AddCXXStdlibLibArgs(const ArgList &Args,
+                                        ArgStringList &CmdArgs) const {
+  CmdArgs.push_back("-lc++");
+  CmdArgs.push_back("-lc++abi");
+  CmdArgs.push_back("-lunwind");
+  CmdArgs.push_back("-lc99");
+  CmdArgs.push_back("-lm");
 }
 
 void NUONToolChain::addClangTargetOptions(const ArgList &DriverArgs,
@@ -81,6 +118,10 @@ void NUONToolChain::addClangTargetOptions(const ArgList &DriverArgs,
   // relies on it.
   if (!DriverArgs.hasArg(options::OPT_fcommon, options::OPT_fno_common))
     CC1Args.push_back("-fcommon");
+  // The C library has atexit but no __cxa_atexit.
+  if (!DriverArgs.hasFlag(options::OPT_fuse_cxa_atexit,
+                          options::OPT_fno_use_cxa_atexit, false))
+    CC1Args.push_back("-fno-use-cxa-atexit");
 }
 
 void NUONToolChain::addClangCC1ASTargetOptions(const ArgList &Args,
@@ -148,6 +189,8 @@ void nuon::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   TC.AddFilePathLibArgs(Args, CmdArgs);
   AddLinkerInputs(TC, Inputs, Args, CmdArgs, JA);
   if (DefaultLibs) {
+    if (TC.ShouldLinkCXXStdlib(Args))
+      TC.AddCXXStdlibLibArgs(Args, CmdArgs);
     CmdArgs.push_back("-lgcc");
     if (Args.hasArg(options::OPT_g_Group))
       CmdArgs.push_back("-lg");

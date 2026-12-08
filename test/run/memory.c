@@ -1,4 +1,5 @@
 /* Byte, halfword and word memory access, arrays, structs, strings. */
+#include <string.h>
 extern void kprintf(const char *fmt, ...);
 
 struct S { char c; short s; int i; char d[5]; long long l; };
@@ -33,6 +34,18 @@ int main(void) {
     for (i = 0; msg[i]; i++) local[i] = msg[i] ^ 0x20;
     local[i] = 0;
     kprintf("%s %u\n", local, sum((unsigned char *)local, 12));
+  }
+  {
+    /* Unaligned words, which the compiler copies in pieces. */
+    char raw[16];
+    unsigned v = 0x41424344, w;
+    for (i = 0; i < 4; i++) {
+      memset(raw, '.', 15);
+      raw[15] = 0;
+      memcpy(raw + i, &v, 4);
+      memcpy(&w, raw + i, 4);
+      kprintf("%s %x\n", raw, w);
+    }
   }
   return 0;
 }

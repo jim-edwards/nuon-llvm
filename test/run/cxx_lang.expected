@@ -1,0 +1,53 @@
+globals 1 2 3 order 1 2 3
+Base(1)
+Rect
+Base(2)
+Rect
+rect area 12 twice 24
+square area 25 twice 50
+~Rect
+~Base(2)
+~Rect
+~Base(1)
+Base(3)
+Rect
+heap square 36
+~Rect
+~Base(3)
+Base(4)
+widget widget 40 40
+Base(7)
+widget big widget
+visit 18
+visit 81
+max 8 25
+pop 33
+pop 22
+pop 11
+traits int other
+vec 12 24 1 24
+ref 105
+array 4 4
+array after 0
+members 4 5 13
+Base(5)
+Rect
+dynamic_cast 1 0
+typeid 1 0 1
+cross 1
+~Rect
+~Base(5)
+unwind depth0
+unwind depth1
+unwind depth2
+caught io 5 io error
+caught base 3 io error
+caught int 42
+rethrown 2
+ctor threw 9
+caught all
+static local 3
+namespaces 7 42
+overloads 3 12 6 3
+~Base(7)
+~Base(4)

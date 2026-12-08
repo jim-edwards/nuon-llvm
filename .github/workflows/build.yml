@@ -78,10 +78,20 @@ jobs:
             -DLLVM_ENABLE_LIBXML2=OFF
 
       - name: Build
-        run: cmake --build build/llvm --target clang clang-resource-headers llc llvm-ar llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld lld FileCheck not count
+        run: cmake --build build/llvm --target clang clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld lld FileCheck not count
 
-      - name: Build the runtime library
-        run: python utils/build-runtime.py --tools build/llvm/bin --src build/llvm-project/compiler-rt/lib/builtins
+      # The C++ runtime is built against the C library headers of the VM Labs
+      # SDK, which is public on GitHub. Only its headers are fetched.
+      - name: Fetch the SDK headers
+        shell: bash
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/cubanismo/nuon-sdk.git build/nuon-sdk
+          cd build/nuon-sdk
+          git sparse-checkout set --no-cone /vmlabs/include/
+          git checkout 89b63077694e10f77c7465bceef5b54297a32e14
+
+      - name: Build the runtime libraries
+        run: python utils/build-runtime.py --tools build/llvm/bin --llvm-src build/llvm-project --sdk build/nuon-sdk/vmlabs
 
       - name: Test
         run: python build/llvm-project/llvm/utils/lit/lit.py -v test --param llvm_tools_dir=build/llvm/bin --param build_dir=build
@@ -93,11 +103,13 @@ jobs:
           mkdir -p $dist/bin
           ext=""
           if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
-          for t in clang llc llvm-ar llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld ld.lld; do
+          for t in clang clang++ llc llvm-ar llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld ld.lld; do
             cp build/llvm/bin/$t$ext $dist/bin/
           done
-          mkdir -p $dist/lib/clang
+          mkdir -p $dist/lib/clang $dist/include
           cp -r build/llvm/lib/clang/* $dist/lib/clang/
+          cp -r build/llvm/lib/nuon $dist/lib/
+          cp -r build/llvm/include/c++ build/llvm/include/nuon $dist/include/
           cp README.md LICENSE $dist/
 
       - uses: actions/upload-artifact@v4

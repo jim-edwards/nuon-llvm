@@ -64,7 +64,7 @@ void NUONDAGToDAGISel::Select(SDNode *N) {
   if (FN) {
     int FI = FN->getIndex();
     SDValue Ops[] = {CurDAG->getTargetFrameIndex(FI, MVT::i32),
-                     CurDAG->getTargetConstant(Offset, DL, MVT::i32)};
+                     CurDAG->getSignedTargetConstant(Offset, DL, MVT::i32)};
     CurDAG->SelectNodeTo(N, NUON::FRAMEADDR, MVT::i32, Ops);
     return;
   }

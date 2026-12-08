@@ -114,7 +114,7 @@ bool NUONHazard::runOnMachineFunction(MachineFunction &MF) {
       if (I->isDebugInstr() || (!I->mayLoad() && !isTwoCycleMul(*I)))
         continue;
       auto J = std::next(I);
-      while (J != E && J->isDebugInstr())
+      while (J != E && J->isMetaInstruction())
         ++J;
       // At the end of a block the next packet is in another block: be safe.
       if (J != E && !conflicts(*I, *J, TRI))

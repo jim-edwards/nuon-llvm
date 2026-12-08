@@ -53,7 +53,7 @@ double va(int n, ...) {
 
 // LINK: "-cc1" "-triple" "nuon"
 // LINK-SAME: "-fcommon"
-// LINK-SAME: "-internal-isystem" "/sdk{{/|\\\\}}include"
+// LINK-SAME: "-internal-externc-isystem" "/sdk{{/|\\\\}}include"
 // The start files are found in <sysroot>/lib when they are there.
 // LINK: nuon-ld{{(.exe)?}}" "-e" "__start" "-T" "intdata=0x20100c00:0x80" "-R" "patches=0x807fc000:0x4000" "-B" "0x80010000" "-o" "prog.cof" "{{.*}}crt0.o"
 // LINK-SAME: "-L/sdk{{/|\\\\}}lib" "{{.*}}.o" "-lgcc" "-lc" "-lrombios" "-lgcc"

@@ -2,9 +2,11 @@
 """Prepare an LLVM source tree with the NUON target.
 
 Downloads the LLVM release named in llvm-version.txt (once; it is cached),
-checks its SHA-256, extracts the parts needed to build the tools (LLVM, clang,
-lld and compiler-rt's builtins), applies patches/llvm-nuon.patch and installs this repository's NUON
-sources into the tree, by symbolic link (--link, for development) or by copy.
+checks its SHA-256, extracts the parts needed to build the tools and the
+runtime libraries (LLVM, clang, lld, compiler-rt's builtins, libunwind,
+libc++abi and libc++), applies patches/llvm-nuon.patch and installs this
+repository's NUON sources into the tree, by symbolic link (--link, for
+development) or by copy.
 
 usage: setup-llvm.py [--dest DIR] [--cache DIR] [--link]
 """
@@ -26,16 +28,17 @@ OVERLAY = ["llvm/lib/Target/NUON", "llvm/tools/nuon-elf2cof",
            "clang/lib/CodeGen/Targets/NUON.cpp",
            "clang/lib/Driver/ToolChains/NUON.h",
            "clang/lib/Driver/ToolChains/NUON.cpp"]
-# Parts of the release archive the build needs (LLVM, clang and lld, and
-# compiler-rt's builtins for the runtime library). lld's build also wants its
-# docs directory and libunwind's headers.
+# Parts of the release archive the build needs (LLVM, clang and lld, and for
+# the runtime libraries compiler-rt's builtins and the C++ runtimes). lld's
+# build also wants its docs directory, and the runtimes' builds theirs.
 KEEP = ("llvm/", "cmake/", "third-party/", "libc/", "lld/", "clang/",
         "compiler-rt/lib/builtins/", "compiler-rt/LICENSE.TXT",
-        "libunwind/include/")
+        "libunwind/", "libcxxabi/", "libcxx/", "runtimes/")
 SKIP = ("llvm/test/", "llvm/unittests/", "llvm/docs/", "llvm/benchmarks/",
         "llvm/examples/", "libc/test/", "libc/docs/", "libc/utils/",
         "libc/benchmarks/", "lld/test/", "lld/unittests/", "clang/test/",
-        "clang/unittests/", "clang/docs/", "clang/www/")
+        "clang/unittests/", "clang/docs/", "clang/www/", "libunwind/test/",
+        "libcxxabi/test/", "libcxx/test/", "libcxx/benchmarks/")
 
 
 def sha256(path):

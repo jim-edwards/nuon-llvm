@@ -10,6 +10,7 @@
 #include "NUONInstPrinter.h"
 #include "NUONMCAsmInfo.h"
 #include "TargetInfo/NUONTargetInfo.h"
+#include "llvm/MC/MCDwarf.h"
 #include "llvm/MC/MCInstrInfo.h"
 #include "llvm/MC/MCRegisterInfo.h"
 #include "llvm/MC/MCSubtargetInfo.h"
@@ -31,7 +32,11 @@ using namespace llvm;
 static MCAsmInfo *createNUONMCAsmInfo(const MCRegisterInfo &MRI,
                                       const Triple &TT,
                                       const MCTargetOptions &Options) {
-  return new NUONMCAsmInfo(TT, Options);
+  MCAsmInfo *MAI = new NUONMCAsmInfo(TT, Options);
+  // On entry the canonical frame address is the stack pointer.
+  MAI->addInitialFrameState(MCCFIInstruction::cfiDefCfa(
+      nullptr, MRI.getDwarfRegNum(NUON::R31, true), 0));
+  return MAI;
 }
 
 static MCInstrInfo *createNUONMCInstrInfo() {
@@ -42,7 +47,7 @@ static MCInstrInfo *createNUONMCInstrInfo() {
 
 static MCRegisterInfo *createNUONMCRegisterInfo(const Triple &TT) {
   MCRegisterInfo *X = new MCRegisterInfo();
-  InitNUONMCRegisterInfo(X, NUON::R31);
+  InitNUONMCRegisterInfo(X, NUON::RZ);
   return X;
 }
 

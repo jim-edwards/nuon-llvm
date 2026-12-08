@@ -1,0 +1,26 @@
+hello, world, 4 names
+alpha bravo charlie delta 
+reversed: 10 9 8 7 6 5 4 3 2 1 
+rotated: 7 6 5 4 3 2 1 10 9 8 
+sorted: 10 9 8 7 6 5 4 3 2 1 
+sum 55 evens 5 max 10 found 1
+squares: 100 81 64 49 
+string 'the slow brown fox' 18 'slow' 15
+long string 41 33
+a=3 b=2 c=1 
+unordered 3 three 0
+set 4 list 5 deque 0 9 top 9
+area 25.50 circle 1
+shared 5 2
+expired 1
+function 11 21
+optional 0 4 variant 1 text
+tuple 1 5 three array 4
+long long 3703703670369 gcd 12
+typeid i 6Circle
+out_of_range
+invalid_argument
+bad_cast
+unwind member
+caught fragile
+bad_variant_access

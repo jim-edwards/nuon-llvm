@@ -48,7 +48,7 @@ def RV : NUONReg<3, "rv">;
 // Other architectural registers named in instructions.
 def RC0 : NUONReg<0, "rc0">;
 def RC1 : NUONReg<1, "rc1">;
-def RZ : NUONReg<0, "rz">;
+def RZ : NUONReg<0, "rz">, DwarfRegNum<[32]>; // return address
 def RZI1 : NUONReg<1, "rzi1">;
 def RZI2 : NUONReg<2, "rzi2">;
 def CC : NUONReg<0, "cc">;

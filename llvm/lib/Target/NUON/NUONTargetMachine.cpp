@@ -36,6 +36,23 @@ void NUONTargetObjectFile::Initialize(MCContext &Ctx,
       Ctx.getELFSection("rodata", ELF::SHT_PROGBITS, ELF::SHF_ALLOC);
 }
 
+// The table __main runs, between the startup code's ___CTOR_LIST__ and the
+// terminator in crtend.o, as the VM Labs C++ compiler builds it. The table
+// has no priorities: constructors run in reverse link order.
+MCSection *
+NUONTargetObjectFile::getStaticCtorSection(unsigned Priority,
+                                           const MCSymbol *KeySym) const {
+  return getContext().getELFSection("ctors", ELF::SHT_PROGBITS,
+                                    ELF::SHF_ALLOC | ELF::SHF_WRITE);
+}
+
+MCSection *
+NUONTargetObjectFile::getStaticDtorSection(unsigned Priority,
+                                           const MCSymbol *KeySym) const {
+  return getContext().getELFSection("dtors", ELF::SHT_PROGBITS,
+                                    ELF::SHF_ALLOC | ELF::SHF_WRITE);
+}
+
 MCSection *NUONTargetObjectFile::SelectSectionForGlobal(
     const GlobalObject *GO, SectionKind Kind, const TargetMachine &TM) const {
   if (Kind.isText())
@@ -65,6 +82,9 @@ NUONTargetMachine::NUONTargetMachine(const Target &T, const Triple &TT,
                                OL),
       TLOF(std::make_unique<NUONTargetObjectFile>()),
       Subtarget(TT, CPU, FS, *this) {
+  // The startup code runs constructors from a table (through __main) and
+  // knows nothing of .init_array. The table runs backwards.
+  this->Options.UseInitArray = false;
   initAsmInfo();
 }
 

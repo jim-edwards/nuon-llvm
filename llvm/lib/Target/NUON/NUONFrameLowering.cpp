@@ -34,6 +34,8 @@
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/IR/Function.h"
+#include "llvm/MC/MCContext.h"
+#include "llvm/MC/MCDwarf.h"
 
 using namespace llvm;
 
@@ -124,6 +126,15 @@ static void adjustReg(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
       .setMIFlag(Flag);
 }
 
+// Records a change to the call frame information at I, for unwinding.
+static void addCFI(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
+                   const TargetInstrInfo &TII, const MCCFIInstruction &Inst) {
+  MachineFunction &MF = *MBB.getParent();
+  BuildMI(MBB, I, DebugLoc(), TII.get(TargetOpcode::CFI_INSTRUCTION))
+      .addCFIIndex(MF.addFrameInst(Inst))
+      .setMIFlag(MachineInstr::FrameSetup);
+}
+
 void NUONFrameLowering::emitPrologue(MachineFunction &MF,
                                      MachineBasicBlock &MBB) const {
   auto *FI = MF.getInfo<NUONMachineFunctionInfo>();
@@ -144,10 +155,28 @@ void NUONFrameLowering::emitPrologue(MachineFunction &MF,
       .addReg(NUON::V7)
       .addReg(NUON::R31)
       .setMIFlag(Setup);
+  // The canonical frame address is S on entry. v7 is saved at CFA-16, with
+  // the return address in r29's place when the function makes calls.
+  const MCRegisterInfo *MRI = MF.getContext().getRegisterInfo();
+  bool CFI = MF.needsFrameMoves();
+  auto Dwarf = [&](MCRegister Reg) { return MRI->getDwarfRegNum(Reg, true); };
+  if (CFI) {
+    addCFI(MBB, I, TII, MCCFIInstruction::cfiDefCfaOffset(nullptr, 16));
+    addCFI(MBB, I, TII,
+           MCCFIInstruction::createOffset(nullptr, Dwarf(NUON::R28), -16));
+    addCFI(MBB, I, TII,
+           MCCFIInstruction::createOffset(
+               nullptr, Dwarf(MFI.hasCalls() ? NUON::RZ : NUON::R29), -12));
+    addCFI(MBB, I, TII,
+           MCCFIInstruction::createOffset(nullptr, Dwarf(NUON::R30), -8));
+  }
   BuildMI(MBB, I, DL, TII.get(NUON::MVS_rr16), NUON::R30)
       .addReg(NUON::R31)
       .setMIFlag(Setup);
   MBB.addLiveIn(NUON::R28);
+  if (CFI)
+    addCFI(MBB, I, TII,
+           MCCFIInstruction::createDefCfaRegister(nullptr, Dwarf(NUON::R30)));
 
   int64_t Saved = 16;
   for (unsigned G = 0; G != 4; ++G)
@@ -159,6 +188,11 @@ void NUONFrameLowering::emitPrologue(MachineFunction &MF,
           .setMIFlag(Setup);
       MBB.addLiveIn(GroupRegs[G]);
       Saved += 16;
+      if (CFI)
+        for (unsigned R = 0; R != 4; ++R)
+          addCFI(MBB, I, TII,
+                 MCCFIInstruction::createOffset(
+                     nullptr, Dwarf(NUON::R12 + 4 * G + R), -Saved + 4 * R));
     }
 
   int64_t Rest = alignTo(MFI.getStackSize(), 16) - Saved;

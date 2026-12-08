@@ -1,7 +1,8 @@
 # nuon-llvm design
 
-This document describes nuon-llvm so far: a C compiler (clang with an LLVM
-code generator for the NUON media processor, the MPE), an assembler and
+This document describes nuon-llvm so far: a C and C++ compiler (clang with an
+LLVM code generator for the NUON media processor, the MPE, and the LLVM C++
+runtime libraries), an assembler and
 disassembler, a linker (`ld.lld` with a NUON port and `nuon-ld`, a front end
 that works like the VM Labs linker), and converters between ELF and the VM
 Labs COFF format. It records the decisions made and the
@@ -20,8 +21,8 @@ facts about the hardware and the VM Labs tools they rest on.
    information) extend the same target instead of starting again.
 
 Not yet done: packing instructions into packets and filling delay slots in
-compiled code, C++, open C and media libraries, and llama's optimizer
-(`-O`).
+compiled code, the GCC 2.95 C++ ABI, open C and media libraries, and llama's
+optimizer (`-O`).
 
 ## Repository layout and LLVM version
 
@@ -51,6 +52,9 @@ The core patch is kept to what a new target cannot do on its own:
 | The NUON data layout, and a runtime library entry in `RuntimeLibcalls.td` | Both are tables in LLVM's own sources. |
 | clang: register the target, its ABI and its driver, and add `mgcc`'s `-m` options | clang has no way to add a target from outside either. |
 | clang: `TargetInfo::MinRecordAlign` | `mgcc` aligns every structure and union to at least 4 bytes (see below), which no existing clang setting expresses. |
+| `.eh_frame` addresses are absolute for NUON (`MCObjectFileInfo`) | The choice of pointer encoding is a table in LLVM's own sources, and NUON has no PC-relative data relocation. |
+| libunwind: the NUON registers, and saving and restoring them | Like lld, libunwind has a list of architectures and no way to add one from outside. |
+| libc++: `__padding` in `<string>` is packed | With every structure padded to 4 bytes, the short string's layout check fails otherwise. |
 
 All of these are off unless a target asks for them, so the patch is a
 candidate for upstreaming along with the target.
@@ -322,12 +326,12 @@ the output with `nuon-elf2cof`.
 
 ## The compiler
 
-`clang --target=nuon` compiles C. The goal for now is to be a drop-in
+`clang --target=nuon` compiles C and C++. For C the goal is to be a drop-in
 replacement for the VM Labs compiler, `mgcc` (GCC 2.95.3), so that its output
 links with the SDK's libraries, which were built by `mgcc`, and with objects
 `mgcc` builds. Every rule below was found by compiling test functions with
 `mgcc` and reading the assembly it writes, and is checked by running programs
-built by both compilers.
+built by both compilers. C++ is described in its own section below.
 
 ### Types and layout
 
@@ -388,6 +392,16 @@ every function a frame; clang leaves it out of a function that calls nothing
 and needs no stack space. Local variables and spill slots are
 addressed from the frame pointer.
 
+Functions that may be unwound through (C++ without `noexcept`, or with
+`-funwind-tables`) describe their prologue in call frame information. The
+canonical frame address (CFA) is `r31` on entry and `r30`+16 once the frame
+pointer is set. DWARF registers 0 to 31 are `r0`..`r31` and 32 is `rz`, the
+return address column; after the prologue the return address is at CFA-12,
+in `r29`'s slot, `r28` at CFA-16, `r30` at CFA-8 and each saved vector below
+those. A function that makes no calls keeps its return address in `rz`. Only
+the prologue is described: exceptions are thrown by calls, so unwinding
+starts at a call, never inside an epilogue.
+
 ### Pipeline hazards
 
 The MPE does not interlock, so the compiler keeps the pipeline rules the VM
@@ -413,7 +427,9 @@ high bits of the register; a shift moves it down. There is no narrow store to or
 or 16-bit store reads the word that holds it, merges the new value in with a
 mask rotated into place by the address, and writes the word back. That is
 what `mgcc` does too. It is not atomic, which matters for memory another
-processor writes at the same time.
+processor writes at the same time. A 16-bit store that may cross a word
+boundary, such as part of an unaligned word that the compiler copies in
+pieces, is done as two byte stores.
 
 ### Code placement
 
@@ -422,12 +438,26 @@ llama `-c` places them: none crosses a 32-byte cache line, and code sections
 are aligned to 32 bytes. The driver turns this on for the compiler and the
 assembler (`-mllvm -nuon-cache=32`).
 
+### Startup and static constructors
+
+As in `mgcc`, `main` begins by calling `__main` (in the SDK's `libgcc`),
+which runs the static constructors. They are listed in a section named
+`ctors`, between the `___CTOR_LIST__` of `crt0.o` and the terminating zero of
+`crtend.o`, and `__main` runs the list from the end. Destructors are listed
+in `dtors`, which `libgcc`'s `_exit` runs. clang
+writes its constructor lists there, in that order, instead of in
+`.init_array`, which the startup code does not know. So constructors run
+whether `main` was compiled by clang or `mgcc`. Priorities are not
+supported: the list has none.
+
 ### Driver
 
 The NUON toolchain in clang's driver:
 
 - finds the SDK through `--sysroot` or `$VMLABS`, and searches clang's own
-  headers and then `<sdk>/include`;
+  headers and then `<sdk>/include`. In C++ the SDK's headers are `extern
+  "C"`, as GCC 2.95 treats system headers: many declare C functions without
+  an `extern "C"` block;
 - compiles with `-fcommon`, GCC 2.95's behaviour, which C code of that era
   relies on;
 - links with `nuon-ld` the way `mgcc` does: the same entry point and
@@ -444,9 +474,86 @@ The NUON toolchain in clang's driver:
 - Instruction packing, delay slot filling, and the 16-bit encodings of
   instructions in compiled code. Code is correct but larger and slower than
   `mgcc`'s.
-- C++. `mg++` uses the GCC 2.95 C++ ABI, which clang does not implement.
 - Jump tables, `__builtin_frame_address` and `__builtin_return_address`.
 - Debug information for variables kept in frame slots is approximate.
+
+## C++
+
+`clang++ --target=nuon` compiles C++ with clang's usual C++ ABI, the generic
+Itanium ABI that GCC 3 and later use. That is not the ABI of the VM Labs C++
+compiler, `mg++` (GCC 2.95), whose name mangling, class layout, virtual
+tables, run-time type information and exceptions all differ. C++ code built
+by clang therefore cannot call C++ code built by `mg++`, which includes the
+SDK's C++ libraries (AGL, Impulse and their effects libraries). Everything
+with C linkage still works across the two: the C ABI is the same.
+
+### The runtime
+
+The C++ runtime is LLVM's: libc++ (the standard library), libc++abi (the
+language support: `new` and `delete`, RTTI, exceptions) and libunwind.
+`utils/build-runtime.py` builds them with the NUON clang against the SDK's
+headers and installs them next to the compiler, in `lib/nuon`,
+`include/c++/v1` and `include/nuon/c++/v1`, where the driver finds them. The
+driver links `-lc++ -lc++abi -lunwind -lc99 -lm` before the SDK's libraries.
+
+libc++ is configured for what the SDK's C library offers: no threads, no
+locales (so no iostreams), no wide characters, files or clocks, and static
+libraries only. Containers, strings, algorithms, smart pointers,
+`std::function`, `<optional>`, `<variant>` and the rest of the library that
+does not need the operating system work.
+
+The SDK's C library is C89 with a few extras. `runtime/c99` adds what libc++
+needs from C99, as headers that extend the SDK's (with `#include_next`) and a
+small library, `libc99.a`, built on the SDK's functions: `snprintf` and
+`vsnprintf`, the `long long` functions (`strtoll`, `llabs`, `lldiv`),
+`<inttypes.h>`, `<wchar.h>`'s types, `<fenv.h>` (soft float has no
+exceptions or rounding modes), `aligned_alloc` up to `malloc`'s 8-byte
+alignment, and the C99 math functions the SDK lacks, including every `float`
+and `long double` form. In C++ these headers also remove the SDK's macros
+for functions such as `isdigit` and `getc`, which C++ has as functions.
+
+The SDK's `__main`, called from `main`, runs static constructors. clang
+registers each static object's destructor with `atexit` as it is
+constructed (`-fno-use-cxa-atexit`), since the C library has no
+`__cxa_atexit`; `mg++` lists them in `dtors` instead. Both run at `exit`.
+
+### Exceptions
+
+Exceptions use DWARF call frame information and libunwind's zero-cost
+unwinding, with libc++abi's personality routine:
+
+- The frame lowering describes each prologue (see Frames above), and a
+  landing pad receives the exception in `r0` and the selector in `r1`.
+- `.eh_frame` holds absolute addresses, as NUON has no PC-relative data
+  relocation, and the exception tables of a file share one
+  `.gcc_except_table` section: COFF section names are eight characters, so
+  per-function sections could not be told apart.
+- libunwind's NUON port keeps `r0`..`r31`, `rz` and the pc.
+  `__unw_getcontext` saves them and `jumpto` restores them and returns to the
+  landing pad through `rz`. Both use word loads and stores: the context is
+  not 16-byte aligned, and vector loads and stores ignore the low four bits
+  of the address.
+- `nuon-ld` marks the bounds of `.eh_frame` with `__eh_frame_start` and
+  `__eh_frame_end`, where libunwind looks for it in a statically linked
+  program. There is no `.eh_frame_hdr` index; libunwind searches the frame
+  information.
+
+`mg++` uses `setjmp`-based exceptions instead (`__sjthrow`).
+
+### Layout
+
+The C rule that every structure is at least 4-byte aligned applies to C++
+classes too, as it did in `mg++`, so that C structures from the SDK's headers
+have the same layout in C++. An empty class therefore has size 4. One libc++
+layout check assumed otherwise, and its padding type is packed instead.
+
+### Not done yet
+
+- The GCC 2.95 C++ ABI, to link with `mg++` objects and the SDK's C++
+  libraries.
+- iostreams and locales, threads, `<filesystem>` and `<chrono>`'s clocks.
+- `new` of a type aligned to more than 8 bytes fails: the SDK's `malloc`
+  cannot align further.
 
 ## Verification
 
@@ -487,6 +594,15 @@ by hand because those tools are proprietary.
    others that draw a screen show the same things at a different moment of
    an animation, a clock or a random sequence. This check found the variadic
    argument rule above, which broke every `sprintf` into a buffer.
+7. **C++.** `test/run/cxx_lang.cpp` uses the C++ that `mg++` has: classes,
+   multiple and virtual inheritance, templates, operators, static
+   construction, pointers to members, RTTI and exceptions. Built by `mg++`
+   and by clang, it prints the same at every optimisation level.
+   `test/run/cxx_lib.cpp` uses libc++, which `mg++` lacks; its expected output
+   is what it prints built natively on the host, by clang and by GCC alike.
+   Writing these found that `mg++` does not destroy a constructed member when
+   a constructor throws, and crashes afterwards; that case is only in
+   `cxx_lib.cpp`.
 
 The lit suite in `test` keeps the results: about 800 llama-verified
 encodings, layout tests whose expected bytes came from llama, COFF headers,
@@ -500,7 +616,9 @@ relocations and symbols, and linked programs whose expected contents came from
    memories.
 2. **Libraries and headers:** clean-room replacements for the SDK's C
    library, BIOS interface and media libraries.
-3. **Upstreaming:** propose the target and the core patch to LLVM.
+3. **The GCC 2.95 C++ ABI**, if programs need to use the SDK's C++
+   libraries.
+4. **Upstreaming:** propose the target and the core patch to LLVM.
 
 ## Clean-room notes
 

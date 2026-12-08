@@ -55,6 +55,13 @@ public:
   bool hasFeature(StringRef Feature) const override {
     return Feature == "nuon";
   }
+
+  bool hasBitIntType() const override { return true; }
+
+  // The registers holding the exception and selector in a landing pad.
+  int getEHDataRegisterNumber(unsigned RegNo) const override {
+    return RegNo < 2 ? RegNo : -1;
+  }
 };
 
 } // namespace targets
