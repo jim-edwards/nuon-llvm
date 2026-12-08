@@ -505,10 +505,14 @@ void Converter::write(raw_ostream &OS) {
   const uint32_t OptHeaderSize = Linked ? 8 : 0;
   uint32_t Offset =
       HeaderSize + OptHeaderSize + SectionHeaderSize * Sections.size();
+  // In a relocatable object llama writes space-only sections out as zeros,
+  // in sequence with the others, and the VM Labs linker reads them so: it
+  // checks that each section's contents start where the previous ones end.
+  bool ZeroFill = !Executable;
   std::vector<uint32_t> DataPtr, RelPtr;
   for (const OutSection &Sec : Sections) {
-    DataPtr.push_back(Sec.NoBits ? 0 : Offset);
-    if (!Sec.NoBits)
+    DataPtr.push_back(Sec.NoBits && !ZeroFill ? 0 : Offset);
+    if (!Sec.NoBits || ZeroFill)
       Offset += Sec.Size;
   }
   for (const OutSection &Sec : Sections) {
@@ -559,10 +563,13 @@ void Converter::write(raw_ostream &OS) {
     W32(0);
     W32(Sec.Flags);
   }
-  for (const OutSection &Sec : Sections)
+  for (const OutSection &Sec : Sections) {
     if (!Sec.NoBits)
       OS.write(reinterpret_cast<const char *>(Sec.Data.data()),
                Sec.Data.size());
+    else if (ZeroFill)
+      OS.write_zeros(Sec.Size);
+  }
   for (const OutSection &Sec : Sections)
     for (const OutSection::Reloc &R : Sec.Relocs) {
       W32(R.VAddr);
