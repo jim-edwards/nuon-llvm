@@ -51,14 +51,39 @@ def main():
         for sec in layout:
             if sec["kind"] == "nobits":
                 continue
-            path = find(sec["file"], dirs)
+            if sec["kind"] == "pieces":
+                got, missing = b"", []
+                for pc in sec["pieces"]:
+                    path = find(pc["file"], dirs)
+                    if path is None:
+                        missing.append(pc["file"])
+                    elif pc["kind"] == "code":
+                        try:
+                            got += nd.assemble_section(tools, path, work)
+                        except RuntimeError as e:
+                            print("%-10s %s" % (pc["file"],
+                                                str(e).splitlines()[1:4]))
+                            missing.append(pc["file"])
+                    else:
+                        with open(path, "rb") as f:
+                            got += f.read()
+                if missing:
+                    print("%-10s missing or failed: %s"
+                          % (sec["name"], ", ".join(missing)))
+                    bad += 1
+                    continue
+                path = "pieces"
+            else:
+                path = find(sec["file"], dirs)
             if path is None:
                 print("%-10s no %s in %s" % (sec["name"], sec["file"],
                                             ", ".join(dirs)))
                 bad += 1
                 continue
             try:
-                if sec["kind"] == "code":
+                if sec["kind"] == "pieces":
+                    pass
+                elif sec["kind"] == "code":
                     got = nd.assemble_section(tools, path, work)
                 else:
                     with open(path, "rb") as f:

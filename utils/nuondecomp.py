@@ -524,3 +524,43 @@ def section_file_offsets(data):
             out[name] = (base + scnptr, size)
         off += 44
     return out
+
+
+def code_ranges(items, data, min_size=512, min_returns=2, max_gap=64):
+    """[(start, end)] of the stretches of a section that look like code,
+    for programs that keep data in their code section. A run is a series
+    of packets that all decode, with no 16 zero bytes in a row; runs of at
+    least 64 bytes with an rts that are less than max_gap bytes apart
+    (alignment padding) are joined, and a stretch
+    is kept if it is at least min_size bytes long and holds at least
+    min_returns rts. items is disassemble()'s output. What is not kept
+    stays data, so a stretch missed costs nothing but source."""
+    runs = []
+    start = None
+    returns = 0
+    for off, size, text in items:
+        zero = data[off:off + 16] == b"\0" * 16
+        if text is None or zero:
+            if start is not None:
+                runs.append([start, off, returns])
+            start = None
+            returns = 0
+            continue
+        if start is None:
+            start = off
+        if re.search(r"\brts\b", text):
+            returns += 1
+    if start is not None and items:
+        runs.append([start, items[-1][0] + items[-1][1], returns])
+    # Data decodes in short runs: only runs that look like code by
+    # themselves are joined.
+    runs = [r for r in runs if r[1] - r[0] >= 64 and r[2] >= 1]
+    merged = []
+    for r in runs:
+        if merged and r[0] - merged[-1][1] <= max_gap:
+            merged[-1][1] = r[1]
+            merged[-1][2] += r[2]
+        else:
+            merged.append(r)
+    return [(b, e) for b, e, n in merged
+            if e - b >= min_size and n >= min_returns]
