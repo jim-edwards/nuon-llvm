@@ -1,0 +1,79 @@
+# nuon-authinfo against cases whose expected output came from the SDK's
+# authinfo 0.02, except where nuon-authinfo fixes it (marked).
+
+# A program signed by nuon-makeapp: the blessing, and the program back out.
+# RUN: rm -rf %t && mkdir %t && cd %t
+# RUN: %python %S/../Inputs/mkcoff.py gap33 prog.cof
+# RUN: %python %S/../Inputs/elgamal.py key test.gpg
+# RUN: nuon-makeapp --keyring=test.gpg prog.cof 3 "TEST key" > /dev/null
+# RUN: nuon-authinfo -v -d prog.cof.app | FileCheck --check-prefix=APP %s
+# RUN: %python %S/../Inputs/cmpfiles.py prog.cof prog.cof.app.cof
+# APP:      First four bytes: Bles
+# APP-NEXT: Blessing version number: 1
+# APP-NEXT: Application type: 3 (hybrid)
+# APP-NEXT: Coff offset: 0x00000470 (decimal: 1136)
+# APP-NOT:  {{.}}
+
+# A version 2 blessing: media DVD and DVD-RW, the lead-in string at 0x1234.
+# RUN: %python -c "d=bytearray(0x100); d[0:7]=b'Bles\x00\x02\x00'; d[0x50:0x54]=(0x80).to_bytes(4,'big'); d[0x70]=5; d[0x74:0x78]=(0x1234).to_bytes(4,'big'); d[0x80:]=bytes(range(0x80)); open('v2.run','wb').write(d)"
+# RUN: nuon-authinfo -v v2.run | FileCheck --check-prefix=V2 %s
+# V2:      First four bytes: Bles
+# V2-NEXT: Blessing version number: 2
+# V2-NEXT: Application type: 0 (game)
+# V2-NEXT: Coff offset: 0x00000080 (decimal: 128)
+# V2-NEXT: Media types (0x05): DVD  DVD-RW
+# V2-NEXT: LIAS offset: 0x001234 (decimal: 4660)
+
+# Switches apply to the files after them, and -f names the next dump.
+# RUN: nuon-authinfo -b v2.run -c -m v2.run -f out.cof -d v2.run v2.run | FileCheck --check-prefix=SEQ %s
+# RUN: %python -c "print(open('out.cof','rb').read() == bytes(range(0x80)), open('v2.run.cof','rb').read() == bytes(range(0x80)))" | FileCheck --check-prefix=DUMPS %s
+# SEQ:      Blessing version number: 2
+# SEQ-NEXT: Blessing version number: 2
+# SEQ-NEXT: Coff offset: 0x00000080 (decimal: 128)
+# SEQ-NEXT: Media types (0x05): DVD  DVD-RW
+# SEQ-NEXT: Blessing version number: 2
+# SEQ-NEXT: Coff offset: 0x00000080 (decimal: 128)
+# SEQ-NEXT: Media types (0x05): DVD  DVD-RW
+# SEQ-NEXT: Blessing version number: 2
+# SEQ-NEXT: Coff offset: 0x00000080 (decimal: 128)
+# SEQ-NEXT: Media types (0x05): DVD  DVD-RW
+# DUMPS: True True
+
+# Fixed: -l prints the lead-in offset (authinfo's prints nothing).
+# RUN: nuon-authinfo -l v2.run | FileCheck --check-prefix=LEADIN %s
+# LEADIN: LIAS offset: 0x001234 (decimal: 4660)
+
+# Fixed: a byte 0xff is a byte, and bytes above 0x7f are not sign-extended
+# (authinfo stops at the version 0x80ff: "Couldn't read blessings version
+# number", and prints an offset of 2 GiB or more as negative).
+# RUN: %python -c "d=bytearray(0x80); d[0:7]=b'Bles\x80\xff\xfe'; d[0x50:0x54]=(0xff000080).to_bytes(4,'big'); open('high.run','wb').write(d)"
+# RUN: nuon-authinfo -v -d high.run | FileCheck --check-prefix=HIGH %s
+# HIGH:      Blessing version number: 33023
+# HIGH-NEXT: Application type: 254 (hybrid)
+# HIGH-NEXT: Coff offset: 0xff000080 (decimal: 4278190208)
+
+# Not a blessing; the run stops at the first bad file.
+# RUN: %python -c "open('bad.run','wb').write(b'BLE\x01' + bytes(0x80))"
+# RUN: not nuon-authinfo -b v2.run bad.run v2.run 2>&1 | FileCheck --check-prefix=BAD %s
+# BAD:      Blessing version number: 2
+# BAD-NEXT: ERROR: First four bytes of bad.run are not 'Bles'.
+# BAD-NEXT:     First four bytes: 'BLE{{.}}', 0x42 0x4c 0x45 0x01
+# BAD-NOT:  Blessing
+
+# Too short for what is asked (authinfo adds ": Success").
+# RUN: %python -c "open('short.run','wb').write(open('v2.run','rb').read()[:0x72])"
+# RUN: nuon-authinfo -c short.run | FileCheck --check-prefix=SHORTOK %s
+# RUN: not nuon-authinfo -v short.run 2>&1 | FileCheck --check-prefix=SHORT %s
+# SHORTOK: Coff offset: 0x00000080 (decimal: 128)
+# SHORT: Coff offset: 0x00000080 (decimal: 128)
+# SHORT-NEXT: ERROR: Failed to read media type mask: unexpected end of file
+
+# RUN: not nuon-authinfo -b missing.run 2>&1 | FileCheck --check-prefix=MISSING %s
+# MISSING: missing.run: {{[Nn]}}o such file or directory
+
+# RUN: not nuon-authinfo -x v2.run 2>&1 | FileCheck --check-prefix=SWITCH %s
+# RUN: not nuon-authinfo --bogus v2.run 2>&1 | FileCheck --check-prefix=SWITCH %s
+# SWITCH: Usage: nuon-authinfo
+# SWITCH: Invalid switch specification: -{{-?[a-z]+}}
+# RUN: not nuon-authinfo -b 2>&1 | FileCheck --check-prefix=NOFILE %s
+# NOFILE: No files specified on command line.

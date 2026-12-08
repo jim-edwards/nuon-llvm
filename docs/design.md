@@ -624,6 +624,13 @@ block with `blessapp`, GnuPG 1.1.1 and `padapp`:
   size of the prime, as GnuPG 1.x does for ElGamal.
 - Zeros to 0x470.
 
+A version 2 blessing, which the SDK's `authinfo` also reads, adds at 0x70
+a little-endian mask of the media the program may run from (1 DVD, 2 DVD-R,
+4 DVD-RW) and at 0x74 the offset of the lead-in authentication string. The
+app type is 0 for a game; `authinfo` calls every other value "hybrid".
+`nuon-authinfo` prints these fields and writes the program after the block
+back out, as `authinfo` does.
+
 Current GnuPG no longer makes ElGamal signatures, so `nuon-makeapp` makes
 them itself, reading the key from the SDK's GnuPG keyring. The signature's
 creation time and its two numbers differ from run to run, as they do with
@@ -823,8 +830,13 @@ by hand because those tools are proprietary.
 10. **Graphics tools.** The SDK samples' images convert to the files the
    samples ship with, and about a thousand random images and option sets
    give the same files and messages from `nuon-bmp2mbm` as from `BMP2MBM`.
-   The MBM tools and `nuon-rgb2ycrcb` were compared the same way. The test
-   files in `test/gfx` come from those runs.
+   The MBM tools and `nuon-rgb2ycrcb` were compared the same way, and
+   `nuon-m3dinfo` on 150 generated models. The test files in `test/gfx`
+   come from those runs.
+11. **Other SDK tools.** `nuon-mergemf` writes the same files as `mergemf`
+   for 300 generated MIDI files with every option, and `nuon-authinfo`
+   prints the same as `authinfo` for 450 generated blessings and command
+   lines (where it does not fix `authinfo`) and dumps the same programs.
 
 The lit suite in `test` keeps the results: about 800 llama-verified
 encodings, layout tests whose expected bytes came from llama, COFF headers,

@@ -27,6 +27,7 @@ SDK, the NUON BIOS and the
 | `nuon-blessdriver` | Replaces the SDK's `blessdriver`: writes a driver's 32-byte blessing (`<driver>.bless`), the MD5 of the whole file. Same output. |
 | `nuon-blessdisk` | Replaces the SDK's `blessdisk`: writes a disc's blessing (`<program>.bless`) — the 112-byte block, the empty hash list sized to the image, and the signature area — reading `nuon.dat` for its size. Same output. |
 | `nuon-hash-image` | Replaces the SDK's `hash-image`: writes the MD5 of each 128 KiB block of a disc image (`<image>.hash`). Same output. |
+| `nuon-authinfo` | Replaces the SDK's Windows-only `authinfo`: prints a signed program's blessing (version, app type, program offset, and for version 2 the media and the lead-in string's offset) and takes the COFF program back out. Same switches and output, with its bugs fixed. |
 | `nuon-createcd` | Replaces the SDK's `CreateNuonCD`, which is Windows-only: writes the `NUON.CD` image for a CD-R. Same command line and output; it takes the signed CD loader from the SDK. |
 | Graphics converters | `nuon-bmp2mbm`, `nuon-mbminfo`, `nuon-mbmpos`, `nuon-mergembm` and `nuon-tfn2mbm` replace the SDK's Windows-only M3DL texture tools (`BMP2MBM`, `MBMINFO`, `MBMPOS`, `MERGEMBM`, `TFN2MBM`), `nuon-m3dinfo` its model lister (`M3DINFO`), and `nuon-rgb2ycrcb` its `rgb2ycrcb`: same options, messages and output, down to the colour quantizer's choices. `nuon-mbm2bmp` and `nuon-ycrcb2bmp` go the other way, back to BMP files. |
 | `nuon-mergemf` | Replaces the SDK's Windows-only `mergemf`, which merges the tracks of a MIDI file into one for the SDK's MIDI player, with `-StripText` and `-Karaoke`. Same output. |
@@ -69,6 +70,7 @@ with the originals.
 | `vmld` | The 48-bit branch relocation writes the absolute target address into the branch; the addr/mvr immediate relocation is not supported ("Unknown relocation mvr48"); 8- and 16-bit data relocations come out wrong. | Fixed: `nuon-ld` (`ld.lld`) applies all of them. |
 | `MBMPOS` | In a file from `MERGEMBM` or `TFN2MBM` whose texture table is padded, it writes the load addresses to the wrong places, corrupting the file. | Fixed: `nuon-mbmpos` finds the bitmaps. |
 | `MBMINFO`, `MBMPOS` | A name with an extension other than `.MBM` is garbled or replaced, so `.MBI` images cannot be listed or placed. | Fixed: any name works. |
+| `authinfo` | `-l` (`--leadin`) prints nothing; only `-v` shows the lead-in offset. A byte 0xFF in the version, app type or an offset is taken for the end of the file, so such a file cannot be read, and bytes from 0x80 are sign-extended (version 0x0180 prints as 128, offsets from 2 GiB as negative numbers). Unknown long switches are silently ignored. | Fixed: `nuon-authinfo` reads and prints them all, and rejects unknown switches. |
 | `M3DINFO` | Prints each vertex's x coordinate three times instead of x, y and z. | Fixed: `nuon-m3dinfo` prints all three. |
 | M3DL manual | Gives the magic number of a version 2 model (with a bounding box) as `0x4d444411`; the library and `M3DINFO` use `0x4d334411` ("M3D", 0x11). | `nuon-m3dinfo` reads `0x4d334411`, as the SDK's tools do. |
 | `rgb2ycrcb` | BMP files with a palette give no output or pixels from the wrong places, and every source after the first comes out short or empty. | Fixed: `nuon-rgb2ycrcb` converts them all. |
@@ -204,7 +206,7 @@ cmake -G Ninja -S build/llvm-project/llvm -B build/llvm \
   -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF \
   -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF \
   -DCLANG_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_DOCS=OFF
-cmake --build build/llvm --target clang clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo nuon-mergemf lld FileCheck not count
+cmake --build build/llvm --target clang clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-authinfo nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo nuon-mergemf lld FileCheck not count
 python3 utils/build-runtime.py --tools build/llvm/bin --llvm-src build/llvm-project --sdk path/to/nuon-sdk/vmlabs
 python3 build/llvm-project/llvm/utils/lit/lit.py -v test --param llvm_tools_dir=build/llvm/bin
 ```
