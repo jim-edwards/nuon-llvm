@@ -178,12 +178,17 @@ uint32_t Converter::loadAddress(const ELFSectionRef &Sec) {
     error(toString(Phdrs.takeError()));
     return Hdr.sh_addr;
   }
+  // Overlays share run addresses, so a section can be in the address range
+  // of several segments: one without contents is past its own segment's
+  // contents, at the file offset that goes with its address there.
   for (const ELF32BE::Phdr &P : *Phdrs)
     if (P.p_type == ELF::PT_LOAD && Hdr.sh_addr >= P.p_vaddr &&
         Hdr.sh_addr + Hdr.sh_size <= P.p_vaddr + P.p_memsz &&
-        (Hdr.sh_type == ELF::SHT_NOBITS ||
-         (Hdr.sh_offset >= P.p_offset &&
-          Hdr.sh_offset + Hdr.sh_size <= P.p_offset + P.p_filesz)))
+        (Hdr.sh_type == ELF::SHT_NOBITS
+             ? Hdr.sh_addr >= P.p_vaddr + P.p_filesz &&
+                   Hdr.sh_offset - P.p_offset == Hdr.sh_addr - P.p_vaddr
+             : Hdr.sh_offset >= P.p_offset &&
+                   Hdr.sh_offset + Hdr.sh_size <= P.p_offset + P.p_filesz))
       return P.p_paddr + (Hdr.sh_addr - P.p_vaddr);
   return Hdr.sh_addr;
 }
