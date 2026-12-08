@@ -23,8 +23,13 @@ nuon-relink.py assembles these back into the program. With --data-only,
 only the data files and layout.json are written: what a project that keeps
 its code as source needs from the original program at build time.
 
+With --symbols FILE (lines "address name", # starting a comment), the
+names are added as labels where they fall in the code, and an instruction
+that uses the address of a known name (a call, a branch, an address loaded)
+gets the name in a comment.
+
 usage: nuon-split.py --tools DIR [--data-only] [--code-ranges]
-                    [--pieces LAYOUT] PROGRAM OUTDIR
+                    [--pieces LAYOUT] [--symbols FILE]... PROGRAM OUTDIR
 """
 import argparse
 import collections
@@ -52,15 +57,32 @@ def section_symbols(coff, sec, start, end):
     return out
 
 
-def write_code(tools, coff, sec, path, used, start=0, end=None):
-    """Writes the code at [start, end) of a section as assembly."""
+ADDRESS = re.compile(r"\$([0-9a-f]{8})\b")
+
+
+def write_code(tools, coff, sec, path, used, start=0, end=None, extra=None,
+               known=None):
+    """Writes the code at [start, end) of a section as assembly. extra maps
+    run addresses to more names for labels; known maps run addresses to the
+    names put in comments where an instruction uses the address."""
     end = sec.size if end is None else end
     data = sec.data[start:end]
     vaddr = sec.vaddr + start
     with tempfile.TemporaryDirectory() as work:
         items = nd.disassemble(tools, data, vaddr, work)
     syms = section_symbols(coff, sec, start, end)
+    for addr, name in (extra or {}).items():
+        if vaddr <= addr <= vaddr + len(data) and \
+                name not in syms.get(addr - vaddr, []):
+            syms[addr - vaddr].append(name)
     starts = {off for off, _, _ in items}
+
+    def note(line):
+        if not known or line.startswith((";", "}")):
+            return line
+        names = [known[int(a, 16)] for a in ADDRESS.findall(line)
+                 if int(a, 16) in known]
+        return line + "\t; " + ", ".join(names) if names else line
     lines = ["; %s%s: %d bytes at $%08x (loaded at $%08x)"
              % (sec.name, " +$%x" % start if start else "", len(data),
                 vaddr, sec.paddr + start),
@@ -88,8 +110,8 @@ def write_code(tools, coff, sec, path, used, start=0, end=None):
                 "$%02x" % b for b in data[off:off + size]))
         else:
             for t in text.split("\n"):
-                lines.append(t if t.startswith(("{", "}", "\t"))
-                             else "\t" + t)
+                lines.append(note(t if t.startswith(("{", "}", "\t"))
+                                  else "\t" + t))
     names_at(len(data))
     with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")
@@ -121,6 +143,7 @@ def main():
     ap.add_argument("--data-only", action="store_true")
     ap.add_argument("--code-ranges", action="store_true")
     ap.add_argument("--pieces")
+    ap.add_argument("--symbols", action="append", default=[])
     ap.add_argument("program")
     ap.add_argument("outdir")
     args = ap.parse_args()
@@ -130,6 +153,20 @@ def main():
     os.makedirs(args.outdir, exist_ok=True)
     layout = []
     used = set()
+    # Names for addresses: the program's own symbols, and --symbols files
+    # ("address name", # starts a comment).
+    extra = {}
+    for path in args.symbols:
+        with open(path) as f:
+            for line in f:
+                parts = line.split("#")[0].split()
+                if len(parts) >= 2:
+                    extra.setdefault(int(parts[0], 16), parts[1])
+    known = dict(extra)
+    for sym in coff.defined_symbols():
+        sec = coff.sections[sym.secnum - 1]
+        if sec.is_text or sec.data is not None:
+            known.setdefault(sec.vaddr + sym.value, sym.name)
     given = {}
     if args.pieces:
         with open(args.pieces) as f:
@@ -151,7 +188,7 @@ def main():
                 if pc["kind"] == "code":
                     if not args.data_only:
                         write_code(tools, coff, sec, path, used, pc["offset"],
-                                   pc["offset"] + pc["size"])
+                                   pc["offset"] + pc["size"], extra, known)
                 else:
                     with open(path, "wb") as f:
                         f.write(sec.data[pc["offset"]:
@@ -166,7 +203,7 @@ def main():
             if not args.data_only:
                 n = write_code(tools, coff, sec,
                                os.path.join(args.outdir, entry["file"]),
-                               used)
+                               used, extra=extra, known=known)
                 print("%-10s %8d bytes  %6d packets" % (sec.name, sec.size,
                                                        n))
         else:
