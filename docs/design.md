@@ -736,6 +736,21 @@ The rest of the tool's behaviour was learned from its output alone,
 including what it does with a colour table it keeps for the whole run,
 whose stale entries show in the padding of short tables.
 
+### MIDI files
+
+`mergemf` turns a format 1 MIDI file into a format 0 one. It takes events
+in order of time; between events at the same time, the next event of the
+track the last one came from goes first, then the other tracks in order.
+Running status is redone for the merged stream (a meta or system exclusive
+event cancels it, in the input too, so a data byte after one is an error),
+there is one end-of-track event at the latest end of any track, and track
+names (meta type 3) are kept from the first track only. `-StripText` drops
+meta types 1 to 15; `-Karaoke` drops them too, except the type 1 text of
+the third track (where a .KAR file has its words) that is not empty and
+does not start with "@". Events dropped do not count as the last one.
+These rules were found by comparing its output with nuon-mergemf's for
+generated files until 300 random ones came out the same.
+
 ## Verification
 
 Four independent checks were used, all against the VM Labs tools. They are run

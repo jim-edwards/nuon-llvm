@@ -1,0 +1,93 @@
+# nuon-mergemf against cases whose expected output came from the SDK's
+# mergemf. Inputs/mkmid.py makes the input and lists the events, each at its
+# time from the start of the track.
+
+# RUN: rm -rf %t && mkdir -p %t && cd %t
+# RUN: %python %S/../Inputs/mkmid.py song song.mid
+# RUN: %python %S/../Inputs/mkmid.py bad bad.mid
+
+# All the events in order of time; at the same time, the track of the last
+# event first. Track names only from the first track, one end of track at
+# the latest end. Running status is redone for the merged stream.
+# RUN: nuon-mergemf song.mid plain.mid
+# RUN: %python %S/../Inputs/mkmid.py dump plain.mid | FileCheck --check-prefix=PLAIN %s
+# PLAIN: format 0 tracks 1 division 96
+# PLAIN-NEXT: track 0
+# PLAIN-NEXT:  0 ff0304536f6e67
+# PLAIN-NEXT:  0 ff510307a120
+# PLAIN-NEXT:  0 ff010e636f6e647563746f722074657874
+# PLAIN-NEXT:  0 c005
+# PLAIN-NEXT:  0 903c40
+# PLAIN-NEXT:  0 ff0113404b4d494449204b4152414f4b452046494c45
+# PLAIN-NEXT:  0 ff010348656c
+# PLAIN-NEXT:  48 ff01026c6f
+# PLAIN-NEXT:  48 913040
+# PLAIN-NEXT:  48 903c00
+# PLAIN-NEXT:  48 3e40
+# PLAIN-NEXT:  96 f0037e00f7
+# PLAIN-NEXT:  96 903e00
+# PLAIN-NEXT:  96 4040
+# PLAIN-NEXT:  96 ff580404021808
+# PLAIN-NEXT:  96 ff0100
+# PLAIN-NEXT:  96 ff01062f776f726c64
+# PLAIN-NEXT:  96 ff05056c79726963
+# PLAIN-NEXT:  192 813000
+# PLAIN-NEXT:  192 804000
+# PLAIN-NEXT:  192 ff06046d61726b
+# PLAIN-NEXT:  392 ff2f00
+
+# -StripText drops the text events (meta types 1 to 15).
+# RUN: nuon-mergemf -StripText song.mid strip.mid
+# RUN: %python %S/../Inputs/mkmid.py dump strip.mid | FileCheck --check-prefix=STRIP %s
+# STRIP: format 0 tracks 1 division 96
+# STRIP-NEXT: track 0
+# STRIP-NEXT:  0 ff510307a120
+# STRIP-NEXT:  0 c005
+# STRIP-NEXT:  0 903c40
+# STRIP-NEXT:  48 3c00
+# STRIP-NEXT:  48 3e40
+# STRIP-NEXT:  48 913040
+# STRIP-NEXT:  96 ff580404021808
+# STRIP-NEXT:  96 f0037e00f7
+# STRIP-NEXT:  96 903e00
+# STRIP-NEXT:  96 4040
+# STRIP-NEXT:  192 804000
+# STRIP-NEXT:  192 813000
+# STRIP-NEXT:  392 ff2f00
+
+# -Karaoke keeps the third track's text events, except empty ones and
+# those starting with "@".
+# RUN: nuon-mergemf -Karaoke song.mid kar.mid
+# RUN: %python %S/../Inputs/mkmid.py dump kar.mid | FileCheck --check-prefix=KAR %s
+# KAR: format 0 tracks 1 division 96
+# KAR-NEXT: track 0
+# KAR-NEXT:  0 ff510307a120
+# KAR-NEXT:  0 c005
+# KAR-NEXT:  0 903c40
+# KAR-NEXT:  0 ff010348656c
+# KAR-NEXT:  48 ff01026c6f
+# KAR-NEXT:  48 913040
+# KAR-NEXT:  48 903c00
+# KAR-NEXT:  48 3e40
+# KAR-NEXT:  96 f0037e00f7
+# KAR-NEXT:  96 903e00
+# KAR-NEXT:  96 4040
+# KAR-NEXT:  96 ff580404021808
+# KAR-NEXT:  96 ff01062f776f726c64
+# KAR-NEXT:  192 813000
+# KAR-NEXT:  192 804000
+# KAR-NEXT:  392 ff2f00
+
+# The output may be the input.
+# RUN: %python %S/../Inputs/mkmid.py song same.mid
+# RUN: nuon-mergemf same.mid same.mid
+# RUN: %python %S/../Inputs/cmpfiles.py plain.mid same.mid
+
+# A data byte with no running status (here after a meta event) is an error,
+# and nothing is written.
+# RUN: not nuon-mergemf bad.mid badout.mid 2>&1 | FileCheck --check-prefix=BAD %s
+# RUN: not %python %S/../Inputs/mkmid.py dump badout.mid
+# BAD: nuon-mergemf: bad.mid: track 0 is damaged
+
+# RUN: not nuon-mergemf song.mid 2>&1 | FileCheck --check-prefix=USAGE %s
+# USAGE: usage: nuon-mergemf [-StripText|-Karaoke] <input file> <output file>
