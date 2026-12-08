@@ -6,7 +6,7 @@ set(LLVM_LINK_COMPONENTS
   )
 
 foreach(tool nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm
-    nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp)
+    nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo)
   add_llvm_tool(${tool}
     ${tool}.cpp
     NUONGfx.cpp

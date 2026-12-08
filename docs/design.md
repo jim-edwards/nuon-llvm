@@ -701,6 +701,18 @@ eight bytes; `MBMPOS` assigns load addresses (bitmaps of 512 bytes or more
 in SDRAM start on 512-byte boundaries and are transferred as pixels, the
 others carry M3DL's "linear" flag, bit 29).
 
+### M3D models
+
+`M3DINFO` lists the polygons of an M3D model, the format the M3DL exporter
+for 3D Studio MAX writes and `mdRenderObject` draws: "M3D" and a version
+byte, a polygon count, for version 0x11 a bounding box, then each polygon's
+type (an M3DL primitive code) and texture ID, its 16.16 vertices, a G, R,
+B, alpha colour per vertex if the type has the RGB, alpha or depth-cue flag,
+and 6.10 texture coordinates if it is textured. It names and counts the 54
+types M3DL draws from models and skips others, reading three vertices for a
+triangle type and four for anything else. Its numbers are printed through
+`float` with ties rounded away from zero, as Microsoft's `printf` does.
+
 ### Colours
 
 `BMP2MBM`'s 16-bit colours round each 8-bit component to 5 or 6 bits and

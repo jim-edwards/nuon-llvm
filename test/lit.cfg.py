@@ -29,7 +29,7 @@ config.environment["PATH"] = os.pathsep.join(
 for name in ("clang", "llc", "llvm-mc", "llvm-objdump", "llvm-readobj", "nuon-elf2cof",
              "nuon-coffpack", "nuon-createcd", "nuon-vmstrip", "nuon-makeapp",
              "nuon-bmp2mbm", "nuon-mbminfo", "nuon-mbmpos", "nuon-mergembm",
-             "nuon-tfn2mbm", "nuon-rgb2ycrcb", "nuon-mbm2bmp", "nuon-ycrcb2bmp",
+             "nuon-tfn2mbm", "nuon-rgb2ycrcb", "nuon-mbm2bmp", "nuon-ycrcb2bmp", "nuon-m3dinfo",
              "nuon-blessdriver", "nuon-blessdisk", "nuon-hash-image",
              "nuon-cof2elf", "nuon-ld", "ld.lld",
              "FileCheck", "not", "count"):

@@ -1,0 +1,163 @@
+# nuon-m3dinfo against cases whose expected output came from the SDK's
+# M3DINFO 0.01, except that the vertices are printed correctly (M3DINFO
+# prints each one's x three times). Inputs/mkm3d.py makes the models.
+
+# Every named type once, then three that are skipped: the summary.
+# RUN: rm -rf %t && mkdir -p %t
+# RUN: %python %S/../Inputs/mkm3d.py all %t/all.m3d
+# RUN: %python %S/../Inputs/mkm3d.py box %t/box.m3d
+# RUN: cd %t && nuon-m3dinfo all.m3d | FileCheck --check-prefix=ALL %s
+# ALL:  File Summary :
+# ALL-NEXT:  1 Gouraud Triangles
+# ALL-NEXT:  1 Transparant Gouraud Triangles
+# ALL-NEXT:  1 Depth Que Gouraud Triangles
+# ALL-NEXT:  1 Textured Triangles
+# ALL-NEXT:  1 Textured Gouraud Triangles
+# ALL-NEXT:  1 Textured Transparant Triangles
+# ALL-NEXT:  1 Textured Gouraud Transparant Triangles
+# ALL-NEXT:  1 Textured Depth Que Triangles
+# ALL-NEXT:  1 Textured Gouraud Depth Que Triangles
+# ALL-NEXT:  1 Bilinear Textured Triangles
+# ALL-NEXT:  1 Bilinear Textured Gouraud Triangles
+# ALL-NEXT:  1 Bilinear Textured Transparant Triangles
+# ALL-NEXT:  1 Bilinear Textured Gouraud Transparant Triangles
+# ALL-NEXT:  1 Bilinear Textured Depth Que Triangles
+# ALL-NEXT:  1 Bilinear Textured Gouraud Depth Que Triangles
+# ALL-NEXT:  1 Perspective Correct Textured Triangles
+# ALL-NEXT:  1 Perspective Correct Textured Gouraud Triangles
+# ALL-NEXT:  1 Perspective Correct Textured Transparant Triangles
+# ALL-NEXT:  1 Perspective Correct Textured Gouraud Transparant Triangles
+# ALL-NEXT:  1 Perspective Correct Textured Depth Que Triangles
+# ALL-NEXT:  1 Perspective Correct Textured Gouraud Depth Que Triangles
+# ALL-NEXT:  1 Perspective Correct Bilinear Textured Triangles
+# ALL-NEXT:  1 Perspective Correct Bilinear Textured Gouraud Triangles
+# ALL-NEXT:  1 Perspective Correct Bilinear Textured Transparant Triangles
+# ALL-NEXT:  1 Perspective Correct Bilinear Textured Gouraud Transparant Triangles
+# ALL-NEXT:  1 Perspective Correct Bilinear Textured Depth Que Triangles
+# ALL-NEXT:  1 Perspective Correct Bilinear Textured Gouraud Depth Que Triangles
+# ALL-NEXT:  1 Gouraud Quadrangles
+# ALL-NEXT:  1 Transparant Gouraud Quadrangles
+# ALL-NEXT:  1 Depth Que Gouraud Quadrangles
+# ALL-NEXT:  1 Textured Quadrangles
+# ALL-NEXT:  1 Textured Gouraud Quadrangles
+# ALL-NEXT:  1 Textured Transparant Quadrangles
+# ALL-NEXT:  1 Textured Gouraud Transparant Quadrangles
+# ALL-NEXT:  1 Textured Depth Que Quadrangles
+# ALL-NEXT:  1 Textured Gouraud Depth Que Quadrangles
+# ALL-NEXT:  1 Bilinear Textured Quadrangles
+# ALL-NEXT:  1 Bilinear Textured Gouraud Quadrangles
+# ALL-NEXT:  1 Bilinear Textured Transparant Quadrangles
+# ALL-NEXT:  1 Bilinear Textured Gouraud Transparant Quadrangles
+# ALL-NEXT:  1 Bilinear Textured Depth Que Quadrangles
+# ALL-NEXT:  1 Bilinear Textured Gouraud Depth Que Quadrangles
+# ALL-NEXT:  1 Perspective Correct Textured Quadrangles
+# ALL-NEXT:  1 Perspective Correct Textured Gouraud Quadrangles
+# ALL-NEXT:  1 Perspective Correct Textured Transparant Quadrangles
+# ALL-NEXT:  1 Perspective Correct Textured Gouraud Transparant Quadrangles
+# ALL-NEXT:  1 Perspective Correct Textured Depth Que Quadrangles
+# ALL-NEXT:  1 Perspective Correct Textured Gouraud Depth Que Quadrangles
+# ALL-NEXT:  1 Perspective Correct Bilinear Textured Quadrangles
+# ALL-NEXT:  1 Perspective Correct Bilinear Textured Gouraud Quadrangles
+# ALL-NEXT:  1 Perspective Correct Bilinear Textured Transparant Quadrangles
+# ALL-NEXT:  1 Perspective Correct Bilinear Textured Gouraud Transparant Quadrangles
+# ALL-NEXT:  1 Perspective Correct Bilinear Textured Depth Que Quadrangles
+# ALL-NEXT:  1 Perspective Correct Bilinear Textured Gouraud Depth Que Quadrangles
+# ALL-NEXT: -------------------------------------------------------------------------------
+
+# The verbose listing: the first polygons, a textured one, and the last.
+# The name gets .M3D.
+# RUN: cd %t && nuon-m3dinfo -v all | FileCheck --check-prefix=ALLV %s
+# ALLV: [0][Gouraud Triangle]
+# ALLV-NEXT:  Vertices :
+# ALLV-NEXT:   Vertex[0] = (-62.2246,22.4949,-88.4926)
+# ALLV-NEXT:   Vertex[1] = (68.4203,121.2964,21.9822)
+# ALLV-NEXT:   Vertex[2] = (89.8856,28.9831,63.3310)
+# ALLV-NEXT: -------------------------------------------------------------------------------
+# ALLV-NEXT:  VertexColors :
+# ALLV-NEXT:   VertexColor[0] = (50,213,244,34)
+# ALLV-NEXT:   VertexColor[1] = (69,240,235,221)
+# ALLV-NEXT:   VertexColor[2] = (154,161,205,120)
+# ALLV-NEXT: -------------------------------------------------------------------------------
+# ALLV-NEXT: [1][Transparant Gouraud Triangle]
+# ALLV-NEXT:  Vertices :
+# ALLV-NEXT:   Vertex[0] = (19.4473,-47.9390,-87.7204)
+# ALLV-NEXT:   Vertex[1] = (-83.5967,-10.5978,-61.4707)
+# ALLV-NEXT:   Vertex[2] = (51.3477,-50.3349,100.5315)
+# ALLV-NEXT: -------------------------------------------------------------------------------
+# ALLV-NEXT:  VertexColors :
+# ALLV-NEXT:   VertexColor[0] = (146,36,72,174)
+# ALLV-NEXT:   VertexColor[1] = (124,60,222,112)
+# ALLV-NEXT:   VertexColor[2] = (189,52,81,175)
+# ALLV-NEXT: -------------------------------------------------------------------------------
+# ALLV: [20][Perspective Correct Textured Gouraud Depth Que Triangle]
+# ALLV-NEXT:  Vertices :
+# ALLV-NEXT:   Vertex[0] = (124.5402,-43.7110,122.5319)
+# ALLV-NEXT:   Vertex[1] = (44.9318,73.8384,82.0785)
+# ALLV-NEXT:   Vertex[2] = (122.5234,118.6710,-72.3118)
+# ALLV-NEXT: -------------------------------------------------------------------------------
+# ALLV-NEXT:  VertexColors :
+# ALLV-NEXT:   VertexColor[0] = (193,254,185,160)
+# ALLV-NEXT:   VertexColor[1] = (7,242,254,94)
+# ALLV-NEXT:   VertexColor[2] = (25,238,240,151)
+# ALLV-NEXT: -------------------------------------------------------------------------------
+# ALLV-NEXT:  Texture Coordinates :
+# ALLV-NEXT:   uv[0] = (25.9199,12.0039)
+# ALLV-NEXT:   uv[1] = (-29.8311,27.3037)
+# ALLV-NEXT:   uv[2] = (-1.5801,6.3945)
+# ALLV-NEXT:  Texture ID : (20)
+# ALLV-NEXT: -------------------------------------------------------------------------------
+# ALLV-NOT: [54]
+# ALLV: File Summary :
+# ALLV-NEXT:  1 Gouraud Triangles
+
+# A version 2 file has a bounding box. A texture ID is signed. A tie rounds
+# away from zero.
+# RUN: cd %t && nuon-m3dinfo -v box.m3d | FileCheck --check-prefix=BOX %s
+# BOX:  Bounding Box:
+# BOX-NEXT:   min(ffff0000,fffffffe,3)
+# BOX-NEXT:   max(7fffffff,80000000,12345)
+# BOX-NEXT: -------------------------------------------------------------------------------
+# BOX-NEXT: [0][Bilinear Textured Gouraud Triangle]
+# BOX-NEXT:  Vertices :
+# BOX-NEXT:   Vertex[0] = (-62.2246,22.4949,-88.4926)
+# BOX-NEXT:   Vertex[1] = (68.4203,121.2964,21.9822)
+# BOX-NEXT:   Vertex[2] = (89.8856,28.9831,63.3310)
+# BOX-NEXT: -------------------------------------------------------------------------------
+# BOX-NEXT:  VertexColors :
+# BOX-NEXT:   VertexColor[0] = (50,213,244,34)
+# BOX-NEXT:   VertexColor[1] = (69,240,235,221)
+# BOX-NEXT:   VertexColor[2] = (154,161,205,120)
+# BOX-NEXT: -------------------------------------------------------------------------------
+# BOX-NEXT:  Texture Coordinates :
+# BOX-NEXT:   uv[0] = (-3.3711,-28.0947)
+# BOX-NEXT:   uv[1] = (-14.1025,-6.1865)
+# BOX-NEXT:   uv[2] = (-6.2617,1.8730)
+# BOX-NEXT:  Texture ID : (-16)
+# BOX-NEXT: -------------------------------------------------------------------------------
+# BOX-NEXT: [1][Depth Que Gouraud Quadrangle]
+# BOX-NEXT:  Vertices :
+# BOX-NEXT:   Vertex[0] = (51.3477,-50.3349,100.5315)
+# BOX-NEXT:   Vertex[1] = (119.2349,111.3499,110.9152)
+# BOX-NEXT:   Vertex[2] = (-41.6614,97.0751,74.4824)
+# BOX-NEXT:   Vertex[3] = (-78.1763,45.5212,25.6297)
+# BOX-NEXT: -------------------------------------------------------------------------------
+# BOX-NEXT:  VertexColors :
+# BOX-NEXT:   VertexColor[0] = (81,189,175,54)
+# BOX-NEXT:   VertexColor[1] = (173,17,136,47)
+# BOX-NEXT:   VertexColor[2] = (190,246,215,203)
+# BOX-NEXT:   VertexColor[3] = (16,166,56,117)
+# BOX-NEXT: -------------------------------------------------------------------------------
+# BOX-NEXT: -------------------------------------------------------------------------------
+# BOX-NEXT:  File Summary :
+# BOX-NEXT:  1 Bilinear Textured Gouraud Triangles
+# BOX-NEXT:  1 Depth Que Gouraud Quadrangles
+# BOX-NEXT: -------------------------------------------------------------------------------
+
+# Errors.
+# RUN: cd %t && not nuon-m3dinfo nope | FileCheck --check-prefix=MISSING %s
+# MISSING: -Error: File nope.M3D not found!
+# RUN: %python %S/../Inputs/mkbmp.py few %t/bad.m3d
+# RUN: cd %t && not nuon-m3dinfo bad.m3d | FileCheck --check-prefix=BAD %s
+# BAD: -Error: bad.M3D = No valid M3D file!
+# RUN: not nuon-m3dinfo | FileCheck --check-prefix=USAGE %s
+# USAGE: Usage: nuon-m3dinfo [switches] <input filename>
