@@ -132,6 +132,24 @@ python3 utils/nuon-run-tests.py --tools build/llvm/bin --nuance-cli path/to/nuan
 Every push is built and tested on Linux and Windows. The workflow's artifacts
 contain the tools.
 
+## Matching decompilation
+
+Three scripts support rebuilding original NUON code byte for byte with the
+original SDK tools (used by
+[nuon-sdk-decomp](https://github.com/jim-edwards/nuon-sdk-decomp)):
+
+- `utils/nuon-libmatch.py` rebuilds each member of an SDK library archive from
+  its source with the VM Labs tools (the Linux build, or SDK release 2's
+  Windows build under Wine), compares it with the original object section by
+  section and function by function, and can search compiler and assembler
+  flags or show a disassembly diff.
+- `utils/nuon-sigscan.py` finds SDK library functions in linked programs, and
+  tells from which library build matches which SDK release a program was
+  linked with.
+- `utils/nuondecomp.py`: the code they share (COFF and archive reading,
+  splitting objects into functions, comparing objects, running the SDK
+  tools).
+
 ## Layout
 
 - `llvm/lib/Target/NUON`: the LLVM target (TableGen description, code generator, assembler parser, disassembler, encoder, ELF writer).
@@ -141,6 +159,7 @@ contain the tools.
 - `lld/ELF/Arch/NUON.cpp`: the NUON port of `ld.lld`.
 - `patches/llvm-nuon.patch`: the changes to LLVM, clang and lld themselves (a new architecture in `Triple` and its data layout, the ELF machine and relocation numbers, three assembler-parser options for llama syntax, and registering the clang target and lld port).
 - `utils/build-runtime.py`: builds compiler-rt's builtins into `libclang_rt.builtins.a`.
+- `utils/nuon-libmatch.py`, `utils/nuon-sigscan.py`, `utils/nuondecomp.py`: the matching-decompilation tools.
 - `test`: the lit test suite; `test/run`: C programs run in Nuance by `utils/nuon-run-tests.py`.
 - `docs/design.md`: how it fits together and why.
 
