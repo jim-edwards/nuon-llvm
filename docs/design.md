@@ -932,9 +932,9 @@ relocations and symbols, and linked programs whose expected contents came from
 3. **The GCC 2.95 C++ ABI**, if programs need to use the SDK's C++
    libraries.
 4. **Upstreaming:** propose the target and the core patch to LLVM.
-5. **The remaining SDK tools:** the README lists those without a
-   replacement (`createrom`, `zcoff`, the development-hardware loaders and
-   debuggers, profiling) and what to use instead where there is something.
+5. **The remaining SDK tools:** the README lists every SDK tool with its
+   replacement, and those without one (`createrom`, `zcoff`, the
+   development-hardware loaders and debuggers, profiling, disc signing).
 
 ## Clean-room notes
 

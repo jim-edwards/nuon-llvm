@@ -85,28 +85,58 @@ compatibility needs them: `nuon-bmp2mbm` writes exactly what `BMP2MBM` writes,
 including the colour table entries it leaves over from earlier
 quantizations, and nothing changes the ABI.
 
-## SDK tools without a replacement
+## SDK tools and their replacements
 
-The SDK's other programs, and what to use instead where there is something.
-Any of them could be added later.
+Every program in the SDK's `bin` and `bless` directories that something
+here, or a standard tool, takes the place of:
 
-| SDK tool | What it does | Instead |
+| SDK tool | What it does | Replacement |
 |---|---|---|
-| `mgcc`, `mg++` (`cc1`, `cc1plus`, `collect2`, `vmcpp`) | C and C++ compilers, preprocessor | `clang`, `clang++` (`--target=nuon`), `clang -E` |
+| `mgcc`, `mg++` (`mgcc-real`, `mg++-real`, `mgcc-wrapper`, `cc1`, `cc1plus`, `collect2`) | C and C++ compilers | `clang`, `clang++` with `--target=nuon` |
+| `vmcpp` | C preprocessor | `clang -E` |
 | `llama`, `merlin-local-as` | Assembler | `llvm-mc` (llama syntax) |
-| `vmld` | Linker | `nuon-ld`, `ld.lld` |
+| `vmld` | Linker | `nuon-ld` (`vmld`'s options), `ld.lld` |
 | `vmar`, `merlin-local-ranlib` | Archiver | `llvm-ar`, `llvm-ranlib` |
-| `vmnm`, `vmdisasm`, `coffdump`, `vmdump` | List symbols, disassemble, dump COFF | `llvm-objdump -t`/`-d` and `llvm-readobj` on ELF; `nuon-cof2elf` converts the SDK's COFF first |
-| `c++filt` | Demangles GCC 2 C++ names | `llvm-cxxfilt` for clang's (Itanium) names; nothing for `mg++`'s |
-| `vmocopy` | GNU objcopy for COFF; no SDK makefile uses it | `llvm-objcopy` on ELF, before `nuon-elf2cof` |
+| `vmstrip` | Removes symbols | `nuon-vmstrip` |
+| `coffpack` | Merges a program's sections | `nuon-coffpack` |
+| `CreateNuonCD` | Makes the `NUON.CD` image for a CD-R | `nuon-createcd` |
+| `vmmakeapp` (`blessapp`, `padapp`, `gpg`) | Signs a program for DVD | `nuon-makeapp` |
+| `vmmakedisk`, `vmmakedisktemplate` (`blessdisk`, `hash-image`) | Blesses a disc | `nuon-blessdisk`, `nuon-hash-image`; the signing step needs a key nobody has (see below) |
+| `vmmakedriver` (`blessdriver`, `paddriver`) | Blesses a driver | `nuon-blessdriver`; signing as for discs |
+| `authinfo` | Prints a signed program's blessing | `nuon-authinfo` |
+| `h2i` | C structure layouts as llama symbols | `nuon-h2i` |
+| `DataTool` | Builds `NUON.DAT` from data files | `nuon-datatool` |
+| `bmp2mbm`, `mbminfo`, `mbmpos`, `mergembm`, `tfn2mbm` | M3DL texture tools | `nuon-bmp2mbm`, `nuon-mbminfo`, `nuon-mbmpos`, `nuon-mergembm`, `nuon-tfn2mbm` |
+| `rgb2ycrcb` | Converts images to YCrCb | `nuon-rgb2ycrcb` |
+| `m3dinfo` | Lists an M3D model | `nuon-m3dinfo` |
+| `mergemf` | Merges the tracks of a MIDI file | `nuon-mergemf` |
+| `vmnm` | Lists symbols | `llvm-objdump -t`, `llvm-readobj --symbols` (on ELF; `nuon-cof2elf` converts the SDK's COFF) |
+| `vmdisasm` | Disassembles | `llvm-objdump -d` |
+| `coffdump`, `vmdump` | Dump object files and programs | `llvm-readobj`, `llvm-objdump` (as for `vmnm`) |
+| `c++filt` | Demangles C++ names | Any LLVM's `llvm-cxxfilt`, for clang's (Itanium) names; `mg++`'s GCC 2 names have none |
+| `vmocopy` | GNU objcopy for COFF (no SDK makefile uses it) | Any LLVM's `llvm-objcopy`, on the ELF file before `nuon-elf2cof` |
 | `gmake` | GNU make | GNU make |
 | `vmcrlf` | Converts line ends between DOS and Unix | `dos2unix`, `unix2dos` |
-| `createrom` | Builds flash images for development hardware | None |
-| `zcoff` | Compresses a COFF file | None |
-| `genhooks`, `vmexpr` | VM Labs' internal build helpers | None |
-| `mload`, `puffin`, `puffin2k`, `puffin5`, `xlisp`, `mtrace` | Load, debug and trace programs on development hardware | Nuance's debugger; on a player, a CD-R made with `nuon-createcd` |
-| `gcov`, `gprof` | GCC coverage and profiling | None for NUON yet |
-| `vmupdate` | Updates the SDK | Not needed |
+
+nuon-llvm also has tools the SDK lacks: `nuon-elf2cof` and `nuon-cof2elf`
+convert between ELF and COFF, `nuon-mbm2bmp` and `nuon-ycrcb2bmp` turn NUON
+images back into BMP files, and `nuon-splitmf` splits a merged MIDI file
+into tracks again.
+
+## SDK tools without a replacement
+
+These have nothing yet; any of them could be added later.
+
+| SDK tool | What it does |
+|---|---|
+| Disc and driver signing (`gpg` in `vmmakedisk`, `vmmakedriver`) | Signs a disc's or driver's blessing. The tools that write the blessings are replaced; the signing keys are protected by passphrases that were never released. |
+| `createrom` | Builds flash images for development hardware |
+| `zcoff` | Compresses a COFF file |
+| `genhooks`, `vmexpr` | VM Labs' internal build helpers |
+| `mload` | Loads and runs programs on development hardware (Nuance runs them on a PC; a CD-R made with `nuon-createcd` runs them on a player) |
+| `puffin`, `puffin2k`, `puffin5`, `xlisp`, `xlisptk`, `mtrace` | Debugging and tracing on development hardware (Nuance has a debugger) |
+| `gcov`, `gprof` | GCC coverage and profiling |
+| `vmupdate` | Updates the SDK (not needed) |
 
 ## Using it
 
