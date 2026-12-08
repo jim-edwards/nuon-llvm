@@ -30,7 +30,7 @@ SDK, the NUON BIOS and the
 | `nuon-authinfo` | Replaces the SDK's Windows-only `authinfo`: prints a signed program's blessing (version, app type, program offset, and for version 2 the media and the lead-in string's offset) and takes the COFF program back out. Same switches and output, with its bugs fixed. |
 | `nuon-createcd` | Replaces the SDK's `CreateNuonCD`, which is Windows-only: writes the `NUON.CD` image for a CD-R. Same command line and output; it takes the signed CD loader from the SDK. |
 | Graphics converters | `nuon-bmp2mbm`, `nuon-mbminfo`, `nuon-mbmpos`, `nuon-mergembm` and `nuon-tfn2mbm` replace the SDK's Windows-only M3DL texture tools (`BMP2MBM`, `MBMINFO`, `MBMPOS`, `MERGEMBM`, `TFN2MBM`), `nuon-m3dinfo` its model lister (`M3DINFO`), and `nuon-rgb2ycrcb` its `rgb2ycrcb`: same options, messages and output, down to the colour quantizer's choices. `nuon-mbm2bmp` and `nuon-ycrcb2bmp` go the other way, back to BMP files. |
-| `nuon-mergemf` | Replaces the SDK's Windows-only `mergemf`, which merges the tracks of a MIDI file into one for the SDK's MIDI player, with `-StripText` and `-Karaoke`. Same output. |
+| `nuon-mergemf` | Replaces the SDK's Windows-only `mergemf`, which merges the tracks of a MIDI file into one for the SDK's MIDI player, with `-StripText` and `-Karaoke`. Same output. `nuon-splitmf` goes the other way: a track for each channel, for editing in a sequencer, or a .KAR file with `-Karaoke`. |
 | C and media libraries | The SDK's, for now. `runtime/c99` adds the parts of C99 that its C library lacks and libc++ needs (`snprintf`, `strtoll`, `<inttypes.h>`, the C99 math functions). |
 
 How this was checked:
@@ -206,7 +206,7 @@ cmake -G Ninja -S build/llvm-project/llvm -B build/llvm \
   -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF \
   -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF \
   -DCLANG_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_DOCS=OFF
-cmake --build build/llvm --target clang clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-authinfo nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo nuon-mergemf lld FileCheck not count
+cmake --build build/llvm --target clang clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-authinfo nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo nuon-mergemf nuon-splitmf lld FileCheck not count
 python3 utils/build-runtime.py --tools build/llvm/bin --llvm-src build/llvm-project --sdk path/to/nuon-sdk/vmlabs
 python3 build/llvm-project/llvm/utils/lit/lit.py -v test --param llvm_tools_dir=build/llvm/bin
 ```

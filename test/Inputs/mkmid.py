@@ -9,6 +9,8 @@
                            with no running status
   mkmid.py dump <file>     prints the header and each event of each track,
                            with its absolute time
+  mkmid.py same <a> <b>    prints whether two files hold the same events at
+                           the same times, in whatever tracks and order
 """
 import struct
 import sys
@@ -60,16 +62,17 @@ def bad():
     return midi(1, 96, [[(0, meta(1, b'x')), (0, b'\x3c\x40'), (0, EOT)]])
 
 
-def dump(data):
+def events(data):
+    """The header line and, for each track, its events as (time, bytes as
+    written, bytes with the status even in running status)."""
     fmt, ntrk, div = struct.unpack('>HHH', data[8:14])
-    print('format %d tracks %d division %d' % (fmt, ntrk, div))
+    head = 'format %d tracks %d division %d' % (fmt, ntrk, div)
+    tracks = []
     p = 8 + struct.unpack('>I', data[4:8])[0]
-    k = 0
     while p + 8 <= len(data):
         n = struct.unpack('>I', data[p + 4:p + 8])[0]
         body, p = data[p + 8:p + 8 + n], p + 8 + n
-        print('track %d' % k)
-        k += 1
+        tracks.append([])
         q = t = 0
         while q < len(body):
             d = 0
@@ -97,12 +100,33 @@ def dump(data):
                     q += 1
                     st = c
                 q += 1 if st & 0xF0 in (0xC0, 0xD0) else 2
-            print('  %d %s' % (t, body[start:q].hex()))
+            raw = body[start:q]
+            full = raw if raw[0] & 0x80 else bytes([st]) + raw
+            tracks[-1].append((t, raw, full))
+    return head, tracks
+
+
+def dump(data):
+    head, tracks = events(data)
+    print(head)
+    for k, evs in enumerate(tracks):
+        print('track %d' % k)
+        for t, raw, _ in evs:
+            print('  %d %s' % (t, raw.hex()))
+
+
+def same(a, b):
+    def flat(data):
+        return sorted((t, full) for evs in events(data)[1]
+                      for t, _, full in evs if full[:2] != b'\xff\x2f')
+    print('same events' if flat(a) == flat(b) else 'different events')
 
 
 if __name__ == '__main__':
     what, path = sys.argv[1], sys.argv[2]
     if what == 'dump':
         dump(open(path, 'rb').read())
+    elif what == 'same':
+        same(open(path, 'rb').read(), open(sys.argv[3], 'rb').read())
     else:
         open(path, 'wb').write({'song': song, 'bad': bad}[what]())

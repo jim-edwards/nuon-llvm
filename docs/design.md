@@ -758,6 +758,14 @@ does not start with "@". Events dropped do not count as the last one.
 These rules were found by comparing its output with nuon-mergemf's for
 generated files until 300 random ones came out the same.
 
+`nuon-splitmf` goes the other way, which no SDK tool does: the meta and
+system exclusive events in the first track, then a track for each channel.
+With `-Karaoke` the text events go to a second and third track, where a
+.KAR file has its header ("@" texts) and its words. Which track an event
+came from is lost in the merge, so merging the result again gives the same
+events at the same times but may order events of one time differently;
+that held for about 3000 generated files.
+
 ## Verification
 
 Four independent checks were used, all against the VM Labs tools. They are run

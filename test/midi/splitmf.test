@@ -1,0 +1,81 @@
+# nuon-splitmf, the reverse of mergemf: a track for each channel, the other
+# events in the first. Merged again, the result holds the same events at the
+# same times. (The SDK's mergemf merges these outputs to the same files as
+# nuon-mergemf.)
+
+# RUN: rm -rf %t && mkdir -p %t && cd %t
+# RUN: %python %S/../Inputs/mkmid.py song song.mid
+# RUN: nuon-mergemf song.mid merged.mid
+# RUN: nuon-splitmf merged.mid split.mid
+# RUN: %python %S/../Inputs/mkmid.py dump split.mid | FileCheck --check-prefix=SPLIT %s
+# SPLIT:      format 1 tracks 3 division 96
+# SPLIT-NEXT: track 0
+# SPLIT-NEXT:  0 ff0304536f6e67
+# SPLIT-NEXT:  0 ff510307a120
+# SPLIT-NEXT:  0 ff010e636f6e647563746f722074657874
+# SPLIT-NEXT:  0 ff0113404b4d494449204b4152414f4b452046494c45
+# SPLIT-NEXT:  0 ff010348656c
+# SPLIT-NEXT:  48 ff01026c6f
+# SPLIT-NEXT:  96 f0037e00f7
+# SPLIT-NEXT:  96 ff580404021808
+# SPLIT-NEXT:  96 ff0100
+# SPLIT-NEXT:  96 ff01062f776f726c64
+# SPLIT-NEXT:  96 ff05056c79726963
+# SPLIT-NEXT:  192 ff06046d61726b
+# SPLIT-NEXT:  392 ff2f00
+# SPLIT-NEXT: track 1
+# SPLIT-NEXT:  0 ff03094368616e6e656c2031
+# SPLIT-NEXT:  0 c005
+# SPLIT-NEXT:  0 903c40
+# SPLIT-NEXT:  48 3c00
+# SPLIT-NEXT:  48 3e40
+# SPLIT-NEXT:  96 3e00
+# SPLIT-NEXT:  96 4040
+# SPLIT-NEXT:  192 804000
+# SPLIT-NEXT:  192 ff2f00
+# SPLIT-NEXT: track 2
+# SPLIT-NEXT:  0 ff03094368616e6e656c2032
+# SPLIT-NEXT:  48 913040
+# SPLIT-NEXT:  192 813000
+# SPLIT-NEXT:  192 ff2f00
+# RUN: nuon-mergemf split.mid again.mid
+# RUN: %python %S/../Inputs/mkmid.py same merged.mid again.mid | FileCheck --check-prefix=SAME %s
+# SAME: same events
+
+# -Karaoke: the "@" texts (here only the header it adds) in the second
+# track, the words in the third.
+# RUN: nuon-mergemf -Karaoke song.mid kmerged.mid
+# RUN: nuon-splitmf -Karaoke kmerged.mid ksplit.mid
+# RUN: %python %S/../Inputs/mkmid.py dump ksplit.mid | FileCheck --check-prefix=KAR %s
+# KAR:      format 1 tracks 5 division 96
+# KAR-NEXT: track 0
+# KAR-NEXT:  0 ff510307a120
+# KAR-NEXT:  96 f0037e00f7
+# KAR-NEXT:  96 ff580404021808
+# KAR-NEXT:  392 ff2f00
+# KAR-NEXT: track 1
+# KAR-NEXT:  0 ff030c536f6674204b6172616f6b65
+# KAR-NEXT:  0 ff0113404b4d494449204b4152414f4b452046494c45
+# KAR-NEXT:  0 ff2f00
+# KAR-NEXT: track 2
+# KAR-NEXT:  0 ff0305576f726473
+# KAR-NEXT:  0 ff010348656c
+# KAR-NEXT:  48 ff01026c6f
+# KAR-NEXT:  96 ff01062f776f726c64
+# KAR-NEXT:  96 ff2f00
+# KAR-NEXT: track 3
+# KAR-NEXT:  0 ff03094368616e6e656c2031
+# KAR:      track 4
+# KAR-NEXT:  0 ff03094368616e6e656c2032
+# RUN: nuon-mergemf -Karaoke ksplit.mid kagain.mid
+# RUN: %python %S/../Inputs/mkmid.py same kmerged.mid kagain.mid | FileCheck --check-prefix=SAME %s
+
+# The output may be the input.
+# RUN: nuon-mergemf song.mid inplace.mid
+# RUN: nuon-splitmf inplace.mid inplace.mid
+# RUN: %python %S/../Inputs/cmpfiles.py split.mid inplace.mid
+
+# RUN: not nuon-splitmf song.mid out.mid 2>&1 | FileCheck --check-prefix=TRACKS %s
+# TRACKS: nuon-splitmf: song.mid: it has 3 tracks already
+# RUN: not nuon-splitmf merged.mid 2>&1 | FileCheck --check-prefix=USAGE %s
+# USAGE: usage: nuon-splitmf [-Karaoke] <input file> <output file>

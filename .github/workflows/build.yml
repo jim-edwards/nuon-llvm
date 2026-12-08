@@ -78,7 +78,7 @@ jobs:
             -DLLVM_ENABLE_LIBXML2=OFF
 
       - name: Build
-        run: cmake --build build/llvm --target clang clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-authinfo nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo nuon-mergemf lld FileCheck not count
+        run: cmake --build build/llvm --target clang clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-authinfo nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo nuon-mergemf nuon-splitmf lld FileCheck not count
 
       # The C++ runtime is built against the C library headers of the VM Labs
       # SDK, which is public on GitHub. Only its headers are fetched.
@@ -103,7 +103,7 @@ jobs:
           mkdir -p $dist/bin
           ext=""
           if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
-          for t in clang clang++ llc llvm-ar llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-authinfo nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo nuon-mergemf ld.lld; do
+          for t in clang clang++ llc llvm-ar llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-authinfo nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo nuon-mergemf nuon-splitmf ld.lld; do
             cp build/llvm/bin/$t$ext $dist/bin/
           done
           mkdir -p $dist/lib/clang $dist/include
