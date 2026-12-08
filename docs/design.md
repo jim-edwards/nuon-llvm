@@ -558,9 +558,10 @@ layout check assumed otherwise, and its padding type is packed instead.
 ## SDK program tools
 
 The SDK prepares a program for a disc with `vmstrip`, which removes its
-symbols, `coffpack`, which merges its sections, and `CreateNuonCD`, which
-wraps it in the image a NUON player runs from a CD-R. `nuon-vmstrip`,
-`nuon-coffpack` and `nuon-createcd` replace them. They take the
+symbols, `coffpack`, which merges its sections, `CreateNuonCD`, which wraps
+it in the image a NUON player runs from a CD-R, and `vmmakeapp`, which signs
+it for a DVD. `nuon-vmstrip`, `nuon-coffpack`, `nuon-createcd` and
+`nuon-makeapp` replace them. They take the
 same arguments and write the same bytes and messages, so SDK makefiles can use
 them unchanged; the differences are listed in each tool's header comment.
 Everything below was learned by running the SDK tools on test files.
@@ -605,6 +606,29 @@ external ones, then undefined ones. Names all go in the string table, whose
 length also counts some names vmstrip leaves out (local labels like `LC5`,
 and external symbols merged by name). The full rules are in
 `nuon-vmstrip.cpp`; `-D`, which makes downloadable drivers, is not done.
+
+### Signing programs
+
+A NUON player runs a program from a DVD only if it is signed: `nuon.run` is
+a 1136-byte (0x470) block followed by the program. `vmmakeapp` builds the
+block with `blessapp`, GnuPG 1.1.1 and `padapp`:
+
+- The blessing (112 bytes): `Bles`, version 1, the app type (a byte), at
+  0x40 the MD5 of the program's headers and the contents of its text and
+  data sections in table order, then 0x470, 0, 0 and 0x70.
+- A version 3 OpenPGP signature of the blessing: binary document, MD5, made
+  with the SDK's "VM Labs Application Signing Key", a 1024-bit ElGamal
+  signing key (algorithm 20). The digest is encoded PKCS #1 style in the
+  size of the prime, as GnuPG 1.x does for ElGamal.
+- Zeros to 0x470.
+
+Current GnuPG no longer makes ElGamal signatures, so `nuon-makeapp` makes
+them itself, reading the key from the SDK's GnuPG keyring. The signature's
+creation time and its two numbers differ from run to run, as they do with
+GnuPG; everything else is the same as `vmmakeapp`'s output, and the SDK's
+GnuPG verifies the signatures. The SDK's other keys, for discs and drivers,
+are protected by passphrases the SDK does not include, and `blessdisk`,
+`blessdriver` and `hash-image` are not replaced yet.
 
 ### NUON.CD
 
@@ -669,12 +693,13 @@ by hand because those tools are proprietary.
    Writing these found that `mg++` does not destroy a constructed member when
    a constructor throws, and crashes afterwards; that case is only in
    `cxx_lib.cpp`.
-8. **SDK program tools.** `nuon-coffpack`, `nuon-createcd` and
-   `nuon-vmstrip` were run next to `coffpack`, `CreateNuonCD` (under Wine)
-   and `vmstrip` on every program of the SDK samples (and for `vmstrip` every
+8. **SDK program tools.** `nuon-coffpack`, `nuon-createcd`, `nuon-vmstrip`
+   and `nuon-makeapp` were run next to `coffpack`, `CreateNuonCD` (under
+   Wine), `vmstrip` and `vmmakeapp` on every program of the SDK samples (and for `vmstrip` every
    object, in each mode and with random option sets) and on test files built
    for each rule and error case, comparing the output files, the messages and
-   the exit status.
+   the exit status. Signatures from `nuon-makeapp` were checked with the
+   SDK's GnuPG, and a signed program runs in Nuance as the unsigned one does.
 
 The lit suite in `test` keeps the results: about 800 llama-verified
 encodings, layout tests whose expected bytes came from llama, COFF headers,

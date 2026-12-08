@@ -1,0 +1,39 @@
+# nuon-makeapp signs a program as the SDK's vmmakeapp does. Here the key is a
+# test key (Inputs/elgamal.py), and the signature is checked with it; the
+# expected blessing came from the SDK's blessapp.
+
+# RUN: rm -rf %t && mkdir %t && cd %t
+# RUN: %python %S/../Inputs/mkcoff.py gap33 prog.cof
+# RUN: %python %S/../Inputs/elgamal.py key test.gpg
+# RUN: env SOURCE_DATE_EPOCH=1000000000 nuon-makeapp --keyring=test.gpg prog.cof 3 "TEST key" | FileCheck --check-prefix=MSG %s
+# RUN: %python %S/../Inputs/elgamal.py verify prog.cof.app test.gpg | FileCheck --check-prefix=VERIFY %s
+# RUN: %python -c "d=open('prog.cof.app','rb').read(); [print('%%04x %%s' %% (o, d[o:o+16].hex())) for o in range(0, 0x70, 16)]; print('time', d[0x76:0x7a].hex()); print('program', d[0x470:] == open('prog.cof','rb').read())" | FileCheck --check-prefix=BLESS %s
+
+# MSG:      Blessing prog.cof
+# MSG-NEXT: Signing blessings
+# MSG-NEXT: Creating prog.cof.blessings
+# MSG-NEXT: Padding prog.cof.blessings
+
+# VERIFY: magic Bles version 1 type 3 sizes 470 70
+# VERIFY: digest good
+# VERIFY: signature version 3 class 0 key test algorithm 20 hash 1
+# VERIFY: signature good
+# VERIFY: padding zero
+
+# BLESS:      0000 426c6573000103000000000000000000
+# BLESS-NEXT: 0010 00000000000000000000000000000000
+# BLESS-NEXT: 0020 00000000000000000000000000000000
+# BLESS-NEXT: 0030 00000000000000000000000000000000
+# BLESS-NEXT: 0040 2acf8f1869d6f801cbf47000cf652008
+# BLESS-NEXT: 0050 00000470000000000000000000000070
+# BLESS-NEXT: 0060 00000000000000000000000000000000
+# BLESS-NEXT: time 3b9aca00
+# BLESS-NEXT: program True
+
+# Errors: no key of that name, and no program.
+# RUN: not nuon-makeapp --keyring=test.gpg prog.cof 0 Application 2>&1 | FileCheck --check-prefix=NOKEY %s
+# NOKEY: no ElGamal secret key "Application"
+# RUN: not nuon-makeapp --keyring=test.gpg missing.cof 2>&1 | FileCheck --check-prefix=MISSING %s
+# MISSING: cannot read missing.cof
+# RUN: nuon-makeapp | FileCheck --check-prefix=USAGE %s
+# USAGE: Usage: nuon-makeapp app [app-type] [key-name]
