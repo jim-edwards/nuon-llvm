@@ -24,6 +24,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OVERLAY = ["llvm/lib/Target/NUON", "llvm/tools/nuon-elf2cof",
            "llvm/tools/nuon-cof2elf", "llvm/tools/nuon-ld",
            "llvm/tools/nuon-createcd", "llvm/tools/nuon-coffpack",
+           "llvm/tools/nuon-vmstrip",
            "lld/ELF/Arch/NUON.cpp",
            "clang/lib/Basic/Targets/NUON.h", "clang/lib/Basic/Targets/NUON.cpp",
            "clang/lib/CodeGen/Targets/NUON.cpp",

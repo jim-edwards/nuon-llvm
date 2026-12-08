@@ -1,0 +1,106 @@
+# nuon-vmstrip on an object made from Inputs/strip.s. The expected output
+# came from the SDK's vmstrip 2.9.13.
+
+# RUN: llvm-mc -triple=nuon -filetype=obj %S/Inputs/strip.s -o %t.o
+# RUN: nuon-elf2cof %t.o -o %t.cof
+
+# RUN: nuon-vmstrip  -o %t.DEFAULT %t.cof
+# RUN: %coffdump %t.DEFAULT | FileCheck --check-prefix=DEFAULT %s
+# DEFAULT: magic 0121 flags 4004 sections 2 symbols 3
+# DEFAULT-NEXT: section 1 text paddr 00000000 vaddr 00000000 size 1c flags 00080020 relocs 3
+# DEFAULT-NEXT:   data 0000 9220bc0088000000dc0088000091dc34
+# DEFAULT-NEXT:   data 0010 88000000dc40f23181008100
+# DEFAULT-NEXT:   reloc 00000000 sym 2 type 0102 addend 0
+# DEFAULT-NEXT:   reloc 00000004 sym 2 type 0801 addend 0
+# DEFAULT-NEXT:   reloc 00000010 sym 1 type 0801 addend 24
+# DEFAULT-NEXT: section 2 data paddr 00000000 vaddr 00000000 size 4 flags 00040040 relocs 1
+# DEFAULT-NEXT:   data 0000 00000000
+# DEFAULT-NEXT:   reloc 00000000 sym 1 type 0001 addend 0
+# DEFAULT-NEXT: symbol 0 .file value 00000002 section -2 type 0 class 103 aux 742e73000000000000000000000000000000
+# DEFAULT-NEXT: symbol 2 _external value 00000000 section 0 type 0 class 2 aux 
+# DEFAULT-NOT: {{[^ ]}}
+
+# RUN: nuon-vmstrip -E -o %t.EXTERNALS %t.cof
+# RUN: %coffdump %t.EXTERNALS | FileCheck --check-prefix=EXTERNALS %s
+# EXTERNALS: magic 0121 flags 4004 sections 2 symbols 8
+# EXTERNALS-NEXT: section 1 text paddr 00000000 vaddr 00000000 size 1c flags 00080020 relocs 3
+# EXTERNALS-NEXT:   data 0000 9220bc0088000000dc0088000091dc34
+# EXTERNALS-NEXT:   data 0010 88000000dc40f23181008100
+# EXTERNALS-NEXT:   reloc 00000000 sym 7 type 0102 addend 0
+# EXTERNALS-NEXT:   reloc 00000004 sym 2 type 0801 addend 0
+# EXTERNALS-NEXT:   reloc 00000010 sym 1 type 0801 addend 24
+# EXTERNALS-NEXT: section 2 data paddr 00000000 vaddr 00000000 size 4 flags 00040040 relocs 1
+# EXTERNALS-NEXT:   data 0000 00000000
+# EXTERNALS-NEXT:   reloc 00000000 sym 1 type 0001 addend 0
+# EXTERNALS-NEXT: symbol 0 .file value 00000002 section -2 type 0 class 103 aux 742e73000000000000000000000000000000
+# EXTERNALS-NEXT: symbol 2 _entry value 00000000 section 1 type 0 class 2 aux 
+# EXTERNALS-NEXT: symbol 3 _buffer value 00000000 section 2 type 0 class 2 aux 
+# EXTERNALS-NEXT: symbol 4 _absval value 00001234 section -1 type 0 class 2 aux 
+# EXTERNALS-NEXT: symbol 5 _unused value 0000001a section 1 type 0 class 2 aux 
+# EXTERNALS-NEXT: symbol 6 _shared value 00000010 section 0 type 0 class 2 aux 
+# EXTERNALS-NEXT: symbol 7 _external value 00000000 section 0 type 0 class 2 aux 
+# EXTERNALS-NOT: {{[^ ]}}
+
+# RUN: nuon-vmstrip -F -o %t.EVERYTHING %t.cof
+# RUN: %coffdump %t.EVERYTHING | FileCheck --check-prefix=EVERYTHING %s
+# EVERYTHING: magic 0121 flags 4004 sections 2 symbols 2
+# EVERYTHING-NEXT: section 1 text paddr 00000000 vaddr 00000000 size 1c flags 00080020 relocs 0
+# EVERYTHING-NEXT:   data 0000 9220bc0088000000dc0088000091dc34
+# EVERYTHING-NEXT:   data 0010 88000000dc40f23181008100
+# EVERYTHING-NEXT: section 2 data paddr 00000000 vaddr 00000000 size 4 flags 00040040 relocs 0
+# EVERYTHING-NEXT:   data 0000 00000000
+# EVERYTHING-NEXT: symbol 0 .file value 00000000 section -2 type 0 class 103 aux 742e73000000000000000000000000000000
+# EVERYTHING-NOT: {{[^ ]}}
+
+# RUN: nuon-vmstrip -k local -k _unused -k .text -o %t.KEEP %t.cof
+# RUN: %coffdump %t.KEEP | FileCheck --check-prefix=KEEP %s
+# KEEP: magic 0121 flags 4004 sections 2 symbols 6
+# KEEP-NEXT: section 1 text paddr 00000000 vaddr 00000000 size 1c flags 00080020 relocs 3
+# KEEP-NEXT:   data 0000 9220bc0088000000dc0088000091dc34
+# KEEP-NEXT:   data 0010 88000000dc40f23181008100
+# KEEP-NEXT:   reloc 00000000 sym 5 type 0102 addend 0
+# KEEP-NEXT:   reloc 00000004 sym 2 type 0801 addend 0
+# KEEP-NEXT:   reloc 00000010 sym 1 type 0801 addend 24
+# KEEP-NEXT: section 2 data paddr 00000000 vaddr 00000000 size 4 flags 00040040 relocs 1
+# KEEP-NEXT:   data 0000 00000000
+# KEEP-NEXT:   reloc 00000000 sym 1 type 0001 addend 0
+# KEEP-NEXT: symbol 0 .file value 00000004 section -2 type 0 class 103 aux 742e73000000000000000000000000000000
+# KEEP-NEXT: symbol 2 local value 00000018 section 1 type 0 class 3 aux 
+# KEEP-NEXT: symbol 3 .text value 00000000 section 1 type 0 class 3 aux 
+# KEEP-NEXT: symbol 4 _unused value 0000001a section 1 type 0 class 2 aux 
+# KEEP-NEXT: symbol 5 _external value 00000000 section 0 type 0 class 2 aux 
+# KEEP-NOT: {{[^ ]}}
+
+# RUN: nuon-vmstrip -r _external -o %t.REMOVE %t.cof
+# RUN: %coffdump %t.REMOVE | FileCheck --check-prefix=REMOVE %s
+# REMOVE: magic 0121 flags 4004 sections 2 symbols 2
+# REMOVE-NEXT: section 1 text paddr 00000000 vaddr 00000000 size 1c flags 00080020 relocs 3
+# REMOVE-NEXT:   data 0000 9220bc0088000000dc0088000091dc34
+# REMOVE-NEXT:   data 0010 88000000dc40f23181008100
+# REMOVE-NEXT:   reloc 00000000 sym 10 type 0102 addend 0
+# REMOVE-NEXT:   reloc 00000004 sym 2 type 0801 addend 0
+# REMOVE-NEXT:   reloc 00000010 sym 1 type 0801 addend 24
+# REMOVE-NEXT: section 2 data paddr 00000000 vaddr 00000000 size 4 flags 00040040 relocs 1
+# REMOVE-NEXT:   data 0000 00000000
+# REMOVE-NEXT:   reloc 00000000 sym 1 type 0001 addend 0
+# REMOVE-NEXT: symbol 0 .file value 00000000 section -2 type 0 class 103 aux 742e73000000000000000000000000000000
+# REMOVE-NOT: {{[^ ]}}
+
+# RUN: nuon-vmstrip -F -k _entry -o %t.FKEEP %t.cof
+# RUN: %coffdump %t.FKEEP | FileCheck --check-prefix=FKEEP %s
+# FKEEP: magic 0121 flags 4004 sections 2 symbols 3
+# FKEEP-NEXT: section 1 text paddr 00000000 vaddr 00000000 size 1c flags 00080020 relocs 0
+# FKEEP-NEXT:   data 0000 9220bc0088000000dc0088000091dc34
+# FKEEP-NEXT:   data 0010 88000000dc40f23181008100
+# FKEEP-NEXT: section 2 data paddr 00000000 vaddr 00000000 size 4 flags 00040040 relocs 0
+# FKEEP-NEXT:   data 0000 00000000
+# FKEEP-NEXT: symbol 0 .file value 00000002 section -2 type 0 class 103 aux 742e73000000000000000000000000000000
+# FKEEP-NEXT: symbol 2 _entry value 00000000 section 1 type 0 class 2 aux 
+# FKEEP-NOT: {{[^ ]}}
+
+# RUN: not nuon-vmstrip -D %t.cof 2>&1 | FileCheck --check-prefix=DRIVER %s
+# DRIVER: -D is not supported
+# RUN: not nuon-vmstrip %t.missing 2>&1 | FileCheck --check-prefix=MISSING %s
+# MISSING: can't open {{.*}}missing
+# RUN: not nuon-vmstrip %S/Inputs/strip.s 2>&1 | FileCheck --check-prefix=NOTCOFF %s
+# NOTCOFF: strip.s - not an object file

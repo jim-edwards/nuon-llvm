@@ -27,7 +27,7 @@ tools_dir = os.path.abspath(tools_dir)
 config.environment["PATH"] = os.pathsep.join(
     [tools_dir, config.environment.get("PATH", os.environ.get("PATH", ""))])
 for name in ("clang", "llc", "llvm-mc", "llvm-objdump", "llvm-readobj", "nuon-elf2cof",
-             "nuon-coffpack", "nuon-createcd",
+             "nuon-coffpack", "nuon-createcd", "nuon-vmstrip",
              "nuon-cof2elf", "nuon-ld", "ld.lld",
              "FileCheck", "not", "count"):
     exe = name + (".exe" if sys.platform == "win32" else "")

@@ -555,11 +555,12 @@ layout check assumed otherwise, and its padding type is packed instead.
 - `new` of a type aligned to more than 8 bytes fails: the SDK's `malloc`
   cannot align further.
 
-## Disc tools
+## SDK program tools
 
-The SDK prepares a program for a disc with `coffpack`, which merges its
-sections, and `CreateNuonCD`, which wraps it in the image a NUON player runs
-from a CD-R. `nuon-coffpack` and `nuon-createcd` replace them. They take the
+The SDK prepares a program for a disc with `vmstrip`, which removes its
+symbols, `coffpack`, which merges its sections, and `CreateNuonCD`, which
+wraps it in the image a NUON player runs from a CD-R. `nuon-vmstrip`,
+`nuon-coffpack` and `nuon-createcd` replace them. They take the
 same arguments and write the same bytes and messages, so SDK makefiles can use
 them unchanged; the differences are listed in each tool's header comment.
 Everything below was learned by running the SDK tools on test files.
@@ -587,6 +588,23 @@ or 0x40) and drops relocations, line numbers and symbols:
 
 With three or more sections at the same load address `coffpack` orders them
 in a way not worked out yet; linked programs have none.
+
+### vmstrip
+
+`vmstrip` removes symbols and debugging information from objects and
+programs; the SDK's disc instructions run `vmstrip -F` before packing, and
+some sample makefiles strip assembled objects. Line numbers always go, and
+sections that are neither text nor data become bss without contents. The
+`.file` entries stay with their auxiliary entries, and by default the
+external and static symbols that relocations refer to (`-E` adds every
+external symbol, `-k` named ones, `-r` removes one; `-F` drops the
+relocations and the symbols kept for them). The symbols that stay lose their
+type and auxiliary entries, common symbols lose the alignment in the top four
+bits of their value, and the order changes: other symbols first, then defined
+external ones, then undefined ones. Names all go in the string table, whose
+length also counts some names vmstrip leaves out (local labels like `LC5`,
+and external symbols merged by name). The full rules are in
+`nuon-vmstrip.cpp`; `-D`, which makes downloadable drivers, is not done.
 
 ### NUON.CD
 
@@ -651,10 +669,12 @@ by hand because those tools are proprietary.
    Writing these found that `mg++` does not destroy a constructed member when
    a constructor throws, and crashes afterwards; that case is only in
    `cxx_lib.cpp`.
-8. **Disc tools.** `nuon-coffpack` and `nuon-createcd` were run next to
-   `coffpack` and `CreateNuonCD` (under Wine) on every program of the SDK
-   samples and on test files built for each rule and error case, comparing
-   the output files, the messages and the exit status.
+8. **SDK program tools.** `nuon-coffpack`, `nuon-createcd` and
+   `nuon-vmstrip` were run next to `coffpack`, `CreateNuonCD` (under Wine)
+   and `vmstrip` on every program of the SDK samples (and for `vmstrip` every
+   object, in each mode and with random option sets) and on test files built
+   for each rule and error case, comparing the output files, the messages and
+   the exit status.
 
 The lit suite in `test` keeps the results: about 800 llama-verified
 encodings, layout tests whose expected bytes came from llama, COFF headers,

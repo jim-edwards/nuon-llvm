@@ -22,6 +22,7 @@ SDK, the NUON BIOS and the
 | Linker (`ld.lld`, `nuon-ld`) | `ld.lld` applies every NUON relocation. `nuon-ld` takes `vmld`'s options and lays programs out as `vmld` does, linking ELF objects and the SDK's COFF objects and libraries. |
 | `nuon-cof2elf` | Converts the SDK's COFF objects and libraries to ELF (`nuon-ld` does this itself). |
 | `nuon-coffpack` | Replaces the SDK's `coffpack`: merges a program's sections for loading from a disc. Same options and output. |
+| `nuon-vmstrip` | Replaces the SDK's `vmstrip`: removes symbols and debugging information from objects and programs. Same options (except `-D`, for drivers) and output. |
 | `nuon-createcd` | Replaces the SDK's `CreateNuonCD`, which is Windows-only: writes the `NUON.CD` image for a CD-R. Same command line and output; it takes the signed CD loader from the SDK. |
 | C and media libraries | The SDK's, for now. `runtime/c99` adds the parts of C99 that its C library lacks and libc++ needs (`snprintf`, `strtoll`, `<inttypes.h>`, the C99 math functions). |
 
@@ -34,7 +35,7 @@ How this was checked:
 - Every 16-bit word, and a dense sample of 32-, 48- and 64-bit words, was decoded and the result reassembled by llama to the same bytes.
 - The hand-written assembly in Nuance (its BIOS and minibios) assembles to output identical to llama's.
 - Objects converted with `nuon-elf2cof` link with `vmld` to the same executable as llama's.
-- `nuon-coffpack` and `nuon-createcd` write the same bytes and messages as `coffpack` and `CreateNuonCD` for every SDK sample program, and for test files made to try each rule and error case.
+- `nuon-coffpack`, `nuon-createcd` and `nuon-vmstrip` write the same bytes and messages as `coffpack`, `CreateNuonCD` and `vmstrip` for every SDK sample program (and, for `vmstrip`, every object, with random option sets), and for test files made to try each rule and error case.
 - All 55 SDK sample programs that build on Linux, relinked with `nuon-ld` from the same objects and libraries, are identical to `vmld`'s output: every section's load and run address and contents, and every global symbol.
 
 The [wiki](https://github.com/jim-edwards/nuon-llvm/wiki) tracks how the
@@ -100,7 +101,9 @@ nuon-createcd cd_app.cof                        # writes NUON.CD
 ```
 
 Both take the same arguments as `coffpack` and `CreateNuonCD`, so copies
-named after those can stand in for them in SDK makefiles. `nuon-createcd
+named after those can stand in for them in SDK makefiles. `nuon-vmstrip`
+does the same for `vmstrip` (`nuon-vmstrip -F -o small.cof game.cof` removes
+all symbols). `nuon-createcd
 --nuon-run=FILE` takes the loader from a file instead.
 
 Disassemble:
@@ -138,7 +141,7 @@ cmake -G Ninja -S build/llvm-project/llvm -B build/llvm \
   -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF \
   -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF \
   -DCLANG_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_DOCS=OFF
-cmake --build build/llvm --target clang clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack lld FileCheck not count
+cmake --build build/llvm --target clang clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip lld FileCheck not count
 python3 utils/build-runtime.py --tools build/llvm/bin --llvm-src build/llvm-project --sdk path/to/nuon-sdk/vmlabs
 python3 build/llvm-project/llvm/utils/lit/lit.py -v test --param llvm_tools_dir=build/llvm/bin
 ```
@@ -179,7 +182,7 @@ splitting programs into assembly and data, matching decompiled C) live in
 - `clang/lib/Basic/Targets/NUON.*`, `clang/lib/CodeGen/Targets/NUON.cpp`, `clang/lib/Driver/ToolChains/NUON.*`: clang's NUON target, ABI and driver.
 - `llvm/tools/nuon-elf2cof`, `llvm/tools/nuon-cof2elf`: the converters between ELF and COFF.
 - `llvm/tools/nuon-ld`: the `vmld`-compatible linker front end.
-- `llvm/tools/nuon-coffpack`, `llvm/tools/nuon-createcd`: the disc tools.
+- `llvm/tools/nuon-coffpack`, `llvm/tools/nuon-createcd`, `llvm/tools/nuon-vmstrip`: replacements for the SDK's program tools.
 - `lld/ELF/Arch/NUON.cpp`: the NUON port of `ld.lld`.
 - `patches/llvm-nuon.patch`: the changes to LLVM, clang, lld and the C++ runtime themselves (a new architecture in `Triple` and its data layout, the ELF machine and relocation numbers, three assembler-parser options for llama syntax, registering the clang target and lld port, and the NUON port of libunwind).
 - `runtime/c99`: C99 additions to the SDK's C library, for libc++. `runtime/builtins`: compiler helpers of our own.
