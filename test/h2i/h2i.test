@@ -1,0 +1,121 @@
+# nuon-h2i against output from the SDK's h2i 2.9.13 (run as h2i -C mgcc) for
+# the same header.
+
+# RUN: rm -rf %t && mkdir -p %t && cd %t
+# RUN: nuon-h2i -o layout.i %S/Inputs/layout.h
+# RUN: FileCheck --match-full-lines %s < layout.i
+# CHECK: _point_x	=	0x0;
+# CHECK-NEXT: _point_y	=	0x4;
+# CHECK-NEXT: _point$size	=	0x8;
+# CHECK-EMPTY:
+# CHECK-NEXT: _$0fake_a	=	0x0;
+# CHECK-NEXT: _$0fake_b	=	0x2;
+# CHECK-NEXT: _$0fake_c	=	0x4;
+# CHECK-NEXT: _$0fake$size	=	0x8;
+# CHECK-EMPTY:
+# CHECK-NEXT: _$1fake_u1	=	0x0;
+# CHECK-NEXT: _$1fake_u2	=	0x0;
+# CHECK-NEXT: _$1fake$size	=	0x4;
+# CHECK-EMPTY:
+# CHECK-NEXT: _big_c	=	0x0;
+# CHECK-NEXT: _big_s	=	0x2;
+# CHECK-NEXT: _big_i	=	0x4;
+# CHECK-NEXT: _big_p	=	0x8;
+# CHECK-NEXT: _big_pts	=	0x10;
+# CHECK-NEXT: _big_name	=	0x28;
+# CHECK-NEXT: _big_ptr	=	0x34;
+# CHECK-NEXT: _big_u	=	0x38;
+# CHECK-NEXT: _big_flag1_offset	=	0xf
+# CHECK-NEXT: _big_flag1_shift	=	0x0
+# CHECK-NEXT: _big_flag1_width	=	0x1
+# CHECK-NEXT: _big_flag2_offset	=	0xf
+# CHECK-NEXT: _big_flag2_shift	=	0x1
+# CHECK-NEXT: _big_flag2_width	=	0x3
+# CHECK-NEXT: _big_sf_offset	=	0xf
+# CHECK-NEXT: _big_sf_shift	=	0x4
+# CHECK-NEXT: _big_sf_width	=	0x5
+# CHECK-NEXT: _big_ll	=	0x40;
+# CHECK-NEXT: _big_d	=	0x48;
+# CHECK-NEXT: _big$size	=	0x50;
+# CHECK-EMPTY:
+# CHECK-NEXT: _un_a	=	0x0;
+# CHECK-NEXT: _un_b	=	0x0;
+# CHECK-NEXT: _un$size	=	0x8;
+# CHECK-EMPTY:
+# CHECK-NEXT: _color_RED	=	0x0;
+# CHECK-NEXT: _color_GREEN	=	0x5;
+# CHECK-NEXT: _color_BLUE	=	0x6;
+# CHECK-NEXT: _color_NEG	=	0xfffffffe;
+# CHECK-NEXT: _color$size	=	0x4;
+# CHECK-EMPTY:
+# CHECK-NEXT: _$2fake_ONE	=	0x1;
+# CHECK-NEXT: _$2fake_TWO	=	0x2;
+# CHECK-NEXT: _$2fake$size	=	0x4;
+# CHECK-EMPTY:
+# CHECK-NEXT: _cross_a_offset	=	0x0
+# CHECK-NEXT: _cross_a_shift	=	0x0
+# CHECK-NEXT: _cross_a_width	=	0x1e
+# CHECK-NEXT: _cross_b_offset	=	0x0
+# CHECK-NEXT: _cross_b_shift	=	0x1e
+# CHECK-NEXT: _cross_b_width	=	0x5
+# CHECK-NEXT: _cross_q_offset	=	0x1
+# CHECK-NEXT: _cross_q_shift	=	0x3
+# CHECK-NEXT: _cross_q_width	=	0x28
+# CHECK-NEXT: _cross$size	=	0xc;
+# CHECK-EMPTY:
+# CHECK-NEXT: _local_l	=	0x0;
+# CHECK-NEXT: _local$size	=	0x4;
+# CHECK-EMPTY:
+# CHECK-NEXT: _$3fake_deep	=	0x0;
+# CHECK-NEXT: _$3fake$size	=	0x4;
+# CHECK-EMPTY:
+# CHECK-NEXT: _$4fake_in	=	0x0;
+# CHECK-NEXT: _$4fake$size	=	0x4;
+# CHECK-EMPTY:
+# CHECK-NEXT: _only_h2i_f	=	0x0;
+# CHECK-NEXT: _only_h2i$size	=	0x4;
+# CHECK-EMPTY:
+
+# A header both files include counts once; tagless definitions are numbered
+# on across files (h2i writes the header's definitions again without their
+# members, and starts again at $0fake). -x leaves out a tag.
+# RUN: %python -c "open('p.h','w').write('struct point { int x; };\nstruct { int a; } v;\n')"
+# RUN: %python -c "open('q1.h','w').write('#include \"p.h\"\nstruct { int b; } w;\n')"
+# RUN: %python -c "open('q2.h','w').write('#include \"p.h\"\nstruct z { int z; };\n')"
+# RUN: nuon-h2i -x _z -o multi.i q1.h q2.h
+# RUN: FileCheck --check-prefix=MULTI %s < multi.i
+# MULTI:      _point_x	=	0x0;
+# MULTI-NEXT: _point$size	=	0x4;
+# MULTI-EMPTY:
+# MULTI-NEXT: _$0fake_a	=	0x0;
+# MULTI-NEXT: _$0fake$size	=	0x4;
+# MULTI-EMPTY:
+# MULTI-NEXT: _$1fake_b	=	0x0;
+# MULTI-NEXT: _$1fake$size	=	0x4;
+# MULTI-EMPTY:
+# MULTI-NOT:  {{.}}
+
+# Errors: a different definition of a tag in another file, and a file that
+# does not compile (h2i exits with 0 for both). Nothing is written.
+# RUN: %python -c "open('p2.h','w').write('struct point { int x, y; };\n')"
+# RUN: not nuon-h2i -o redef.i p.h p2.h 2>&1 | FileCheck --check-prefix=REDEF %s
+# REDEF: nuon-h2i: tag _point redefined differently at p2.h:1:8
+# RUN: %python -c "open('bad.h','w').write('struct broken { int x }\n')"
+# RUN: not nuon-h2i -o bad.i bad.h 2>&1 | FileCheck --check-prefix=BAD %s
+# BAD: nuon-h2i: bad.h does not compile
+# RUN: not %python -c "open('bad.i')"
+# RUN: not %python -c "open('redef.i')"
+
+# Switches may follow the files; -C is ignored; -D and -I are passed on.
+# RUN: %python -c "open('d.h','w').write('#include \"inc.h\"\n#ifdef EXTRA\nstruct extra { char e; };\n#endif\n')"
+# RUN: mkdir -p sub
+# RUN: %python -c "open('sub/inc.h','w').write('struct inc { short s; };\n')"
+# RUN: nuon-h2i d.h -C mgcc -DEXTRA -I sub -o d.i
+# RUN: FileCheck --check-prefix=OPTS %s < d.i
+# OPTS:      _inc_s	=	0x0;
+# OPTS-NEXT: _inc$size	=	0x4;
+# OPTS:      _extra_e	=	0x0;
+# OPTS-NEXT: _extra$size	=	0x4;
+
+# RUN: not nuon-h2i 2>&1 | FileCheck --check-prefix=USAGE %s
+# USAGE: Usage: nuon-h2i [options] file...

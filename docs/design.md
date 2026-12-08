@@ -354,6 +354,9 @@ built by both compilers. C++ is described in its own section below.
   checked on 2000 generated structures. One difference remains: a structure
   of nothing but zero-width bit-fields (size 0) takes their type's alignment
   in `mgcc` and 4 in clang.
+- An enum is 4 bytes. One whose values do not all fit in an `int` or an
+  `unsigned int` (such as -1 and 0x80000000) is 8 bytes in clang; `mgcc`
+  keeps 4.
 - `size_t` is `unsigned int`; `wchar_t` is `unsigned short`.
 - C names get a leading underscore. In the data layout this is the Mach-O
   mangling mode (`m:o`), which also gives private labels an `L` prefix.
@@ -696,6 +699,28 @@ command line. The loader is VM Labs code and is not in this repository:
 unchanged, and checks it against its MD5. `CreateNuonCD` also contains a
 parser for a configuration file describing other layouts, but version 1.08
 always uses its built-in one.
+
+### h2i
+
+`h2i` compiles each file with `mgcc -g` (`-DFOR_H2I -x c`) and reads the
+structure, union and enum definitions back from the COFF debugging symbols:
+every one defined in the file or what it includes, in the order their
+definitions end (inner before outer, a type local to a function too),
+tagless ones named `$<n>fake` in that order. A member gives its byte offset,
+an enumerator its value as 32 bits, a definition its size. A member declared
+as a bit-field (the COFF symbols mark it, whatever its width) gives the
+32-bit word it starts in (`_offset`), its first bit counted from the most
+significant bit of that word (`_shift`) and its `_width`; unnamed members
+are left out. Names get the C underscore: `_tag_member`, `_tag$size`, and
+`-x _tag` leaves a definition out.
+
+`nuon-h2i` does the same with clang's front end on the AST: the layouts come
+from clang's record layout, which follows `mgcc` (see "Types and layout"),
+and the order from walking the declarations, nested ones first. It leaves out
+definitions in clang's own headers (`max_align_t`). On all 278 SDK headers it
+writes what `h2i` writes, except for `<stdbool.h>`: clang's own comes first
+on the include path, so there `bool` is `_Bool` and not the SDK's enum. An
+enum whose values do not fit in 32 bits is 8 bytes in clang and 4 in `mgcc`.
 
 ## Graphics tools
 
