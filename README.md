@@ -166,40 +166,12 @@ contain the tools and the runtime libraries.
 
 ## Matching decompilation
 
-These scripts support rebuilding original NUON code byte for byte with the
-original SDK tools (used by
-[nuon-sdk-decomp](https://github.com/jim-edwards/nuon-sdk-decomp)):
-
-- `utils/nuon-libmatch.py` rebuilds each member of an SDK library archive from
-  its source with the VM Labs tools (the Linux build, or SDK release 2's
-  Windows build under Wine), compares it with the original object section by
-  section and function by function, and can search compiler and assembler
-  flags or show a disassembly diff.
-- `utils/nuon-sigscan.py` finds SDK library functions in linked programs, and
-  tells from which library build matches which SDK release a program was
-  linked with.
-- `utils/nuon-split.py` turns a program into assembly source for each code
-  section (labelled with the program's symbols, where it kept them) and raw
-  files for its data; `utils/nuon-relink.py` assembles them back into the
-  program's layout, taking replacements from a project's own sources, and
-  compares. Space Invaders XL, Merlin Racing and Tempest 3000 come back
-  byte for byte.
-- `utils/nuon-split.py --code-ranges` cuts sections that mix code and
-  data (programs packed by coffpack, or with data in their code section)
-  into code pieces, written as assembly, and data pieces.
-- `utils/nuon-disc.py` puts files (a rebuilt `nuon.run`) into a copy of a
-  disc image.
-- `utils/nuon-sigscan.py --symbols DIR` writes the library functions found
-  in each program as a symbol file, and `nuon-split.py --symbols` uses such
-  files to label the code and name call targets.
-- `utils/nuon-symmap.py` lists the functions of a program that kept its
-  symbol table by source file, marking those that are SDK library code.
-- `utils/nuon-coffdbg.py` writes the debugging information a program kept
-  (types, functions with their parameters and locals, variables) as C
-  declarations, one file per source file.
-- `utils/nuondecomp.py`: the code they share (COFF and archive reading,
-  splitting objects into functions, comparing objects, running the SDK
-  tools, disassembling and assembling).
+The tools for rebuilding original NUON programs and SDK libraries byte for
+byte with the original SDK tools (finding library code in programs,
+splitting programs into assembly and data, matching decompiled C) live in
+[nuon-sdk-decomp](https://github.com/jim-edwards/nuon-sdk-decomp)'s
+`tools`. They use this project's `llvm-mc`, `llvm-objdump` and
+`nuon-cof2elf`.
 
 ## Layout
 
@@ -212,7 +184,6 @@ original SDK tools (used by
 - `patches/llvm-nuon.patch`: the changes to LLVM, clang, lld and the C++ runtime themselves (a new architecture in `Triple` and its data layout, the ELF machine and relocation numbers, three assembler-parser options for llama syntax, registering the clang target and lld port, and the NUON port of libunwind).
 - `runtime/c99`: C99 additions to the SDK's C library, for libc++. `runtime/builtins`: compiler helpers of our own.
 - `utils/build-runtime.py`: builds compiler-rt's builtins into `libclang_rt.builtins.a`, and the C++ runtime.
-- `utils/nuon-libmatch.py`, `utils/nuon-sigscan.py`, `utils/nuon-split.py`, `utils/nuon-relink.py`, `utils/nuon-disc.py`, `utils/nuon-symmap.py`, `utils/nuon-coffdbg.py`, `utils/nuondecomp.py`: the matching-decompilation tools.
 - `test`: the lit test suite; `test/run`: C and C++ programs run in Nuance by `utils/nuon-run-tests.py`.
 - `docs/design.md`: how it fits together and why.
 
