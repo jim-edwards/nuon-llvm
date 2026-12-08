@@ -13,10 +13,11 @@ For each section with contents, writes to OUTDIR:
     layout.json     the sections, in file order: name, kind (code, data or
                     nobits), run address, size and file.
 
-nuon-relink.py assembles these back into the program. The output is made
-from the program you give it, so a project never needs to hold its bytes.
+nuon-relink.py assembles these back into the program. With --data-only,
+only the data files and layout.json are written: what a project that keeps
+its code as source needs from the original program at build time.
 
-usage: nuon-split.py --tools DIR PROGRAM OUTDIR
+usage: nuon-split.py --tools DIR [--data-only] PROGRAM OUTDIR
 """
 import argparse
 import collections
@@ -86,6 +87,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--tools", required=True,
                     help="nuon-llvm bin directory (llvm-mc, llvm-objdump)")
+    ap.add_argument("--data-only", action="store_true")
     ap.add_argument("program")
     ap.add_argument("outdir")
     args = ap.parse_args()
@@ -103,9 +105,12 @@ def main():
         elif sec.is_text:
             entry["kind"] = "code"
             entry["file"] = sec.name + ".s"
-            n = write_code(tools, coff, sec,
-                           os.path.join(args.outdir, entry["file"]), used)
-            print("%-10s %8d bytes  %6d packets" % (sec.name, sec.size, n))
+            if not args.data_only:
+                n = write_code(tools, coff, sec,
+                               os.path.join(args.outdir, entry["file"]),
+                               used)
+                print("%-10s %8d bytes  %6d packets" % (sec.name, sec.size,
+                                                       n))
         else:
             entry["kind"] = "data"
             entry["file"] = sec.name + ".bin"

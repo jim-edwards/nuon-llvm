@@ -169,6 +169,8 @@ original SDK tools (used by
   program's layout, taking replacements from a project's own sources, and
   compares. Space Invaders XL, Merlin Racing and Tempest 3000 come back
   byte for byte.
+- `utils/nuon-disc.py` puts files (a rebuilt `nuon.run`) into a copy of a
+  disc image.
 - `utils/nuon-symmap.py` lists the functions of a program that kept its
   symbol table by source file, marking those that are SDK library code.
 - `utils/nuondecomp.py`: the code they share (COFF and archive reading,
@@ -185,7 +187,7 @@ original SDK tools (used by
 - `patches/llvm-nuon.patch`: the changes to LLVM, clang, lld and the C++ runtime themselves (a new architecture in `Triple` and its data layout, the ELF machine and relocation numbers, three assembler-parser options for llama syntax, registering the clang target and lld port, and the NUON port of libunwind).
 - `runtime/c99`: C99 additions to the SDK's C library, for libc++. `runtime/builtins`: compiler helpers of our own.
 - `utils/build-runtime.py`: builds compiler-rt's builtins into `libclang_rt.builtins.a`, and the C++ runtime.
-- `utils/nuon-libmatch.py`, `utils/nuon-sigscan.py`, `utils/nuon-split.py`, `utils/nuon-relink.py`, `utils/nuon-symmap.py`, `utils/nuondecomp.py`: the matching-decompilation tools.
+- `utils/nuon-libmatch.py`, `utils/nuon-sigscan.py`, `utils/nuon-split.py`, `utils/nuon-relink.py`, `utils/nuon-disc.py`, `utils/nuon-symmap.py`, `utils/nuondecomp.py`: the matching-decompilation tools.
 - `test`: the lit test suite; `test/run`: C and C++ programs run in Nuance by `utils/nuon-run-tests.py`.
 - `docs/design.md`: how it fits together and why.
 

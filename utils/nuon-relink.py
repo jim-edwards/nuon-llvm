@@ -52,6 +52,11 @@ def main():
             if sec["kind"] == "nobits":
                 continue
             path = find(sec["file"], dirs)
+            if path is None:
+                print("%-10s no %s in %s" % (sec["name"], sec["file"],
+                                            ", ".join(dirs)))
+                bad += 1
+                continue
             try:
                 if sec["kind"] == "code":
                     got = nd.assemble_section(tools, path, work)
