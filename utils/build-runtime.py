@@ -8,6 +8,11 @@ Builds, with the NUON clang:
   --target=nuon links it after the SDK libraries. The SDK's libgcc comes
   first and provides most helpers; this library fills in the ones it lacks,
   such as __floatunsidf and __unordsf2.
+* libieeefp.a, next to the tools (in ../lib/nuon): compiler-rt's float and
+  double addition, subtraction, multiplication, division and narrowing. The
+  SDK's versions in libgcc truncate where IEEE 754 rounds to nearest; these
+  round, but take two to three times as long. -lieeefp comes before libgcc
+  on the command line, so it replaces them.
 
 With the VM Labs SDK's headers (--sdk, or $VMLABS), also the C++ runtime,
 next to the tools (in ../lib/nuon and ../include):
@@ -117,7 +122,12 @@ def archive(ar, out, objs):
     print("wrote %s (%d objects)" % (out, len(objs)), flush=True)
 
 
-def build_builtins(args, clang, ar):
+# The correctly rounded replacements for libgcc's soft-float arithmetic.
+IEEE_FP = ["addsf3", "subsf3", "mulsf3", "divsf3", "adddf3", "subdf3",
+           "muldf3", "divdf3", "truncdfsf2"]
+
+
+def build_builtins(args, clang, ar, prefix):
     res = subprocess.run([clang, "--target=nuon", "-print-resource-dir"],
                          capture_output=True, text=True, check=True)
     out = os.path.join(res.stdout.strip(), "lib", "nuon",
@@ -130,6 +140,8 @@ def build_builtins(args, clang, ar):
     tmp, objs = compile_all(args.jobs, sources,
                             [clang, "--target=nuon", "-O2", "-fno-builtin"])
     archive(ar, out, objs)
+    archive(ar, os.path.join(prefix, "lib", "nuon", "libieeefp.a"),
+            [os.path.join(tmp, f + ".o") for f in IEEE_FP])
     shutil.rmtree(tmp)
 
 
@@ -198,7 +210,7 @@ def main():
         args.sdk = os.path.abspath(args.sdk)
         if not os.path.exists(os.path.join(args.sdk, "include", "stdio.h")):
             sys.exit("no SDK headers in " + os.path.join(args.sdk, "include"))
-    build_builtins(args, clang, ar)
+    build_builtins(args, clang, ar, prefix)
     if not args.sdk:
         print("no SDK given: not building the C++ runtime")
         return 0

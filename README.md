@@ -49,6 +49,32 @@ How this was checked:
 The [wiki](https://github.com/jim-edwards/nuon-llvm/wiki) tracks how the
 disassembler and assembler do on commercial NUON software.
 
+## Bugs in the original SDK
+
+Bugs found in the VM Labs SDK while building and testing nuon-llvm, and what
+nuon-llvm does about them. Most were found by `bench/cctest`, which runs the
+same tests built with both toolchains, or by comparing the replacement tools
+with the originals.
+
+| Where | The SDK's bug | nuon-llvm |
+|---|---|---|
+| libgcc, `__moddi3` | Signed 64-bit remainder is wrong for negative operands (`-1 % 1` gives `0xffffffff00000000`) and crashes on some (`LLONG_MIN % -3`). | Fixed: clang uses compiler-rt's, which is right. |
+| `mgcc`, `unsigned` to `float` | Wrong from 2^31 up (`0xffffffff` becomes 2^33), and truncates instead of rounding. | Fixed: clang calls compiler-rt's `__floatunsisf`, correctly rounded. |
+| libgcc, `int` to `float` | Truncates instead of rounding to nearest (`123456789` gives `123456784.0f`, not `123456792.0f`). | Fixed: clang converts through compiler-rt, correctly rounded. |
+| libgcc, soft float | `float` and `double` addition, subtraction, multiplication and division, and `double` to `float`, truncate where IEEE 754 rounds to nearest: about half of all `double` results are one unit in the last place off. | Opt-in fix: link with `-lieeefp` for compiler-rt's correctly rounded versions. They are two to three times slower, so by default clang still uses the SDK's (and its results match `mgcc`'s). |
+| libm | Uses `signgam` but never defines it, so `lgamma` does not link. | Fixed: `libc99` defines it. |
+| `mg++` runtime | A failing `dynamic_cast` to a reference aborts the program instead of throwing `std::bad_cast`. | Fixed: clang++ uses libc++abi. |
+| `mg++` | A member already built when a constructor throws is not destroyed, and the program crashes afterwards. | Fixed: clang++ destroys it. |
+| `vmld` | The 48-bit branch relocation writes the absolute target address into the branch; the addr/mvr immediate relocation is not supported ("Unknown relocation mvr48"); 8- and 16-bit data relocations come out wrong. | Fixed: `nuon-ld` (`ld.lld`) applies all of them. |
+| `MBMPOS` | In a file from `MERGEMBM` or `TFN2MBM` whose texture table is padded, it writes the load addresses to the wrong places, corrupting the file. | Fixed: `nuon-mbmpos` finds the bitmaps. |
+| `MBMINFO`, `MBMPOS` | A name with an extension other than `.MBM` is garbled or replaced, so `.MBI` images cannot be listed or placed. | Fixed: any name works. |
+| `rgb2ycrcb` | BMP files with a palette give no output or pixels from the wrong places, and every source after the first comes out short or empty. | Fixed: `nuon-rgb2ycrcb` converts them all. |
+
+Bugs that change what a program or a file contains are otherwise kept where
+compatibility needs them: `nuon-bmp2mbm` writes exactly what `BMP2MBM` writes,
+including the colour table entries it leaves over from earlier
+quantizations, and nothing changes the ABI.
+
 ## Using it
 
 Compile and link a C program against the SDK (`--sysroot`, or `$VMLABS` as

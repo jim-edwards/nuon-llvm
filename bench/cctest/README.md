@@ -136,6 +136,12 @@ them so that its build passes:
   truncate too, but both builds use the same library routine for them.)
 - With `mg++`'s runtime, a failing `dynamic_cast` to a reference aborts
   instead of throwing `std::bad_cast`; the test casts pointers.
+- libgcc's soft-float arithmetic truncates instead of rounding to nearest.
+  Both builds use it by default, so their results agree; a clang build
+  linked with `-lieeefp` rounds correctly and so fails the float tests.
+
+The top README's "Bugs in the original SDK" lists these and the others
+found so far.
 
 Writing the tests found a clang bug, now fixed: computed `goto` (an
 indirect branch) could not be compiled.
