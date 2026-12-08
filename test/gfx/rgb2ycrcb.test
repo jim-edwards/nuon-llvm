@@ -1,0 +1,206 @@
+# nuon-rgb2ycrcb against cases whose expected output came from the SDK's
+# rgb2ycrcb. Inputs/mkbmp.py makes the input files; Inputs/mbmdump.py
+# summarises the output.
+
+# As the SDK samples use it: RGBA in, YCrCb and alpha out
+# RUN: rm -rf %t.sample && mkdir -p %t.sample
+# RUN: %python %S/../Inputs/mkbmp.py rawa %t.sample/v.raw
+# RUN: cd %t.sample && nuon-rgb2ycrcb -f_e888Alpha -a2 -o v.ycrcb v.raw > msgs.txt
+# RUN: FileCheck --check-prefix=SAMPLE_MSG --input-file=%t.sample/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.sample/v.ycrcb | FileCheck --check-prefix=SAMPLE_V_YCRCB %s
+# SAMPLE_MSG: Working with file: v.raw, outputformat = 0
+# SAMPLE_V_YCRCB: bytes 1024 crc 59486197 first a52f88907b5d8f2352966a37b8599806
+
+# Raw RGB to e888alpha
+# RUN: rm -rf %t.raw_e888alpha && mkdir -p %t.raw_e888alpha
+# RUN: %python %S/../Inputs/mkbmp.py raw %t.raw_e888alpha/p.raw
+# RUN: cd %t.raw_e888alpha && nuon-rgb2ycrcb -f_e888alpha -o out p.raw > msgs.txt
+# RUN: FileCheck --check-prefix=RAW_E888ALPHA_MSG --input-file=%t.raw_e888alpha/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.raw_e888alpha/out | FileCheck --check-prefix=RAW_E888ALPHA_OUT %s
+# RAW_E888ALPHA_MSG: Working with file: p.raw, outputformat = 0
+# RAW_E888ALPHA_OUT: bytes 16384 crc 8f3d7392 first 73c34800982851004e808d005bd95900
+
+# Raw RGB to e888alphaZ
+# RUN: rm -rf %t.raw_e888alphaz && mkdir -p %t.raw_e888alphaz
+# RUN: %python %S/../Inputs/mkbmp.py raw %t.raw_e888alphaz/p.raw
+# RUN: cd %t.raw_e888alphaz && nuon-rgb2ycrcb -f_e888alphaZ -o out p.raw > msgs.txt
+# RUN: FileCheck --check-prefix=RAW_E888ALPHAZ_MSG --input-file=%t.raw_e888alphaz/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.raw_e888alphaz/out | FileCheck --check-prefix=RAW_E888ALPHAZ_OUT %s
+# RAW_E888ALPHAZ_MSG: Working with file: p.raw, outputformat = 1
+# RAW_E888ALPHAZ_OUT: bytes 32768 crc 1b7418aa first 73c34800000000009828510000000000
+
+# Raw RGB to e655
+# RUN: rm -rf %t.raw_e655 && mkdir -p %t.raw_e655
+# RUN: %python %S/../Inputs/mkbmp.py raw %t.raw_e655/p.raw
+# RUN: cd %t.raw_e655 && nuon-rgb2ycrcb -f_e655 -o out p.raw > msgs.txt
+# RUN: FileCheck --check-prefix=RAW_E655_MSG --input-file=%t.raw_e655/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.raw_e655/out | FileCheck --check-prefix=RAW_E655_OUT %s
+# RAW_E655_MSG: Working with file: p.raw, outputformat = 2
+# RAW_E655_OUT: bytes 8192 crc 15b8727d first 770998aa52125f6b7d17a1acae1451ad
+
+# Raw RGB to e655Z
+# RUN: rm -rf %t.raw_e655z && mkdir -p %t.raw_e655z
+# RUN: %python %S/../Inputs/mkbmp.py raw %t.raw_e655z/p.raw
+# RUN: cd %t.raw_e655z && nuon-rgb2ycrcb -f_e655Z -o out p.raw > msgs.txt
+# RUN: FileCheck --check-prefix=RAW_E655Z_MSG --input-file=%t.raw_e655z/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.raw_e655z/out | FileCheck --check-prefix=RAW_E655Z_OUT %s
+# RAW_E655Z_MSG: Working with file: p.raw, outputformat = 2
+# RAW_E655Z_OUT: bytes 8192 crc 15b8727d first 770998aa52125f6b7d17a1acae1451ad
+
+# Raw RGB to eRGBAlpha1555
+# RUN: rm -rf %t.raw_ergbalpha1555 && mkdir -p %t.raw_ergbalpha1555
+# RUN: %python %S/../Inputs/mkbmp.py raw %t.raw_ergbalpha1555/p.raw
+# RUN: cd %t.raw_ergbalpha1555 && nuon-rgb2ycrcb -f_eRGBAlpha1555 -o out p.raw > msgs.txt
+# RUN: FileCheck --check-prefix=RAW_ERGBALPHA1555_MSG --input-file=%t.raw_ergbalpha1555/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.raw_ergbalpha1555/out | FileCheck --check-prefix=RAW_ERGBALPHA1555_OUT %s
+# RAW_ERGBALPHA1555_MSG: Working with file: p.raw, outputformat = 4
+# RAW_ERGBALPHA1555_OUT: bytes 8192 crc 0d0b48ab first 015b1fe23108007c726237107eb60da3
+
+# Raw RGB to eGRB655
+# RUN: rm -rf %t.raw_egrb655 && mkdir -p %t.raw_egrb655
+# RUN: %python %S/../Inputs/mkbmp.py raw %t.raw_egrb655/p.raw
+# RUN: cd %t.raw_egrb655 && nuon-rgb2ycrcb -f_eGRB655 -o out p.raw > msgs.txt
+# RUN: FileCheck --check-prefix=RAW_EGRB655_MSG --input-file=%t.raw_egrb655/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.raw_egrb655/out | FileCheck --check-prefix=RAW_EGRB655_OUT %s
+# RAW_EGRB655_MSG: Working with file: p.raw, outputformat = 5
+# RAW_EGRB655_OUT: bytes 8192 crc 0d0b48ab first 015b1fe23108007c726237107eb60da3
+
+# Raw RGB to GRB
+# RUN: rm -rf %t.raw_grb && mkdir -p %t.raw_grb
+# RUN: %python %S/../Inputs/mkbmp.py raw %t.raw_grb/p.raw
+# RUN: cd %t.raw_grb && nuon-rgb2ycrcb -f_GRB -o out p.raw > msgs.txt
+# RUN: FileCheck --check-prefix=RAW_GRB_MSG --input-file=%t.raw_grb/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.raw_grb/out | FileCheck --check-prefix=RAW_GRB_OUT %s
+# RAW_GRB_MSG: Working with file: p.raw, outputformat = 6
+# RAW_GRB_OUT: bytes 12288 crc 39667dea first 53dd00f9103c4447621fe5079c12e6c5
+
+# Raw RGB to RGB
+# RUN: rm -rf %t.raw_rgb && mkdir -p %t.raw_rgb
+# RUN: %python %S/../Inputs/mkbmp.py raw %t.raw_rgb/p.raw
+# RUN: cd %t.raw_rgb && nuon-rgb2ycrcb -f_RGB -o out p.raw > msgs.txt
+# RUN: FileCheck --check-prefix=RAW_RGB_MSG --input-file=%t.raw_rgb/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.raw_rgb/out | FileCheck --check-prefix=RAW_RGB_OUT %s
+# RAW_RGB_MSG: Working with file: p.raw, outputformat = 7
+# RAW_RGB_OUT: bytes 12288 crc 82fd6519 first dd530010f93c474462e51f07129ce684
+
+# Raw RGB to GRBA
+# RUN: rm -rf %t.raw_grba && mkdir -p %t.raw_grba
+# RUN: %python %S/../Inputs/mkbmp.py raw %t.raw_grba/p.raw
+# RUN: cd %t.raw_grba && nuon-rgb2ycrcb -f_GRBA -o out p.raw > msgs.txt
+# RUN: FileCheck --check-prefix=RAW_GRBA_MSG --input-file=%t.raw_grba/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.raw_grba/out | FileCheck --check-prefix=RAW_GRBA_OUT %s
+# RAW_GRBA_MSG: Working with file: p.raw, outputformat = 8
+# RAW_GRBA_OUT: bytes 16384 crc 944448f4 first 53dd0000f9103c00444762001fe50700
+
+# Raw RGB to RGBA
+# RUN: rm -rf %t.raw_rgba && mkdir -p %t.raw_rgba
+# RUN: %python %S/../Inputs/mkbmp.py raw %t.raw_rgba/p.raw
+# RUN: cd %t.raw_rgba && nuon-rgb2ycrcb -f_RGBA -o out p.raw > msgs.txt
+# RUN: FileCheck --check-prefix=RAW_RGBA_MSG --input-file=%t.raw_rgba/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.raw_rgba/out | FileCheck --check-prefix=RAW_RGBA_OUT %s
+# RAW_RGBA_MSG: Working with file: p.raw, outputformat = 9
+# RAW_RGBA_OUT: bytes 16384 crc 409c8d13 first dd53000010f93c0047446200e51f0700
+
+# Alpha first, BGR order; the 1555 alpha bit
+# RUN: rm -rf %t.alpha1 && mkdir -p %t.alpha1
+# RUN: %python %S/../Inputs/mkbmp.py rawa %t.alpha1/p.raw
+# RUN: cd %t.alpha1 && nuon-rgb2ycrcb -a1 -bgr -f_eRGBAlpha1555 -o out p.raw > msgs.txt
+# RUN: FileCheck --check-prefix=ALPHA1_MSG --input-file=%t.alpha1/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.alpha1/out | FileCheck --check-prefix=ALPHA1_OUT %s
+# ALPHA1_MSG: Working with file: p.raw, outputformat = 4
+# ALPHA1_OUT: bytes 512 crc 94441c71 first f6f2ca64a066efc0fa31f031e98eccf1
+
+# GRB input order
+# RUN: rm -rf %t.grbin && mkdir -p %t.grbin
+# RUN: %python %S/../Inputs/mkbmp.py raw %t.grbin/p.raw
+# RUN: cd %t.grbin && nuon-rgb2ycrcb -grb -f_RGB -o out p.raw > msgs.txt
+# RUN: FileCheck --check-prefix=GRBIN_MSG --input-file=%t.grbin/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.grbin/out | FileCheck --check-prefix=GRBIN_OUT %s
+# GRBIN_MSG: Working with file: p.raw, outputformat = 7
+# GRBIN_OUT: bytes 12288 crc 39667dea first 53dd00f9103c4447621fe5079c12e6c5
+
+# The default output file and format
+# RUN: rm -rf %t.default && mkdir -p %t.default
+# RUN: %python %S/../Inputs/mkbmp.py raw %t.default/p.raw
+# RUN: cd %t.default && nuon-rgb2ycrcb p.raw > msgs.txt
+# RUN: FileCheck --check-prefix=DEFAULT_MSG --input-file=%t.default/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.default/output.ycrcb | FileCheck --check-prefix=DEFAULT_OUTPUT_YCRCB %s
+# DEFAULT_MSG: Working with file: p.raw, outputformat = 0
+# DEFAULT_OUTPUT_YCRCB: bytes 16384 crc 8f3d7392 first 73c34800982851004e808d005bd95900
+
+# BMP output needs an image: the output file is created empty
+# RUN: rm -rf %t.rawbmp && mkdir -p %t.rawbmp
+# RUN: %python %S/../Inputs/mkbmp.py raw %t.rawbmp/p.raw
+# RUN: cd %t.rawbmp && not nuon-rgb2ycrcb -f_BMP -o out p.raw > msgs.txt
+# RUN: FileCheck --check-prefix=RAWBMP_MSG --input-file=%t.rawbmp/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.rawbmp/out | FileCheck --check-prefix=RAWBMP_OUT %s
+# RAWBMP_MSG: Working with file: p.raw, outputformat = 11
+# RAWBMP_MSG-NEXT: Output format not supported for this input format!
+# RAWBMP_OUT: bytes 0 crc 00000000 first 
+
+# BMP input, 20 pixels wide: rows are read without their padding
+# RUN: rm -rf %t.bmp && mkdir -p %t.bmp
+# RUN: %python %S/../Inputs/mkbmp.py photo %t.bmp/i.bmp
+# RUN: cd %t.bmp && nuon-rgb2ycrcb -bmp -f_e888alpha -o out i.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=BMP_MSG --input-file=%t.bmp/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.bmp/out | FileCheck --check-prefix=BMP_OUT %s
+# BMP_MSG: Working with file: i.bmp, outputformat = 0
+# BMP_OUT: bytes 960 crc 12980fe6 first c98e75003970a400bd9e380076cdb700
+
+# -vflip keeps the bottom row first
+# RUN: rm -rf %t.bmpflip && mkdir -p %t.bmpflip
+# RUN: %python %S/../Inputs/mkbmp.py photo %t.bmpflip/i.bmp
+# RUN: cd %t.bmpflip && nuon-rgb2ycrcb -bmp -vflip -f_RGB -o out i.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=BMPFLIP_MSG --input-file=%t.bmpflip/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.bmpflip/out | FileCheck --check-prefix=BMPFLIP_OUT %s
+# BMPFLIP_MSG: Working with file: i.bmp, outputformat = 7
+# BMPFLIP_OUT: bytes 720 crc a660932e first d6879f401bf8bfd4eea53e69dc7b6eff
+
+# BMP to BMP: G, R, B bytes, rows unpadded
+# RUN: rm -rf %t.bmpbmp && mkdir -p %t.bmpbmp
+# RUN: %python %S/../Inputs/mkbmp.py photo %t.bmpbmp/i.bmp
+# RUN: cd %t.bmpbmp && nuon-rgb2ycrcb -bmp -f_BMP -o out.bmp i.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=BMPBMP_MSG --input-file=%t.bmpbmp/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.bmpbmp/out.bmp | FileCheck --check-prefix=BMPBMP_OUT_BMP %s
+# BMPBMP_MSG: Working with file: i.bmp, outputformat = 11
+# BMPBMP_OUT_BMP: bytes 774 crc 798a894a first 424d0603000000000000360000002800
+
+# BMPA: alpha added, the header still says 24 bits
+# RUN: rm -rf %t.bmpbmpa && mkdir -p %t.bmpbmpa
+# RUN: %python %S/../Inputs/mkbmp.py photo %t.bmpbmpa/i.bmp
+# RUN: cd %t.bmpbmpa && nuon-rgb2ycrcb -bmp -f_BMPA -o out.bmp i.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=BMPBMPA_MSG --input-file=%t.bmpbmpa/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.bmpbmpa/out.bmp | FileCheck --check-prefix=BMPBMPA_OUT_BMP %s
+# BMPBMPA_MSG: Working with file: i.bmp, outputformat = 10
+# BMPBMPA_OUT_BMP: bytes 1014 crc 63f89835 first 424d0603000000000000360000002800
+
+# MBM output: every pixel, after a header for a quarter of the size
+# RUN: rm -rf %t.bmpmbm && mkdir -p %t.bmpmbm
+# RUN: %python %S/../Inputs/mkbmp.py photo %t.bmpmbm/i.bmp
+# RUN: cd %t.bmpmbm && nuon-rgb2ycrcb -bmp -f_MBM_YCC -o out.mbm i.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=BMPMBM_MSG --input-file=%t.bmpmbm/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.bmpmbm/out.mbm | FileCheck --check-prefix=BMPMBM_OUT_MBM %s
+# BMPMBM_MSG: Working with file: i.bmp, outputformat = 13
+# BMPMBM_OUT_MBM: version 10 textures 1 bitmaps 1 cluts 1 reserved 0 size 512
+# BMPMBM_OUT_MBM-NEXT: texture 0 type 02 levels 1 size 20x12
+# BMPMBM_OUT_MBM-NEXT:   level bitmap 18 clut 0
+# BMPMBM_OUT_MBM-NEXT: bitmap 0 at 18 type 02 20x12 load 00000000 bytes 480 crc 37e68175 first 635d3ca21b3f709e
+# BMPMBM_OUT_MBM-NEXT: clut 0 at 200 missing
+
+# A 16-bit TIM: alpha from the STP bit
+# RUN: rm -rf %t.tim16 && mkdir -p %t.tim16
+# RUN: %python %S/../Inputs/mkbmp.py tim16 %t.tim16/t.tim
+# RUN: cd %t.tim16 && nuon-rgb2ycrcb -tim -f_RGBA -o out t.tim > msgs.txt
+# RUN: FileCheck --check-prefix=TIM16_MSG --input-file=%t.tim16/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.tim16/out | FileCheck --check-prefix=TIM16_OUT %s
+# TIM16_MSG: Working with file: t.tim, outputformat = 9
+# TIM16_OUT: bytes 96 crc 6c57fb9c first 40b04000b08818ff903088000090c0ff
+
+# An 8-bit TIM with a colour table
+# RUN: rm -rf %t.tim8 && mkdir -p %t.tim8
+# RUN: %python %S/../Inputs/mkbmp.py tim8 %t.tim8/t.tim
+# RUN: cd %t.tim8 && nuon-rgb2ycrcb -tim -f_e888alpha -o out t.tim > msgs.txt
+# RUN: FileCheck --check-prefix=TIM8_MSG --input-file=%t.tim8/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.tim8/out | FileCheck --check-prefix=TIM8_OUT %s
+# TIM8_MSG: Working with file: t.tim, outputformat = 0
+# TIM8_OUT: bytes 128 crc 72cb9c58 first bd8921ff952a5c002e757800a754a0ff

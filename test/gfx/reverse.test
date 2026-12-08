@@ -1,0 +1,69 @@
+# nuon-mbm2bmp and nuon-ycrcb2bmp, the reverse of nuon-bmp2mbm and
+# nuon-rgb2ycrcb: formats that lose nothing survive the round trip exactly.
+
+# A 16-bit GRB texture back to a 24-bit BMP and into a texture again.
+# RUN: rm -rf %t.g16 && mkdir -p %t.g16
+# RUN: %python %S/../Inputs/mkbmp.py some %t.g16/a.bmp
+# RUN: cd %t.g16 && nuon-bmp2mbm -16 -NM a.bmp > log.txt
+# RUN: nuon-mbm2bmp -o b %t.g16/a.MBM | FileCheck --check-prefix=G16 %s
+# G16: b.bmp: 32 x 32, 16 Bit GRB
+# RUN: cd %t.g16 && nuon-bmp2mbm -16 -NM b.bmp > log.txt
+# RUN: %python %S/../Inputs/cmpfiles.py %t.g16/a.MBM %t.g16/b.MBM
+
+# An 8-bit texture becomes a BMP with its colour table as the palette; the
+# pixel values stay. Mip-maps with -mips, one level with -l.
+# RUN: rm -rf %t.p8 && mkdir -p %t.p8
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.p8/a.bmp
+# RUN: cd %t.p8 && nuon-bmp2mbm -8 -T -M16 a.bmp > log.txt
+# RUN: cd %t.p8 && nuon-mbm2bmp -mips a.MBM | FileCheck --check-prefix=P8 %s
+# P8: a_0.bmp: 32 x 32, 8 Bit GRB, transparent
+# P8-NEXT: a_1.bmp: 16 x 16, 8 Bit GRB, transparent
+# P8-NEXT: a_2.bmp: 8 x 8, 8 Bit GRB, transparent
+# P8-NEXT: a_3.bmp: 4 x 4, 8 Bit GRB, transparent
+# RUN: cd %t.p8 && nuon-mbm2bmp -l 2 -alpha -o x a.MBM | FileCheck --check-prefix=P8L %s
+# P8L: x_2.bmp: 8 x 8, 8 Bit GRB, transparent
+# RUN: %python %S/../Inputs/mbmdump.py %t.p8/a_1.bmp | FileCheck --check-prefix=P8BMP %s
+# P8BMP: bytes 1334 crc
+
+# Several textures: one file each; a 4-bit YCrCb one.
+# RUN: rm -rf %t.multi && mkdir -p %t.multi
+# RUN: %python %S/../Inputs/mkbmp.py few %t.multi/a.bmp
+# RUN: %python %S/../Inputs/mkbmp.py some %t.multi/b.bmp
+# RUN: cd %t.multi && nuon-bmp2mbm -4 -YCRCB a.bmp > log.txt
+# RUN: cd %t.multi && nuon-bmp2mbm -16 b.bmp > log.txt
+# RUN: cd %t.multi && nuon-mergembm '*.MBM' all > log.txt
+# RUN: cd %t.multi && nuon-mbm2bmp all.MBM | FileCheck --check-prefix=MULTI %s
+# MULTI: all_0.bmp: 16 x 16, 4 Bit YCrCb
+# MULTI-NEXT: all_1.bmp: 32 x 32, 16 Bit GRB
+# RUN: not nuon-mbm2bmp -t 5 %t.multi/all.MBM 2>&1 | FileCheck --check-prefix=NOTEX %s
+# NOTEX: no such texture or level
+
+# An image (.MBI).
+# RUN: rm -rf %t.img && mkdir -p %t.img
+# RUN: %python %S/../Inputs/mkbmp.py image %t.img/a.bmp
+# RUN: cd %t.img && nuon-bmp2mbm -IMG -16 a.bmp > log.txt
+# RUN: cd %t.img && nuon-mbm2bmp a.MBI | FileCheck --check-prefix=IMG %s
+# IMG: a.bmp: 240 x 28, 16 Bit GRB
+
+# Raw formats that keep every bit come back exactly.
+# RUN: rm -rf %t.raw && mkdir -p %t.raw
+# RUN: %python %S/../Inputs/mkbmp.py raw %t.raw/p.raw
+# RUN: %python %S/../Inputs/mkbmp.py rawa %t.raw/q.raw
+# RUN: cd %t.raw && nuon-rgb2ycrcb -f_GRB -o p.grb p.raw
+# RUN: cd %t.raw && nuon-ycrcb2bmp -w 64 -f_GRB -raw -o p2.raw p.grb
+# RUN: %python %S/../Inputs/cmpfiles.py %t.raw/p.raw %t.raw/p2.raw
+# RUN: cd %t.raw && nuon-rgb2ycrcb -a2 -f_RGBA -o q.rgba q.raw
+# RUN: cd %t.raw && nuon-ycrcb2bmp -w 16 -f_RGBA -raw -alpha -o q2.raw q.rgba
+# RUN: %python %S/../Inputs/cmpfiles.py %t.raw/q.raw %t.raw/q2.raw
+
+# YCrCb comes back as a BMP (64 x 64 pixels, 24 bits).
+# RUN: cd %t.raw && nuon-rgb2ycrcb -f_e888alpha -o p.ycc p.raw
+# RUN: cd %t.raw && nuon-ycrcb2bmp -w 64 p.ycc
+# RUN: %python %S/../Inputs/mbmdump.py %t.raw/p.bmp | FileCheck --check-prefix=YCC %s
+# YCC: bytes 12342 crc
+# RUN: cd %t.raw && nuon-rgb2ycrcb -f_e655 -o p.655 p.raw
+# RUN: cd %t.raw && nuon-ycrcb2bmp -w 32 -f_e655 -alpha p.655
+# RUN: %python %S/../Inputs/mbmdump.py %t.raw/p.bmp | FileCheck --check-prefix=YCC655 %s
+# YCC655: bytes 16438 crc
+# RUN: not nuon-ycrcb2bmp -w 8 -f_bogus %t.raw/p.655 2>&1 | FileCheck --check-prefix=BOGUS %s
+# BOGUS: unknown format bogus

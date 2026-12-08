@@ -1,0 +1,479 @@
+# nuon-mbminfo, nuon-mbmpos, nuon-mergembm and nuon-tfn2mbm against cases
+# whose expected output came from the SDK's MBMINFO, MBMPOS, MERGEMBM and
+# TFN2MBM (version 0.02). The input textures come from nuon-bmp2mbm.
+
+# mbminfo: an 8-bit texture with transparency and mip-maps
+# RUN: rm -rf %t.info8 && mkdir -p %t.info8
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.info8/a.bmp
+# RUN: cd %t.info8 && nuon-bmp2mbm -8 -T -M16 a.bmp > %t.info8/bmp2mbm.txt
+# RUN: cd %t.info8 && nuon-mbminfo a.MBM > msgs.txt
+# RUN: FileCheck --check-prefix=INFO8_MSG --input-file=%t.info8/msgs.txt %s
+# INFO8_MSG:  File      : a.MBM
+# INFO8_MSG-NEXT:  Materials : 1
+# INFO8_MSG-NEXT:  Bitmaps   : 4
+# INFO8_MSG-NEXT:  Cluts     : 4
+# INFO8_MSG-NEXT: -------------------------------------------------------------------------------
+# INFO8_MSG-NEXT:  Bitmap Material[1] :
+# INFO8_MSG-NEXT:   Width     : 32
+# INFO8_MSG-NEXT:   Height    : 32
+# INFO8_MSG-NEXT:   Pixtype   : 8 Bit GRB (Transparent)
+# INFO8_MSG-NEXT:   Miplevels : 4
+# INFO8_MSG-NEXT:    Level[1] :
+# INFO8_MSG-NEXT:     Bitmap Size : 32 x 32
+# INFO8_MSG-NEXT:     Clut Colors : 64
+# INFO8_MSG-NEXT:    Level[2] :
+# INFO8_MSG-NEXT:     Bitmap Size : 16 x 16
+# INFO8_MSG-NEXT:     Clut Colors : 192
+# INFO8_MSG-NEXT:    Level[3] :
+# INFO8_MSG-NEXT:     Bitmap Size : 8 x 8
+# INFO8_MSG-NEXT:     Clut Colors : 64
+# INFO8_MSG-NEXT:    Level[4] :
+# INFO8_MSG-NEXT:     Bitmap Size : 4 x 4
+# INFO8_MSG-NEXT:     Clut Colors : 20
+
+# mbminfo: a name without an extension gets .MBM
+# RUN: rm -rf %t.info4 && mkdir -p %t.info4
+# RUN: %python %S/../Inputs/mkbmp.py few %t.info4/b.bmp
+# RUN: cd %t.info4 && nuon-bmp2mbm -4 -NM -YCRCB b.bmp > %t.info4/bmp2mbm.txt
+# RUN: cd %t.info4 && nuon-mbminfo b > msgs.txt
+# RUN: FileCheck --check-prefix=INFO4_MSG --input-file=%t.info4/msgs.txt %s
+# INFO4_MSG:  File      : b.MBM
+# INFO4_MSG-NEXT:  Materials : 1
+# INFO4_MSG-NEXT:  Bitmaps   : 1
+# INFO4_MSG-NEXT:  Cluts     : 1
+# INFO4_MSG-NEXT: -------------------------------------------------------------------------------
+# INFO4_MSG-NEXT:  Bitmap Material[1] :
+# INFO4_MSG-NEXT:   Width     : 16
+# INFO4_MSG-NEXT:   Height    : 16
+# INFO4_MSG-NEXT:   Pixtype   : 4 Bit YCrCb
+# INFO4_MSG-NEXT:   Miplevels : 1
+# INFO4_MSG-NEXT:    Level[1] :
+# INFO4_MSG-NEXT:     Bitmap Size : 16 x 16
+# INFO4_MSG-NEXT:     Clut Colors : 12
+
+# mbminfo: 16 bits, levels down to 4x4
+# RUN: rm -rf %t.info16 && mkdir -p %t.info16
+# RUN: %python %S/../Inputs/mkbmp.py some %t.info16/c.bmp
+# RUN: cd %t.info16 && nuon-bmp2mbm -16 -M4 c.bmp > %t.info16/bmp2mbm.txt
+# RUN: cd %t.info16 && nuon-mbminfo c.MBM > msgs.txt
+# RUN: FileCheck --check-prefix=INFO16_MSG --input-file=%t.info16/msgs.txt %s
+# INFO16_MSG:  File      : c.MBM
+# INFO16_MSG-NEXT:  Materials : 1
+# INFO16_MSG-NEXT:  Bitmaps   : 5
+# INFO16_MSG-NEXT:  Cluts     : 0
+# INFO16_MSG-NEXT: -------------------------------------------------------------------------------
+# INFO16_MSG-NEXT:  Bitmap Material[1] :
+# INFO16_MSG-NEXT:   Width     : 32
+# INFO16_MSG-NEXT:   Height    : 32
+# INFO16_MSG-NEXT:   Pixtype   : 16 Bit GRB
+# INFO16_MSG-NEXT:   Miplevels : 5
+# INFO16_MSG-NEXT:    Level[1] :
+# INFO16_MSG-NEXT:     Bitmap Size : 32 x 32
+# INFO16_MSG-NEXT:    Level[2] :
+# INFO16_MSG-NEXT:     Bitmap Size : 16 x 16
+# INFO16_MSG-NEXT:    Level[3] :
+# INFO16_MSG-NEXT:     Bitmap Size : 8 x 8
+# INFO16_MSG-NEXT:    Level[4] :
+# INFO16_MSG-NEXT:     Bitmap Size : 4 x 4
+# INFO16_MSG-NEXT:    Level[5] :
+# INFO16_MSG-NEXT:     Bitmap Size : 2 x 2
+
+# mbminfo: a missing file
+# RUN: rm -rf %t.infomissing && mkdir -p %t.infomissing
+# RUN: cd %t.infomissing && not nuon-mbminfo nope.mbm > msgs.txt
+# RUN: FileCheck --check-prefix=INFOMISSING_MSG --input-file=%t.infomissing/msgs.txt %s
+# INFOMISSING_MSG: -Error: File nope.mbm not found!
+
+# mbmpos -B80100000 -C80200000: bitmaps of 512 bytes or more go to 512-byte boundaries in SDRAM, others get the linear flag
+# RUN: rm -rf %t.pos0 && mkdir -p %t.pos0
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.pos0/a.bmp
+# RUN: cd %t.pos0 && nuon-bmp2mbm -8 -T -M16 a.bmp > %t.pos0/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py some %t.pos0/c.bmp
+# RUN: cd %t.pos0 && nuon-bmp2mbm -16 -M4 c.bmp > %t.pos0/bmp2mbm.txt
+# RUN: cd %t.pos0 && nuon-mbmpos -B80100000 -C80200000 a.MBM > msgs.txt
+# RUN: FileCheck --check-prefix=POS0_MSG --input-file=%t.pos0/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.pos0/a.MBM | FileCheck --check-prefix=POS0_A_MBM %s
+# POS0_MSG:  File      : a.MBM
+# POS0_MSG-NEXT:  Materials : 1
+# POS0_MSG-NEXT:  Bitmaps   : 4
+# POS0_MSG-NEXT:  Cluts     : 4
+# POS0_MSG-NEXT: -------------------------------------------------------------------------------
+# POS0_MSG-NEXT:  Remapping 4 bitmaps
+# POS0_MSG-NEXT:  Remapping 4 cluts
+# POS0_A_MBM: version 10 textures 1 bitmaps 4 cluts 4 reserved 0 size 2152
+# POS0_A_MBM-NEXT: texture 0 type 23 levels 4 size 32x32
+# POS0_A_MBM-NEXT:   level bitmap 30 clut 5a0
+# POS0_A_MBM-NEXT:   level bitmap 438 clut 628
+# POS0_A_MBM-NEXT:   level bitmap 540 clut 7b0
+# POS0_A_MBM-NEXT:   level bitmap 588 clut 838
+# POS0_A_MBM-NEXT: bitmap 0 at 30 type 23 32x32 load a0100000 bytes 1024 crc 20f9e669 first 050d0d0d0d0d0d0d
+# POS0_A_MBM-NEXT: bitmap 1 at 438 type 23 16x16 load a0100400 bytes 256 crc a9ad8fdc first 316c5a474717189c
+# POS0_A_MBM-NEXT: bitmap 2 at 540 type 23 8x8 load a0100500 bytes 64 crc aee42a48 first 2c2a1703150d2933
+# POS0_A_MBM-NEXT: bitmap 3 at 588 type 23 4x4 load a0100540 bytes 16 crc fa1b812d first 0209010e1007030a
+# POS0_A_MBM-NEXT: clut 0 at 5a0 colors 64 load 801fffff crc 9bb5e6b3 first 00002cc8a4e93aab
+# POS0_A_MBM-NEXT: clut 1 at 628 colors 192 load 8020007e crc 32c9299b first 000042b1788962b2
+# POS0_A_MBM-NEXT: clut 2 at 7b0 colors 64 load 802001fd crc cfa4017f first 00004218810e42f9
+# POS0_A_MBM-NEXT: clut 3 at 838 colors 20 load 8020027c crc e3478999 first 000071f272b53a97
+
+# mbmpos -B0 -C0: bitmaps of 512 bytes or more go to 512-byte boundaries in SDRAM, others get the linear flag
+# RUN: rm -rf %t.pos1 && mkdir -p %t.pos1
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.pos1/a.bmp
+# RUN: cd %t.pos1 && nuon-bmp2mbm -8 -T -M16 a.bmp > %t.pos1/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py some %t.pos1/c.bmp
+# RUN: cd %t.pos1 && nuon-bmp2mbm -16 -M4 c.bmp > %t.pos1/bmp2mbm.txt
+# RUN: cd %t.pos1 && nuon-mbmpos -B0 -C0 a.MBM > msgs.txt
+# RUN: FileCheck --check-prefix=POS1_MSG --input-file=%t.pos1/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.pos1/a.MBM | FileCheck --check-prefix=POS1_A_MBM %s
+# POS1_MSG:  File      : a.MBM
+# POS1_MSG-NEXT:  Materials : 1
+# POS1_MSG-NEXT:  Bitmaps   : 4
+# POS1_MSG-NEXT:  Cluts     : 4
+# POS1_MSG-NEXT: -------------------------------------------------------------------------------
+# POS1_MSG-NEXT:  Remapping 4 bitmaps
+# POS1_MSG-NEXT:  Remapping 4 cluts
+# POS1_A_MBM: version 10 textures 1 bitmaps 4 cluts 4 reserved 0 size 2152
+# POS1_A_MBM-NEXT: texture 0 type 23 levels 4 size 32x32
+# POS1_A_MBM-NEXT:   level bitmap 30 clut 5a0
+# POS1_A_MBM-NEXT:   level bitmap 438 clut 628
+# POS1_A_MBM-NEXT:   level bitmap 540 clut 7b0
+# POS1_A_MBM-NEXT:   level bitmap 588 clut 838
+# POS1_A_MBM-NEXT: bitmap 0 at 30 type 23 32x32 load 00000000 bytes 1024 crc 20f9e669 first 050d0d0d0d0d0d0d
+# POS1_A_MBM-NEXT: bitmap 1 at 438 type 23 16x16 load 20000400 bytes 256 crc a9ad8fdc first 316c5a474717189c
+# POS1_A_MBM-NEXT: bitmap 2 at 540 type 23 8x8 load 20000500 bytes 64 crc aee42a48 first 2c2a1703150d2933
+# POS1_A_MBM-NEXT: bitmap 3 at 588 type 23 4x4 load 20000540 bytes 16 crc fa1b812d first 0209010e1007030a
+# POS1_A_MBM-NEXT: clut 0 at 5a0 colors 64 load ffffffff crc 9bb5e6b3 first 00002cc8a4e93aab
+# POS1_A_MBM-NEXT: clut 1 at 628 colors 192 load 0000007e crc 32c9299b first 000042b1788962b2
+# POS1_A_MBM-NEXT: clut 2 at 7b0 colors 64 load 000001fd crc cfa4017f first 00004218810e42f9
+# POS1_A_MBM-NEXT: clut 3 at 838 colors 20 load 0000027c crc e3478999 first 000071f272b53a97
+
+# mbmpos -B10: bitmaps of 512 bytes or more go to 512-byte boundaries in SDRAM, others get the linear flag
+# RUN: rm -rf %t.pos2 && mkdir -p %t.pos2
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.pos2/a.bmp
+# RUN: cd %t.pos2 && nuon-bmp2mbm -8 -T -M16 a.bmp > %t.pos2/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py some %t.pos2/c.bmp
+# RUN: cd %t.pos2 && nuon-bmp2mbm -16 -M4 c.bmp > %t.pos2/bmp2mbm.txt
+# RUN: cd %t.pos2 && nuon-mbmpos -B10 a.MBM > msgs.txt
+# RUN: FileCheck --check-prefix=POS2_MSG --input-file=%t.pos2/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.pos2/a.MBM | FileCheck --check-prefix=POS2_A_MBM %s
+# POS2_MSG:  File      : a.MBM
+# POS2_MSG-NEXT:  Materials : 1
+# POS2_MSG-NEXT:  Bitmaps   : 4
+# POS2_MSG-NEXT:  Cluts     : 4
+# POS2_MSG-NEXT: -------------------------------------------------------------------------------
+# POS2_MSG-NEXT:  Remapping 4 bitmaps
+# POS2_A_MBM: version 10 textures 1 bitmaps 4 cluts 4 reserved 0 size 2152
+# POS2_A_MBM-NEXT: texture 0 type 23 levels 4 size 32x32
+# POS2_A_MBM-NEXT:   level bitmap 30 clut 5a0
+# POS2_A_MBM-NEXT:   level bitmap 438 clut 628
+# POS2_A_MBM-NEXT:   level bitmap 540 clut 7b0
+# POS2_A_MBM-NEXT:   level bitmap 588 clut 838
+# POS2_A_MBM-NEXT: bitmap 0 at 30 type 23 32x32 load 00000200 bytes 1024 crc 20f9e669 first 050d0d0d0d0d0d0d
+# POS2_A_MBM-NEXT: bitmap 1 at 438 type 23 16x16 load 20000600 bytes 256 crc a9ad8fdc first 316c5a474717189c
+# POS2_A_MBM-NEXT: bitmap 2 at 540 type 23 8x8 load 20000700 bytes 64 crc aee42a48 first 2c2a1703150d2933
+# POS2_A_MBM-NEXT: bitmap 3 at 588 type 23 4x4 load 20000740 bytes 16 crc fa1b812d first 0209010e1007030a
+# POS2_A_MBM-NEXT: clut 0 at 5a0 colors 64 load 00000000 crc 9bb5e6b3 first 00002cc8a4e93aab
+# POS2_A_MBM-NEXT: clut 1 at 628 colors 192 load 00000000 crc 32c9299b first 000042b1788962b2
+# POS2_A_MBM-NEXT: clut 2 at 7b0 colors 64 load 00000000 crc cfa4017f first 00004218810e42f9
+# POS2_A_MBM-NEXT: clut 3 at 838 colors 20 load 00000000 crc e3478999 first 000071f272b53a97
+
+# mbmpos -C40001234: bitmaps of 512 bytes or more go to 512-byte boundaries in SDRAM, others get the linear flag
+# RUN: rm -rf %t.pos3 && mkdir -p %t.pos3
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.pos3/a.bmp
+# RUN: cd %t.pos3 && nuon-bmp2mbm -8 -T -M16 a.bmp > %t.pos3/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py some %t.pos3/c.bmp
+# RUN: cd %t.pos3 && nuon-bmp2mbm -16 -M4 c.bmp > %t.pos3/bmp2mbm.txt
+# RUN: cd %t.pos3 && nuon-mbmpos -C40001234 a.MBM > msgs.txt
+# RUN: FileCheck --check-prefix=POS3_MSG --input-file=%t.pos3/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.pos3/a.MBM | FileCheck --check-prefix=POS3_A_MBM %s
+# POS3_MSG:  File      : a.MBM
+# POS3_MSG-NEXT:  Materials : 1
+# POS3_MSG-NEXT:  Bitmaps   : 4
+# POS3_MSG-NEXT:  Cluts     : 4
+# POS3_MSG-NEXT: -------------------------------------------------------------------------------
+# POS3_MSG-NEXT:  Remapping 4 cluts
+# POS3_A_MBM: version 10 textures 1 bitmaps 4 cluts 4 reserved 0 size 2152
+# POS3_A_MBM-NEXT: texture 0 type 23 levels 4 size 32x32
+# POS3_A_MBM-NEXT:   level bitmap 30 clut 5a0
+# POS3_A_MBM-NEXT:   level bitmap 438 clut 628
+# POS3_A_MBM-NEXT:   level bitmap 540 clut 7b0
+# POS3_A_MBM-NEXT:   level bitmap 588 clut 838
+# POS3_A_MBM-NEXT: bitmap 0 at 30 type 23 32x32 load 00000000 bytes 1024 crc 20f9e669 first 050d0d0d0d0d0d0d
+# POS3_A_MBM-NEXT: bitmap 1 at 438 type 23 16x16 load 00000000 bytes 256 crc a9ad8fdc first 316c5a474717189c
+# POS3_A_MBM-NEXT: bitmap 2 at 540 type 23 8x8 load 00000000 bytes 64 crc aee42a48 first 2c2a1703150d2933
+# POS3_A_MBM-NEXT: bitmap 3 at 588 type 23 4x4 load 00000000 bytes 16 crc fa1b812d first 0209010e1007030a
+# POS3_A_MBM-NEXT: clut 0 at 5a0 colors 64 load 40001233 crc 9bb5e6b3 first 00002cc8a4e93aab
+# POS3_A_MBM-NEXT: clut 1 at 628 colors 192 load 400012b2 crc 32c9299b first 000042b1788962b2
+# POS3_A_MBM-NEXT: clut 2 at 7b0 colors 64 load 40001431 crc cfa4017f first 00004218810e42f9
+# POS3_A_MBM-NEXT: clut 3 at 838 colors 20 load 400014b0 crc e3478999 first 000071f272b53a97
+
+# mbmpos -Bffff: bitmaps of 512 bytes or more go to 512-byte boundaries in SDRAM, others get the linear flag
+# RUN: rm -rf %t.pos4 && mkdir -p %t.pos4
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.pos4/a.bmp
+# RUN: cd %t.pos4 && nuon-bmp2mbm -8 -T -M16 a.bmp > %t.pos4/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py some %t.pos4/c.bmp
+# RUN: cd %t.pos4 && nuon-bmp2mbm -16 -M4 c.bmp > %t.pos4/bmp2mbm.txt
+# RUN: cd %t.pos4 && nuon-mbmpos -Bffff a.MBM > msgs.txt
+# RUN: FileCheck --check-prefix=POS4_MSG --input-file=%t.pos4/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.pos4/a.MBM | FileCheck --check-prefix=POS4_A_MBM %s
+# POS4_MSG:  File      : a.MBM
+# POS4_MSG-NEXT:  Materials : 1
+# POS4_MSG-NEXT:  Bitmaps   : 4
+# POS4_MSG-NEXT:  Cluts     : 4
+# POS4_MSG-NEXT: -------------------------------------------------------------------------------
+# POS4_MSG-NEXT:  Remapping 4 bitmaps
+# POS4_A_MBM: version 10 textures 1 bitmaps 4 cluts 4 reserved 0 size 2152
+# POS4_A_MBM-NEXT: texture 0 type 23 levels 4 size 32x32
+# POS4_A_MBM-NEXT:   level bitmap 30 clut 5a0
+# POS4_A_MBM-NEXT:   level bitmap 438 clut 628
+# POS4_A_MBM-NEXT:   level bitmap 540 clut 7b0
+# POS4_A_MBM-NEXT:   level bitmap 588 clut 838
+# POS4_A_MBM-NEXT: bitmap 0 at 30 type 23 32x32 load 00010000 bytes 1024 crc 20f9e669 first 050d0d0d0d0d0d0d
+# POS4_A_MBM-NEXT: bitmap 1 at 438 type 23 16x16 load 20010400 bytes 256 crc a9ad8fdc first 316c5a474717189c
+# POS4_A_MBM-NEXT: bitmap 2 at 540 type 23 8x8 load 20010500 bytes 64 crc aee42a48 first 2c2a1703150d2933
+# POS4_A_MBM-NEXT: bitmap 3 at 588 type 23 4x4 load 20010540 bytes 16 crc fa1b812d first 0209010e1007030a
+# POS4_A_MBM-NEXT: clut 0 at 5a0 colors 64 load 00000000 crc 9bb5e6b3 first 00002cc8a4e93aab
+# POS4_A_MBM-NEXT: clut 1 at 628 colors 192 load 00000000 crc 32c9299b first 000042b1788962b2
+# POS4_A_MBM-NEXT: clut 2 at 7b0 colors 64 load 00000000 crc cfa4017f first 00004218810e42f9
+# POS4_A_MBM-NEXT: clut 3 at 838 colors 20 load 00000000 crc e3478999 first 000071f272b53a97
+
+# mbmpos on a 16-bit texture (no colour tables)
+# RUN: rm -rf %t.pos16 && mkdir -p %t.pos16
+# RUN: %python %S/../Inputs/mkbmp.py some %t.pos16/c.bmp
+# RUN: cd %t.pos16 && nuon-bmp2mbm -16 -M4 c.bmp > %t.pos16/bmp2mbm.txt
+# RUN: cd %t.pos16 && nuon-mbmpos -B40000010 -C0 c > msgs.txt
+# RUN: FileCheck --check-prefix=POS16_MSG --input-file=%t.pos16/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.pos16/c.MBM | FileCheck --check-prefix=POS16_C_MBM %s
+# POS16_MSG:  File      : c.MBM
+# POS16_MSG-NEXT:  Materials : 1
+# POS16_MSG-NEXT:  Bitmaps   : 5
+# POS16_MSG-NEXT:  Cluts     : 0
+# POS16_MSG-NEXT: -------------------------------------------------------------------------------
+# POS16_MSG-NEXT:  Remapping 5 bitmaps
+# POS16_MSG-NEXT:  Remapping 0 cluts
+# POS16_C_MBM: version 10 textures 1 bitmaps 5 cluts 0 reserved 0 size 2816
+# POS16_C_MBM-NEXT: texture 0 type 02 levels 5 size 32x32
+# POS16_C_MBM-NEXT:   level bitmap 38 clut 0
+# POS16_C_MBM-NEXT:   level bitmap 840 clut 0
+# POS16_C_MBM-NEXT:   level bitmap a48 clut 0
+# POS16_C_MBM-NEXT:   level bitmap ad0 clut 0
+# POS16_C_MBM-NEXT:   level bitmap af8 clut 0
+# POS16_C_MBM-NEXT: bitmap 0 at 38 type 02 32x32 load 40000200 bytes 2048 crc 2c2f9200 first fd72c871c871eb23
+# POS16_C_MBM-NEXT: bitmap 1 at 840 type 02 16x16 load 40000a00 bytes 512 crc 49fe2060 first e0f2d52ddde9ce6d
+# POS16_C_MBM-NEXT: bitmap 2 at a48 type 02 8x8 load 60000c00 bytes 128 crc eb57b4a4 first a5acbe0bbdd19df0
+# POS16_C_MBM-NEXT: bitmap 3 at ad0 type 02 4x4 load 60000c80 bytes 32 crc da3a3173 first 89ee79d171af71f1
+# POS16_C_MBM-NEXT: bitmap 4 at af8 type 02 0x0 load 60000ca0 bytes 0 crc 00000000 first 
+
+# mergembm: the texture table is padded to eight bytes
+# RUN: rm -rf %t.merge && mkdir -p %t.merge
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.merge/a.bmp
+# RUN: cd %t.merge && nuon-bmp2mbm -8 -T -M16 a.bmp > %t.merge/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py few %t.merge/b.bmp
+# RUN: cd %t.merge && nuon-bmp2mbm -4 -NM -YCRCB b.bmp > %t.merge/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py some %t.merge/c.bmp
+# RUN: cd %t.merge && nuon-bmp2mbm -16 -M4 c.bmp > %t.merge/bmp2mbm.txt
+# RUN: cd %t.merge && nuon-mergembm '*.MBM' all > msgs.txt
+# RUN: FileCheck --check-prefix=MERGE_MSG --input-file=%t.merge/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.merge/all.MBM | FileCheck --check-prefix=MERGE_ALL_MBM %s
+# MERGE_MSG:  File      : all.MBM
+# MERGE_MSG-NEXT:  Materials : 3
+# MERGE_MSG-NEXT:  Bitmaps   : 10
+# MERGE_MSG-NEXT:  Cluts     : 5
+# MERGE_MSG-NEXT: -------------------------------------------------------------------------------
+# MERGE_MSG-NEXT:  Adding file a.MBM
+# MERGE_MSG-NEXT:  Adding file b.MBM
+# MERGE_MSG-NEXT:  Adding file c.MBM
+# MERGE_ALL_MBM: version 10 textures 3 bitmaps 10 cluts 5 reserved 0 size 5136
+# MERGE_ALL_MBM-NEXT: texture 0 type 23 levels 4 size 32x32
+# MERGE_ALL_MBM-NEXT:   level bitmap 68 clut 1128
+# MERGE_ALL_MBM-NEXT:   level bitmap 470 clut 11b0
+# MERGE_ALL_MBM-NEXT:   level bitmap 578 clut 1338
+# MERGE_ALL_MBM-NEXT:   level bitmap 5c0 clut 13c0
+# MERGE_ALL_MBM-NEXT: texture 1 type 09 levels 1 size 16x16
+# MERGE_ALL_MBM-NEXT:   level bitmap 5d8 clut 13f0
+# MERGE_ALL_MBM-NEXT: texture 2 type 02 levels 5 size 32x32
+# MERGE_ALL_MBM-NEXT:   level bitmap 660 clut 0
+# MERGE_ALL_MBM-NEXT:   level bitmap e68 clut 0
+# MERGE_ALL_MBM-NEXT:   level bitmap 1070 clut 0
+# MERGE_ALL_MBM-NEXT:   level bitmap 10f8 clut 0
+# MERGE_ALL_MBM-NEXT:   level bitmap 1120 clut 0
+# MERGE_ALL_MBM-NEXT: bitmap 0 at 68 type 23 32x32 load 00000000 bytes 1024 crc 20f9e669 first 050d0d0d0d0d0d0d
+# MERGE_ALL_MBM-NEXT: bitmap 1 at 470 type 23 16x16 load 00000000 bytes 256 crc a9ad8fdc first 316c5a474717189c
+# MERGE_ALL_MBM-NEXT: bitmap 2 at 578 type 23 8x8 load 00000000 bytes 64 crc aee42a48 first 2c2a1703150d2933
+# MERGE_ALL_MBM-NEXT: bitmap 3 at 5c0 type 23 4x4 load 00000000 bytes 16 crc fa1b812d first 0209010e1007030a
+# MERGE_ALL_MBM-NEXT: bitmap 4 at 5d8 type 09 16x16 load 00000000 bytes 128 crc af91e3d1 first 8888888888888845
+# MERGE_ALL_MBM-NEXT: bitmap 5 at 660 type 02 32x32 load 00000000 bytes 2048 crc 2c2f9200 first fd72c871c871eb23
+# MERGE_ALL_MBM-NEXT: bitmap 6 at e68 type 02 16x16 load 00000000 bytes 512 crc 49fe2060 first e0f2d52ddde9ce6d
+# MERGE_ALL_MBM-NEXT: bitmap 7 at 1070 type 02 8x8 load 00000000 bytes 128 crc eb57b4a4 first a5acbe0bbdd19df0
+# MERGE_ALL_MBM-NEXT: bitmap 8 at 10f8 type 02 4x4 load 00000000 bytes 32 crc da3a3173 first 89ee79d171af71f1
+# MERGE_ALL_MBM-NEXT: bitmap 9 at 1120 type 02 0x0 load 00000000 bytes 0 crc 00000000 first 
+# MERGE_ALL_MBM-NEXT: clut 0 at 1128 colors 64 load 00000000 crc 9bb5e6b3 first 00002cc8a4e93aab
+# MERGE_ALL_MBM-NEXT: clut 1 at 11b0 colors 192 load 00000000 crc 32c9299b first 000042b1788962b2
+# MERGE_ALL_MBM-NEXT: clut 2 at 1338 colors 64 load 00000000 crc cfa4017f first 00004218810e42f9
+# MERGE_ALL_MBM-NEXT: clut 3 at 13c0 colors 20 load 00000000 crc e3478999 first 000071f272b53a97
+# MERGE_ALL_MBM-NEXT: clut 4 at 13f0 colors 12 load 00000000 crc 14031e28 first 55713ddc90ce92f2
+
+# mergembm: the pattern's extension becomes .MBM
+# RUN: rm -rf %t.mergeext && mkdir -p %t.mergeext
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.mergeext/a.bmp
+# RUN: cd %t.mergeext && nuon-bmp2mbm -8 -T -M16 a.bmp > %t.mergeext/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py few %t.mergeext/b.bmp
+# RUN: cd %t.mergeext && nuon-bmp2mbm -4 -NM -YCRCB b.bmp > %t.mergeext/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py image %t.mergeext/i.bmp
+# RUN: cd %t.mergeext && nuon-bmp2mbm -IMG -16 i.bmp > %t.mergeext/bmp2mbm.txt
+# RUN: cd %t.mergeext && nuon-mergembm '*.MB?' out.mbm > msgs.txt
+# RUN: FileCheck --check-prefix=MERGEEXT_MSG --input-file=%t.mergeext/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.mergeext/out.MBM | FileCheck --check-prefix=MERGEEXT_OUT_MBM %s
+# MERGEEXT_MSG:  File      : out.MBM
+# MERGEEXT_MSG-NEXT:  Materials : 2
+# MERGEEXT_MSG-NEXT:  Bitmaps   : 5
+# MERGEEXT_MSG-NEXT:  Cluts     : 5
+# MERGEEXT_MSG-NEXT: -------------------------------------------------------------------------------
+# MERGEEXT_MSG-NEXT:  Adding file a.MBM
+# MERGEEXT_MSG-NEXT:  Adding file b.MBM
+# MERGEEXT_OUT_MBM: version 10 textures 2 bitmaps 5 cluts 5 reserved 0 size 2336
+# MERGEEXT_OUT_MBM-NEXT: texture 0 type 23 levels 4 size 32x32
+# MERGEEXT_OUT_MBM-NEXT:   level bitmap 40 clut 638
+# MERGEEXT_OUT_MBM-NEXT:   level bitmap 448 clut 6c0
+# MERGEEXT_OUT_MBM-NEXT:   level bitmap 550 clut 848
+# MERGEEXT_OUT_MBM-NEXT:   level bitmap 598 clut 8d0
+# MERGEEXT_OUT_MBM-NEXT: texture 1 type 09 levels 1 size 16x16
+# MERGEEXT_OUT_MBM-NEXT:   level bitmap 5b0 clut 900
+# MERGEEXT_OUT_MBM-NEXT: bitmap 0 at 40 type 23 32x32 load 00000000 bytes 1024 crc 20f9e669 first 050d0d0d0d0d0d0d
+# MERGEEXT_OUT_MBM-NEXT: bitmap 1 at 448 type 23 16x16 load 00000000 bytes 256 crc a9ad8fdc first 316c5a474717189c
+# MERGEEXT_OUT_MBM-NEXT: bitmap 2 at 550 type 23 8x8 load 00000000 bytes 64 crc aee42a48 first 2c2a1703150d2933
+# MERGEEXT_OUT_MBM-NEXT: bitmap 3 at 598 type 23 4x4 load 00000000 bytes 16 crc fa1b812d first 0209010e1007030a
+# MERGEEXT_OUT_MBM-NEXT: bitmap 4 at 5b0 type 09 16x16 load 00000000 bytes 128 crc af91e3d1 first 8888888888888845
+# MERGEEXT_OUT_MBM-NEXT: clut 0 at 638 colors 64 load 00000000 crc 9bb5e6b3 first 00002cc8a4e93aab
+# MERGEEXT_OUT_MBM-NEXT: clut 1 at 6c0 colors 192 load 00000000 crc 32c9299b first 000042b1788962b2
+# MERGEEXT_OUT_MBM-NEXT: clut 2 at 848 colors 64 load 00000000 crc cfa4017f first 00004218810e42f9
+# MERGEEXT_OUT_MBM-NEXT: clut 3 at 8d0 colors 20 load 00000000 crc e3478999 first 000071f272b53a97
+# MERGEEXT_OUT_MBM-NEXT: clut 4 at 900 colors 12 load 00000000 crc 14031e28 first 55713ddc90ce92f2
+
+# mergembm: each file must hold one texture (all.MBM from the merge above has three)
+# RUN: rm -rf %t.mergemulti && mkdir -p %t.mergemulti
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.mergemulti/a.bmp
+# RUN: cd %t.mergemulti && nuon-bmp2mbm -8 -T -M16 a.bmp > %t.mergemulti/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py few %t.mergemulti/m.bmp
+# RUN: cd %t.mergemulti && nuon-bmp2mbm -8 -NM m.bmp > %t.mergemulti/bmp2mbm.txt
+# RUN: cd %t.mergemulti && nuon-mergembm '*.MBM' x > msgs.txt
+# RUN: FileCheck --check-prefix=MERGEMULTI_MSG --input-file=%t.mergemulti/msgs.txt %s
+# MERGEMULTI_MSG:  File      : x.MBM
+# MERGEMULTI_MSG-NEXT:  Materials : 2
+# MERGEMULTI_MSG-NEXT:  Bitmaps   : 5
+# MERGEMULTI_MSG-NEXT:  Cluts     : 5
+# MERGEMULTI_MSG-NEXT: -------------------------------------------------------------------------------
+# MERGEMULTI_MSG-NEXT:  Adding file a.MBM
+# MERGEMULTI_MSG-NEXT:  Adding file m.MBM
+
+# tfn2mbm (tfn-order): the files are merged in the order of the lines
+# RUN: rm -rf %t.tfnorder && mkdir -p %t.tfnorder
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.tfnorder/a.bmp
+# RUN: cd %t.tfnorder && nuon-bmp2mbm -8 -T -M16 a.bmp > %t.tfnorder/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py few %t.tfnorder/b.bmp
+# RUN: cd %t.tfnorder && nuon-bmp2mbm -4 -NM -YCRCB b.bmp > %t.tfnorder/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py some %t.tfnorder/c.bmp
+# RUN: cd %t.tfnorder && nuon-bmp2mbm -16 -M4 c.bmp > %t.tfnorder/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py tfn-order %t.tfnorder/t.TFN
+# RUN: cd %t.tfnorder && nuon-tfn2mbm t > msgs.txt
+# RUN: FileCheck --check-prefix=TFNORDER_MSG --input-file=%t.tfnorder/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.tfnorder/obj.MBM | FileCheck --check-prefix=TFNORDER_OBJ_MBM %s
+# TFNORDER_MSG:  File      : obj.MBM
+# TFNORDER_MSG-NEXT:  Materials : 3
+# TFNORDER_MSG-NEXT:  Bitmaps   : 10
+# TFNORDER_MSG-NEXT:  Cluts     : 5
+# TFNORDER_MSG-NEXT: -------------------------------------------------------------------------------
+# TFNORDER_OBJ_MBM: version 10 textures 3 bitmaps 10 cluts 5 reserved 0 size 5136
+# TFNORDER_OBJ_MBM-NEXT: texture 0 type 02 levels 5 size 32x32
+# TFNORDER_OBJ_MBM-NEXT:   level bitmap 68 clut 0
+# TFNORDER_OBJ_MBM-NEXT:   level bitmap 870 clut 0
+# TFNORDER_OBJ_MBM-NEXT:   level bitmap a78 clut 0
+# TFNORDER_OBJ_MBM-NEXT:   level bitmap b00 clut 0
+# TFNORDER_OBJ_MBM-NEXT:   level bitmap b28 clut 0
+# TFNORDER_OBJ_MBM-NEXT: texture 1 type 23 levels 4 size 32x32
+# TFNORDER_OBJ_MBM-NEXT:   level bitmap b30 clut 1128
+# TFNORDER_OBJ_MBM-NEXT:   level bitmap f38 clut 11b0
+# TFNORDER_OBJ_MBM-NEXT:   level bitmap 1040 clut 1338
+# TFNORDER_OBJ_MBM-NEXT:   level bitmap 1088 clut 13c0
+# TFNORDER_OBJ_MBM-NEXT: texture 2 type 09 levels 1 size 16x16
+# TFNORDER_OBJ_MBM-NEXT:   level bitmap 10a0 clut 13f0
+# TFNORDER_OBJ_MBM-NEXT: bitmap 0 at 68 type 02 32x32 load 00000000 bytes 2048 crc 2c2f9200 first fd72c871c871eb23
+# TFNORDER_OBJ_MBM-NEXT: bitmap 1 at 870 type 02 16x16 load 00000000 bytes 512 crc 49fe2060 first e0f2d52ddde9ce6d
+# TFNORDER_OBJ_MBM-NEXT: bitmap 2 at a78 type 02 8x8 load 00000000 bytes 128 crc eb57b4a4 first a5acbe0bbdd19df0
+# TFNORDER_OBJ_MBM-NEXT: bitmap 3 at b00 type 02 4x4 load 00000000 bytes 32 crc da3a3173 first 89ee79d171af71f1
+# TFNORDER_OBJ_MBM-NEXT: bitmap 4 at b28 type 02 0x0 load 00000000 bytes 0 crc 00000000 first 
+# TFNORDER_OBJ_MBM-NEXT: bitmap 5 at b30 type 23 32x32 load 00000000 bytes 1024 crc 20f9e669 first 050d0d0d0d0d0d0d
+# TFNORDER_OBJ_MBM-NEXT: bitmap 6 at f38 type 23 16x16 load 00000000 bytes 256 crc a9ad8fdc first 316c5a474717189c
+# TFNORDER_OBJ_MBM-NEXT: bitmap 7 at 1040 type 23 8x8 load 00000000 bytes 64 crc aee42a48 first 2c2a1703150d2933
+# TFNORDER_OBJ_MBM-NEXT: bitmap 8 at 1088 type 23 4x4 load 00000000 bytes 16 crc fa1b812d first 0209010e1007030a
+# TFNORDER_OBJ_MBM-NEXT: bitmap 9 at 10a0 type 09 16x16 load 00000000 bytes 128 crc af91e3d1 first 8888888888888845
+# TFNORDER_OBJ_MBM-NEXT: clut 0 at 1128 colors 64 load 00000000 crc 9bb5e6b3 first 00002cc8a4e93aab
+# TFNORDER_OBJ_MBM-NEXT: clut 1 at 11b0 colors 192 load 00000000 crc 32c9299b first 000042b1788962b2
+# TFNORDER_OBJ_MBM-NEXT: clut 2 at 1338 colors 64 load 00000000 crc cfa4017f first 00004218810e42f9
+# TFNORDER_OBJ_MBM-NEXT: clut 3 at 13c0 colors 20 load 00000000 crc e3478999 first 000071f272b53a97
+# TFNORDER_OBJ_MBM-NEXT: clut 4 at 13f0 colors 12 load 00000000 crc 14031e28 first 55713ddc90ce92f2
+
+# tfn2mbm (tfn-short): the files are merged in the order of the lines
+# RUN: rm -rf %t.tfnshort && mkdir -p %t.tfnshort
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.tfnshort/a.bmp
+# RUN: cd %t.tfnshort && nuon-bmp2mbm -8 -T -M16 a.bmp > %t.tfnshort/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py few %t.tfnshort/b.bmp
+# RUN: cd %t.tfnshort && nuon-bmp2mbm -4 -NM -YCRCB b.bmp > %t.tfnshort/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py some %t.tfnshort/c.bmp
+# RUN: cd %t.tfnshort && nuon-bmp2mbm -16 -M4 c.bmp > %t.tfnshort/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py tfn-short %t.tfnshort/t.TFN
+# RUN: cd %t.tfnshort && nuon-tfn2mbm t > msgs.txt
+# RUN: FileCheck --check-prefix=TFNSHORT_MSG --input-file=%t.tfnshort/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.tfnshort/short.MBM | FileCheck --check-prefix=TFNSHORT_SHORT_MBM %s
+# TFNSHORT_MSG:  File      : short.MBM
+# TFNSHORT_MSG-NEXT:  Materials : 3
+# TFNSHORT_MSG-NEXT:  Bitmaps   : 6
+# TFNSHORT_MSG-NEXT:  Cluts     : 6
+# TFNSHORT_MSG-NEXT: -------------------------------------------------------------------------------
+# TFNSHORT_SHORT_MBM: version 10 textures 3 bitmaps 6 cluts 6 reserved 0 size 2512
+# TFNSHORT_SHORT_MBM-NEXT: texture 0 type 23 levels 4 size 32x32
+# TFNSHORT_SHORT_MBM-NEXT:   level bitmap 48 clut 6c8
+# TFNSHORT_SHORT_MBM-NEXT:   level bitmap 450 clut 750
+# TFNSHORT_SHORT_MBM-NEXT:   level bitmap 558 clut 8d8
+# TFNSHORT_SHORT_MBM-NEXT:   level bitmap 5a0 clut 960
+# TFNSHORT_SHORT_MBM-NEXT: texture 1 type 09 levels 1 size 16x16
+# TFNSHORT_SHORT_MBM-NEXT:   level bitmap 5b8 clut 990
+# TFNSHORT_SHORT_MBM-NEXT: texture 2 type 09 levels 1 size 16x16
+# TFNSHORT_SHORT_MBM-NEXT:   level bitmap 640 clut 9b0
+# TFNSHORT_SHORT_MBM-NEXT: bitmap 0 at 48 type 23 32x32 load 00000000 bytes 1024 crc 20f9e669 first 050d0d0d0d0d0d0d
+# TFNSHORT_SHORT_MBM-NEXT: bitmap 1 at 450 type 23 16x16 load 00000000 bytes 256 crc a9ad8fdc first 316c5a474717189c
+# TFNSHORT_SHORT_MBM-NEXT: bitmap 2 at 558 type 23 8x8 load 00000000 bytes 64 crc aee42a48 first 2c2a1703150d2933
+# TFNSHORT_SHORT_MBM-NEXT: bitmap 3 at 5a0 type 23 4x4 load 00000000 bytes 16 crc fa1b812d first 0209010e1007030a
+# TFNSHORT_SHORT_MBM-NEXT: bitmap 4 at 5b8 type 09 16x16 load 00000000 bytes 128 crc af91e3d1 first 8888888888888845
+# TFNSHORT_SHORT_MBM-NEXT: bitmap 5 at 640 type 09 16x16 load 00000000 bytes 128 crc af91e3d1 first 8888888888888845
+# TFNSHORT_SHORT_MBM-NEXT: clut 0 at 6c8 colors 64 load 00000000 crc 9bb5e6b3 first 00002cc8a4e93aab
+# TFNSHORT_SHORT_MBM-NEXT: clut 1 at 750 colors 192 load 00000000 crc 32c9299b first 000042b1788962b2
+# TFNSHORT_SHORT_MBM-NEXT: clut 2 at 8d8 colors 64 load 00000000 crc cfa4017f first 00004218810e42f9
+# TFNSHORT_SHORT_MBM-NEXT: clut 3 at 960 colors 20 load 00000000 crc e3478999 first 000071f272b53a97
+# TFNSHORT_SHORT_MBM-NEXT: clut 4 at 990 colors 12 load 00000000 crc 14031e28 first 55713ddc90ce92f2
+# TFNSHORT_SHORT_MBM-NEXT: clut 5 at 9b0 colors 12 load 00000000 crc 14031e28 first 55713ddc90ce92f2
+
+# tfn2mbm (tfn-missing): the files are merged in the order of the lines
+# RUN: rm -rf %t.tfnmissing && mkdir -p %t.tfnmissing
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.tfnmissing/a.bmp
+# RUN: cd %t.tfnmissing && nuon-bmp2mbm -8 -T -M16 a.bmp > %t.tfnmissing/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py few %t.tfnmissing/b.bmp
+# RUN: cd %t.tfnmissing && nuon-bmp2mbm -4 -NM -YCRCB b.bmp > %t.tfnmissing/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py some %t.tfnmissing/c.bmp
+# RUN: cd %t.tfnmissing && nuon-bmp2mbm -16 -M4 c.bmp > %t.tfnmissing/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py tfn-missing %t.tfnmissing/t.TFN
+# RUN: cd %t.tfnmissing && not nuon-tfn2mbm t > msgs.txt
+# RUN: FileCheck --check-prefix=TFNMISSING_MSG --input-file=%t.tfnmissing/msgs.txt %s
+# TFNMISSING_MSG: -Error: File nope.MBM (id:1) not found!
+
+# tfn2mbm (tfn-nofile): the files are merged in the order of the lines
+# RUN: rm -rf %t.tfnnofile && mkdir -p %t.tfnnofile
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.tfnnofile/a.bmp
+# RUN: cd %t.tfnnofile && nuon-bmp2mbm -8 -T -M16 a.bmp > %t.tfnnofile/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py few %t.tfnnofile/b.bmp
+# RUN: cd %t.tfnnofile && nuon-bmp2mbm -4 -NM -YCRCB b.bmp > %t.tfnnofile/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py some %t.tfnnofile/c.bmp
+# RUN: cd %t.tfnnofile && nuon-bmp2mbm -16 -M4 c.bmp > %t.tfnnofile/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py tfn-nofile %t.tfnnofile/t.TFN
+# RUN: cd %t.tfnnofile && not nuon-tfn2mbm t > msgs.txt
+# RUN: FileCheck --check-prefix=TFNNOFILE_MSG --input-file=%t.tfnnofile/msgs.txt %s
+# TFNNOFILE_MSG: -Error : Incorrect TFN file!

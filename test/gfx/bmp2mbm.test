@@ -1,0 +1,451 @@
+# nuon-bmp2mbm against cases whose expected output came from the SDK's
+# BMP2MBM 0.26: Inputs/mkbmp.py makes the input files, Inputs/mbmdump.py
+# summarises the output.
+
+# 8-bit quantization of 1000 colours (Wu, with x87 rounding)
+# RUN: rm -rf %t.q8 && mkdir -p %t.q8
+# RUN: %python %S/../Inputs/mkbmp.py many %t.q8/a.bmp
+# RUN: cd %t.q8 && nuon-bmp2mbm -8 -NM a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=Q8_MSG --input-file=%t.q8/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.q8/a.MBM | FileCheck --check-prefix=Q8_A_MBM %s
+# Q8_MSG: Reading file a.BMP
+# Q8_MSG-NEXT: Input mode : 24 bit
+# Q8_MSG-NEXT: Output mode : 8 bit (GRB)
+# Q8_A_MBM: version 10 textures 1 bitmaps 1 cluts 1 reserved 0 size 1576
+# Q8_A_MBM-NEXT: texture 0 type 03 levels 1 size 32x32
+# Q8_A_MBM-NEXT:   level bitmap 18 clut 420
+# Q8_A_MBM-NEXT: bitmap 0 at 18 type 03 32x32 load 00000000 bytes 1024 crc df466557 first 07e8a90daacdd3e8
+# Q8_A_MBM-NEXT: clut 0 at 420 colors 256 load 00000000 crc 64b22885 first 3c431c9194b10aa2
+
+# The same in YCrCb
+# RUN: rm -rf %t.q8ycc && mkdir -p %t.q8ycc
+# RUN: %python %S/../Inputs/mkbmp.py many %t.q8ycc/a.bmp
+# RUN: cd %t.q8ycc && nuon-bmp2mbm -8 -NM -YCRCB a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=Q8YCC_MSG --input-file=%t.q8ycc/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.q8ycc/a.MBM | FileCheck --check-prefix=Q8YCC_A_MBM %s
+# Q8YCC_MSG: Reading file a.BMP
+# Q8YCC_MSG-NEXT: Input mode : 24 bit
+# Q8YCC_MSG-NEXT: Output mode : 8 bit (YCrCb)
+# Q8YCC_A_MBM: version 10 textures 1 bitmaps 1 cluts 1 reserved 0 size 1576
+# Q8YCC_A_MBM-NEXT: texture 0 type 0b levels 1 size 32x32
+# Q8YCC_A_MBM-NEXT:   level bitmap 18 clut 420
+# Q8YCC_A_MBM-NEXT: bitmap 0 at 18 type 0b 32x32 load 00000000 bytes 1024 crc df466557 first 07e8a90daacdd3e8
+# Q8YCC_A_MBM-NEXT: clut 0 at 420 colors 256 load 00000000 crc 10899fa5 first 35cf36167551432e
+
+# 4-bit quantization with mip-maps down to 16 pixels
+# RUN: rm -rf %t.q4 && mkdir -p %t.q4
+# RUN: %python %S/../Inputs/mkbmp.py big %t.q4/a.bmp
+# RUN: cd %t.q4 && nuon-bmp2mbm -4 -M16 a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=Q4_MSG --input-file=%t.q4/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.q4/a.MBM | FileCheck --check-prefix=Q4_A_MBM %s
+# Q4_MSG: Reading file a.BMP
+# Q4_MSG-NEXT: Input mode : 24 bit
+# Q4_MSG-NEXT: Output mode : 4 bit (GRB)
+# Q4_A_MBM: version 10 textures 1 bitmaps 5 cluts 5 reserved 0 size 3016
+# Q4_A_MBM-NEXT: texture 0 type 01 levels 5 size 64x64
+# Q4_A_MBM-NEXT:   level bitmap 38 clut b08
+# Q4_A_MBM-NEXT:   level bitmap 840 clut b30
+# Q4_A_MBM-NEXT:   level bitmap a48 clut b58
+# Q4_A_MBM-NEXT:   level bitmap ad0 clut b80
+# Q4_A_MBM-NEXT:   level bitmap af8 clut ba8
+# Q4_A_MBM-NEXT: bitmap 0 at 38 type 01 64x64 load 00000000 bytes 2048 crc 741177a3 first 162be6611f8842cf
+# Q4_A_MBM-NEXT: bitmap 1 at 840 type 01 32x32 load 00000000 bytes 512 crc 7928dd00 first d34f9412985f93f3
+# Q4_A_MBM-NEXT: bitmap 2 at a48 type 01 16x16 load 00000000 bytes 128 crc ae1a27c2 first 938e7f44986a5d6b
+# Q4_A_MBM-NEXT: bitmap 3 at ad0 type 01 8x8 load 00000000 bytes 32 crc 4a51cee1 first 34fa9dae345dd160
+# Q4_A_MBM-NEXT: bitmap 4 at af8 type 01 4x4 load 00000000 bytes 8 crc 7aebf563 first 6728559018237470
+# Q4_A_MBM-NEXT: clut 0 at b08 colors 16 load 00000000 crc 70992c8a first 3ce4a128c0983e87
+# Q4_A_MBM-NEXT: clut 1 at b30 colors 16 load 00000000 crc 7b2e4c22 first 458ba12ca1346591
+# Q4_A_MBM-NEXT: clut 2 at b58 colors 16 load 00000000 crc b6fa0850 first 59cd89af862d722e
+# Q4_A_MBM-NEXT: clut 3 at b80 colors 16 load 00000000 crc bf208a7f first 6dee7a2e89af7a30
+# Q4_A_MBM-NEXT: clut 4 at ba8 colors 12 load 00000000 crc 4bd4d055 first 81f0762f860f820f
+
+# ADAPT: 100 colours take 8 bits; default mip-maps (64 pixels)
+# RUN: rm -rf %t.adapt8 && mkdir -p %t.adapt8
+# RUN: %python %S/../Inputs/mkbmp.py some %t.adapt8/a.bmp
+# RUN: cd %t.adapt8 && nuon-bmp2mbm a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=ADAPT8_MSG --input-file=%t.adapt8/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.adapt8/a.MBM | FileCheck --check-prefix=ADAPT8_A_MBM %s
+# ADAPT8_MSG: Reading file a.BMP
+# ADAPT8_MSG-NEXT: Input mode : 24 bit
+# ADAPT8_MSG-NEXT: Output mode : 8 bit (GRB)
+# ADAPT8_A_MBM: version 10 textures 1 bitmaps 3 cluts 3 reserved 0 size 2192
+# ADAPT8_A_MBM-NEXT: texture 0 type 03 levels 3 size 32x32
+# ADAPT8_A_MBM-NEXT:   level bitmap 28 clut 580
+# ADAPT8_A_MBM-NEXT:   level bitmap 430 clut 648
+# ADAPT8_A_MBM-NEXT:   level bitmap 538 clut 810
+# ADAPT8_A_MBM-NEXT: bitmap 0 at 28 type 03 32x32 load 00000000 bytes 1024 crc 9735ef6a first 1d07075454545454
+# ADAPT8_A_MBM-NEXT: bitmap 1 at 430 type 03 16x16 load 00000000 bytes 256 crc 1a05d9fb first 090c6583d59b43b8
+# ADAPT8_A_MBM-NEXT: bitmap 2 at 538 type 03 8x8 load 00000000 bytes 64 crc f09fe49f first 19122407202b3204
+# ADAPT8_A_MBM-NEXT: clut 0 at 580 colors 96 load 00000000 crc 9e074a99 first 08219c267cf3382e
+# ADAPT8_A_MBM-NEXT: clut 1 at 648 colors 224 load 00000000 crc fba020d3 first 2c6c9d2545f27d32
+# ADAPT8_A_MBM-NEXT: clut 2 at 810 colors 60 load 00000000 crc 52f3fa79 first 55a88da839938192
+
+# ADAPT: 10 colours take 4 bits
+# RUN: rm -rf %t.adapt4 && mkdir -p %t.adapt4
+# RUN: %python %S/../Inputs/mkbmp.py few %t.adapt4/a.bmp
+# RUN: cd %t.adapt4 && nuon-bmp2mbm -ycrcb a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=ADAPT4_MSG --input-file=%t.adapt4/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.adapt4/a.MBM | FileCheck --check-prefix=ADAPT4_A_MBM %s
+# ADAPT4_MSG: Reading file a.BMP
+# ADAPT4_MSG-NEXT: Input mode : 24 bit
+# ADAPT4_MSG-NEXT: Output mode : 4 bit (YCrCb)
+# ADAPT4_A_MBM: version 10 textures 1 bitmaps 2 cluts 2 reserved 0 size 280
+# ADAPT4_A_MBM-NEXT: texture 0 type 09 levels 2 size 16x16
+# ADAPT4_A_MBM-NEXT:   level bitmap 20 clut d0
+# ADAPT4_A_MBM-NEXT:   level bitmap a8 clut f0
+# ADAPT4_A_MBM-NEXT: bitmap 0 at 20 type 09 16x16 load 00000000 bytes 128 crc af91e3d1 first 8888888888888845
+# ADAPT4_A_MBM-NEXT: bitmap 1 at a8 type 09 8x8 load 00000000 bytes 32 crc ac8b024b first d7779995ba4bb0aa
+# ADAPT4_A_MBM-NEXT: clut 0 at d0 colors 12 load 00000000 crc 14031e28 first 55713ddc90ce92f2
+# ADAPT4_A_MBM-NEXT: clut 1 at f0 colors 16 load 00000000 crc b719a860 first 61b0852c8a6f718b
+
+# ADAPT: 1000 colours take 16 bits
+# RUN: rm -rf %t.adapt16 && mkdir -p %t.adapt16
+# RUN: %python %S/../Inputs/mkbmp.py many %t.adapt16/a.bmp
+# RUN: cd %t.adapt16 && nuon-bmp2mbm a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=ADAPT16_MSG --input-file=%t.adapt16/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.adapt16/a.MBM | FileCheck --check-prefix=ADAPT16_A_MBM %s
+# ADAPT16_MSG: Reading file a.BMP
+# ADAPT16_MSG-NEXT: Input mode : 24 bit
+# ADAPT16_MSG-NEXT: Output mode : 16 bit (GRB)
+# ADAPT16_A_MBM: version 10 textures 1 bitmaps 3 cluts 0 reserved 0 size 2752
+# ADAPT16_A_MBM-NEXT: texture 0 type 02 levels 3 size 32x32
+# ADAPT16_A_MBM-NEXT:   level bitmap 28 clut 0
+# ADAPT16_A_MBM-NEXT:   level bitmap 830 clut 0
+# ADAPT16_A_MBM-NEXT:   level bitmap a38 clut 0
+# ADAPT16_A_MBM-NEXT: bitmap 0 at 28 type 02 32x32 load 00000000 bytes 2048 crc f67d7013 first a041749c5e1ec838
+# ADAPT16_A_MBM-NEXT: bitmap 1 at 830 type 02 16x16 load 00000000 bytes 512 crc 3c91d516 first 8db2a9b8226dc0f5
+# ADAPT16_A_MBM-NEXT: bitmap 2 at a38 type 02 8x8 load 00000000 bytes 128 crc d9d44824 first 89d17def5af3b653
+
+# A 64x64 texture is too big for 16 or 8 bits
+# RUN: rm -rf %t.reduce && mkdir -p %t.reduce
+# RUN: %python %S/../Inputs/mkbmp.py big %t.reduce/a.bmp
+# RUN: cd %t.reduce && nuon-bmp2mbm -16 a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=REDUCE_MSG --input-file=%t.reduce/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.reduce/a.MBM | FileCheck --check-prefix=REDUCE_A_MBM %s
+# REDUCE_MSG: Reading file a.BMP
+# REDUCE_MSG-NEXT: Input mode : 24 bit
+# REDUCE_MSG-NEXT: Output mode : 4 bit (GRB)
+# REDUCE_A_MBM: version 10 textures 1 bitmaps 4 cluts 4 reserved 0 size 2960
+# REDUCE_A_MBM-NEXT: texture 0 type 01 levels 4 size 64x64
+# REDUCE_A_MBM-NEXT:   level bitmap 30 clut af0
+# REDUCE_A_MBM-NEXT:   level bitmap 838 clut b18
+# REDUCE_A_MBM-NEXT:   level bitmap a40 clut b40
+# REDUCE_A_MBM-NEXT:   level bitmap ac8 clut b68
+# REDUCE_A_MBM-NEXT: bitmap 0 at 30 type 01 64x64 load 00000000 bytes 2048 crc 741177a3 first 162be6611f8842cf
+# REDUCE_A_MBM-NEXT: bitmap 1 at 838 type 01 32x32 load 00000000 bytes 512 crc 7928dd00 first d34f9412985f93f3
+# REDUCE_A_MBM-NEXT: bitmap 2 at a40 type 01 16x16 load 00000000 bytes 128 crc ae1a27c2 first 938e7f44986a5d6b
+# REDUCE_A_MBM-NEXT: bitmap 3 at ac8 type 01 8x8 load 00000000 bytes 32 crc 4a51cee1 first 34fa9dae345dd160
+# REDUCE_A_MBM-NEXT: clut 0 at af0 colors 16 load 00000000 crc 70992c8a first 3ce4a128c0983e87
+# REDUCE_A_MBM-NEXT: clut 1 at b18 colors 16 load 00000000 crc 7b2e4c22 first 458ba12ca1346591
+# REDUCE_A_MBM-NEXT: clut 2 at b40 colors 16 load 00000000 crc b6fa0850 first 59cd89af862d722e
+# REDUCE_A_MBM-NEXT: clut 3 at b68 colors 16 load 00000000 crc bf208a7f first 6dee7a2e89af7a30
+
+# 16-bit transparency, with transparent mip-map pixels
+# RUN: rm -rf %t.t16 && mkdir -p %t.t16
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.t16/a.bmp
+# RUN: cd %t.t16 && nuon-bmp2mbm -16 -T -M16 a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=T16_MSG --input-file=%t.t16/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.t16/a.MBM | FileCheck --check-prefix=T16_A_MBM %s
+# T16_MSG: Reading file a.BMP
+# T16_MSG-NEXT: Input mode : 24 bit
+# T16_MSG-NEXT: Output mode : 16 bit (GRB) Transparent color: (0,0,0)
+# T16_A_MBM: version 10 textures 1 bitmaps 4 cluts 0 reserved 0 size 2800
+# T16_A_MBM-NEXT: texture 0 type 22 levels 4 size 32x32
+# T16_A_MBM-NEXT:   level bitmap 30 clut 0
+# T16_A_MBM-NEXT:   level bitmap 838 clut 0
+# T16_A_MBM-NEXT:   level bitmap a40 clut 0
+# T16_A_MBM-NEXT:   level bitmap ac8 clut 0
+# T16_A_MBM-NEXT: bitmap 0 at 30 type 22 32x32 load 00000000 bytes 2048 crc 44188b03 first 03ff027b027b027b
+# T16_A_MBM-NEXT: bitmap 1 at 838 type 22 16x16 load 00000000 bytes 512 crc 34262239 first 75f575943a79033d
+# T16_A_MBM-NEXT: bitmap 2 at a40 type 22 8x8 load 00000000 bytes 128 crc 630b43b7 first 66367eda3b3b42f9
+# T16_A_MBM-NEXT: bitmap 3 at ac8 type 22 4x4 load 00000000 bytes 32 crc df9e7b8e first 72b54f1671f27234
+
+# At 16 bits the transparent colour is black whatever -T says
+# RUN: rm -rf %t.t16ycc && mkdir -p %t.t16ycc
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.t16ycc/a.bmp
+# RUN: cd %t.t16ycc && nuon-bmp2mbm -16 -T255,0,255 -YCRCB -NM a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=T16YCC_MSG --input-file=%t.t16ycc/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.t16ycc/a.MBM | FileCheck --check-prefix=T16YCC_A_MBM %s
+# T16YCC_MSG: Reading file a.BMP
+# T16YCC_MSG-NEXT: Input mode : 24 bit
+# T16YCC_MSG-NEXT: Output mode : 16 bit (YCrCb) Transparent color: (0,0,0)
+# T16YCC_A_MBM: version 10 textures 1 bitmaps 1 cluts 0 reserved 0 size 2080
+# T16YCC_A_MBM-NEXT: texture 0 type 2a levels 1 size 32x32
+# T16YCC_A_MBM-NEXT:   level bitmap 18 clut 0
+# T16YCC_A_MBM-NEXT: bitmap 0 at 18 type 2a 32x32 load 00000000 bytes 2048 crc e1381c0b first 6f994ed94ed94ed9
+
+# 8-bit transparency: index 0, Wu's first box moves to the end
+# RUN: rm -rf %t.t8 && mkdir -p %t.t8
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.t8/a.bmp
+# RUN: cd %t.t8 && nuon-bmp2mbm -8 -T255,0,255 -M16 a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=T8_MSG --input-file=%t.t8/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.t8/a.MBM | FileCheck --check-prefix=T8_A_MBM %s
+# T8_MSG: Reading file a.BMP
+# T8_MSG-NEXT: Input mode : 24 bit
+# T8_MSG-NEXT: Output mode : 8 bit (GRB) Transparent color: (255,0,255)
+# T8_A_MBM: version 10 textures 1 bitmaps 4 cluts 4 reserved 0 size 2152
+# T8_A_MBM-NEXT: texture 0 type 23 levels 4 size 32x32
+# T8_A_MBM-NEXT:   level bitmap 30 clut 5a0
+# T8_A_MBM-NEXT:   level bitmap 438 clut 628
+# T8_A_MBM-NEXT:   level bitmap 540 clut 7b0
+# T8_A_MBM-NEXT:   level bitmap 588 clut 838
+# T8_A_MBM-NEXT: bitmap 0 at 30 type 23 32x32 load 00000000 bytes 1024 crc 84a37a87 first 0038383838383838
+# T8_A_MBM-NEXT: bitmap 1 at 438 type 23 16x16 load 00000000 bytes 256 crc f7bf297d first 2095828e8e494827
+# T8_A_MBM-NEXT: bitmap 2 at 540 type 23 8x8 load 00000000 bytes 64 crc 7528f23b first 05302d341c280c27
+# T8_A_MBM-NEXT: bitmap 3 at 588 type 23 4x4 load 00000000 bytes 16 crc 85ca9b3f first 0e0d0f0a10040908
+# T8_A_MBM-NEXT: clut 0 at 5a0 colors 64 load 00000000 crc 2be52090 first 03ff2cc87889bcf7
+# T8_A_MBM-NEXT: clut 1 at 628 colors 192 load 00000000 crc cc0e81ec first 03ff118d9d660cce
+# T8_A_MBM-NEXT: clut 2 at 7b0 colors 64 load 00000000 crc 4a7f79bb first 03ff2d94858c6891
+# T8_A_MBM-NEXT: clut 3 at 838 colors 20 load 00000000 crc a9a524eb first 03ff69cf753045ee
+
+# -CA: index 0 is the mean of the quantized colours
+# RUN: rm -rf %t.t8ca && mkdir -p %t.t8ca
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.t8ca/a.bmp
+# RUN: cd %t.t8ca && nuon-bmp2mbm -8 -T -CA -M16 a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=T8CA_MSG --input-file=%t.t8ca/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.t8ca/a.MBM | FileCheck --check-prefix=T8CA_A_MBM %s
+# T8CA_MSG: Reading file a.BMP
+# T8CA_MSG-NEXT: Input mode : 24 bit
+# T8CA_MSG-NEXT: Output mode : 8 bit (GRB) Transparent color: (0,0,0)
+# T8CA_A_MBM: version 10 textures 1 bitmaps 4 cluts 4 reserved 0 size 2152
+# T8CA_A_MBM-NEXT: texture 0 type 23 levels 4 size 32x32
+# T8CA_A_MBM-NEXT:   level bitmap 30 clut 5a0
+# T8CA_A_MBM-NEXT:   level bitmap 438 clut 628
+# T8CA_A_MBM-NEXT:   level bitmap 540 clut 7b0
+# T8CA_A_MBM-NEXT:   level bitmap 588 clut 838
+# T8CA_A_MBM-NEXT: bitmap 0 at 30 type 23 32x32 load 00000000 bytes 1024 crc 20f9e669 first 050d0d0d0d0d0d0d
+# T8CA_A_MBM-NEXT: bitmap 1 at 438 type 23 16x16 load 00000000 bytes 256 crc a9ad8fdc first 316c5a474717189c
+# T8CA_A_MBM-NEXT: bitmap 2 at 540 type 23 8x8 load 00000000 bytes 64 crc aee42a48 first 2c2a1703150d2933
+# T8CA_A_MBM-NEXT: bitmap 3 at 588 type 23 4x4 load 00000000 bytes 16 crc fa1b812d first 0209010e1007030a
+# T8CA_A_MBM-NEXT: clut 0 at 5a0 colors 64 load 00000000 crc 1a396ae1 first 7a322cc8a4e93aab
+# T8CA_A_MBM-NEXT: clut 1 at 628 colors 192 load 00000000 crc 06b43c38 first 627542b1788962b2
+# T8CA_A_MBM-NEXT: clut 2 at 7b0 colors 64 load 00000000 crc 5ca68fe2 first 5e754218810e42f9
+# T8CA_A_MBM-NEXT: clut 3 at 838 colors 20 load 00000000 crc b8884403 first 5a7571f272b53a97
+
+# -CM: the most used entry in the first bytes of each level
+# RUN: rm -rf %t.t4cm && mkdir -p %t.t4cm
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.t4cm/a.bmp
+# RUN: cd %t.t4cm && nuon-bmp2mbm -4 -T -CM -M16 a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=T4CM_MSG --input-file=%t.t4cm/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.t4cm/a.MBM | FileCheck --check-prefix=T4CM_A_MBM %s
+# T4CM_MSG: Reading file a.BMP
+# T4CM_MSG-NEXT: Input mode : 24 bit
+# T4CM_MSG-NEXT: Output mode : 4 bit (GRB) Transparent color: (0,0,0)
+# T4CM_A_MBM: version 10 textures 1 bitmaps 4 cluts 4 reserved 0 size 920
+# T4CM_A_MBM-NEXT: texture 0 type 21 levels 4 size 32x32
+# T4CM_A_MBM-NEXT:   level bitmap 30 clut 2f8
+# T4CM_A_MBM-NEXT:   level bitmap 238 clut 320
+# T4CM_A_MBM-NEXT:   level bitmap 2c0 clut 348
+# T4CM_A_MBM-NEXT:   level bitmap 2e8 clut 370
+# T4CM_A_MBM-NEXT: bitmap 0 at 30 type 21 32x32 load 00000000 bytes 512 crc 0b38523c first 5ddddddddd111000
+# T4CM_A_MBM-NEXT: bitmap 1 at 238 type 21 16x16 load 00000000 bytes 128 crc ff460eca first 884bb1bba9296b46
+# T4CM_A_MBM-NEXT: bitmap 2 at 2c0 type 21 8x8 load 00000000 bytes 32 crc f1d86803 first 68332d1bbaab1cc5
+# T4CM_A_MBM-NEXT: bitmap 3 at 2e8 type 21 4x4 load 00000000 bytes 8 crc c1cc1144 first 291ef73a4c7d6b85
+# T4CM_A_MBM-NEXT: clut 0 at 2f8 colors 16 load 00000000 crc 48c6ae35 first 03ff2d8bd8ac4bad
+# T4CM_A_MBM-NEXT: clut 1 at 320 colors 16 load 00000000 crc bc10b9f0 first 6f3c3316994b6b12
+# T4CM_A_MBM-NEXT: clut 2 at 348 colors 16 load 00000000 crc 90f3fd03 first 4ed44a98796f3f3b
+# T4CM_A_MBM-NEXT: clut 3 at 370 colors 16 load 00000000 crc 0c8af470 first 4e5071f272b53a97
+
+# -CS sets index 0; -F flips the image
+# RUN: rm -rf %t.t8cs && mkdir -p %t.t8cs
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.t8cs/a.bmp
+# RUN: cd %t.t8cs && nuon-bmp2mbm -8 -T -CS10,20,30 -NM -F a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=T8CS_MSG --input-file=%t.t8cs/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.t8cs/a.MBM | FileCheck --check-prefix=T8CS_A_MBM %s
+# T8CS_MSG: Reading file a.BMP
+# T8CS_MSG-NEXT: Input mode : 24 bit
+# T8CS_MSG-NEXT: Output mode : 8 bit (GRB) Transparent color: (0,0,0)
+# T8CS_A_MBM: version 10 textures 1 bitmaps 1 cluts 1 reserved 0 size 1192
+# T8CS_A_MBM-NEXT: texture 0 type 23 levels 1 size 32x32
+# T8CS_A_MBM-NEXT:   level bitmap 18 clut 420
+# T8CS_A_MBM-NEXT: bitmap 0 at 18 type 23 32x32 load 00000000 bytes 1024 crc ae206619 first 0505050500000005
+# T8CS_A_MBM-NEXT: clut 0 at 420 colors 64 load 00000000 crc df8f9b88 first 14242cc8a4e93aab
+
+# A transparent colour that is not in the image changes nothing
+# RUN: rm -rf %t.tabsent && mkdir -p %t.tabsent
+# RUN: %python %S/../Inputs/mkbmp.py few %t.tabsent/a.bmp
+# RUN: cd %t.tabsent && nuon-bmp2mbm -8 -T1,2,3 -NM a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=TABSENT_MSG --input-file=%t.tabsent/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.tabsent/a.MBM | FileCheck --check-prefix=TABSENT_A_MBM %s
+# TABSENT_MSG: Reading file a.BMP
+# TABSENT_MSG-NEXT: Input mode : 24 bit
+# TABSENT_MSG-NEXT: Output mode : 8 bit (GRB)
+# TABSENT_A_MBM: version 10 textures 1 bitmaps 1 cluts 1 reserved 0 size 320
+# TABSENT_A_MBM-NEXT: texture 0 type 03 levels 1 size 16x16
+# TABSENT_A_MBM-NEXT:   level bitmap 18 clut 120
+# TABSENT_A_MBM-NEXT: bitmap 0 at 18 type 03 16x16 load 00000000 bytes 256 crc b3433f83 first 0808080808080808
+# TABSENT_A_MBM-NEXT: clut 0 at 120 colors 12 load 00000000 crc b9539979 first 6c2c1c7fdc6d67d6
+
+# Levels lower than four pixels have no pixels
+# RUN: rm -rf %t.wide && mkdir -p %t.wide
+# RUN: %python %S/../Inputs/mkbmp.py wide %t.wide/a.bmp
+# RUN: cd %t.wide && nuon-bmp2mbm -16 a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=WIDE_MSG --input-file=%t.wide/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.wide/a.MBM | FileCheck --check-prefix=WIDE_A_MBM %s
+# WIDE_MSG: Reading file a.BMP
+# WIDE_MSG-NEXT: Input mode : 24 bit
+# WIDE_MSG-NEXT: Output mode : 8 bit (GRB)
+# WIDE_A_MBM: version 10 textures 1 bitmaps 3 cluts 3 reserved 0 size 3248
+# WIDE_A_MBM-NEXT: texture 0 type 03 levels 3 size 256x8
+# WIDE_A_MBM-NEXT:   level bitmap 28 clut a40
+# WIDE_A_MBM-NEXT:   level bitmap 830 clut a98
+# WIDE_A_MBM-NEXT:   level bitmap a38 clut ca0
+# WIDE_A_MBM-NEXT: bitmap 0 at 28 type 03 256x8 load 00000000 bytes 2048 crc c8c557a1 first 14141a1a1a010101
+# WIDE_A_MBM-NEXT: bitmap 1 at 830 type 03 128x4 load 00000000 bytes 512 crc 94025ba1 first ff4199a24d3312a8
+# WIDE_A_MBM-NEXT: bitmap 2 at a38 type 03 64x0 load 00000000 bytes 0 crc 00000000 first 
+# WIDE_A_MBM-NEXT: clut 0 at a40 colors 40 load 00000000 crc c2a7693e first 486674c5548fe242
+# WIDE_A_MBM-NEXT: clut 1 at a98 colors 256 load 00000000 crc b3cedb23 first 2a2184674052a072
+# WIDE_A_MBM-NEXT: clut 2 at ca0 colors 4 load 00000000 crc 2f312ce0 first 000084674052a072
+
+# Too narrow for pixels: the table shows what ADAPT's quantization left
+# RUN: rm -rf %t.narrow && mkdir -p %t.narrow
+# RUN: %python %S/../Inputs/mkbmp.py narrow %t.narrow/a.bmp
+# RUN: cd %t.narrow && nuon-bmp2mbm a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=NARROW_MSG --input-file=%t.narrow/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.narrow/a.MBM | FileCheck --check-prefix=NARROW_A_MBM %s
+# NARROW_MSG: Reading file a.BMP
+# NARROW_MSG-NEXT: Input mode : 24 bit
+# NARROW_MSG-NEXT: Output mode : 8 bit (GRB)
+# NARROW_A_MBM: version 10 textures 1 bitmaps 1 cluts 1 reserved 0 size 48
+# NARROW_A_MBM-NEXT: texture 0 type 03 levels 1 size 0x16
+# NARROW_A_MBM-NEXT:   level bitmap 18 clut 20
+# NARROW_A_MBM-NEXT: bitmap 0 at 18 type 03 0x16 load 00000000 bytes 0 crc 00000000 first 
+# NARROW_A_MBM-NEXT: clut 0 at 20 colors 4 load 00000000 crc 0e5fdf54 first 000001808c1235cf
+
+# An image: no mip-maps, sides need not be powers of two
+# RUN: rm -rf %t.img && mkdir -p %t.img
+# RUN: %python %S/../Inputs/mkbmp.py image %t.img/a.bmp
+# RUN: cd %t.img && nuon-bmp2mbm -IMG -8 a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=IMG_MSG --input-file=%t.img/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.img/a.MBI | FileCheck --check-prefix=IMG_A_MBI %s
+# IMG_MSG: Reading file a.BMP
+# IMG_MSG-NEXT: -Warning: Width (240) resolution does not allow image to be tiled
+# IMG_MSG-NEXT: -Warning: Height (30) resolution does not allow image to be tiled
+# IMG_MSG-NEXT: Input mode : 24 bit
+# IMG_MSG-NEXT: Output mode : 8 bit (GRB)
+# IMG_A_MBI: version 10 textures 1 bitmaps 1 cluts 1 reserved 0 size 7272
+# IMG_A_MBI-NEXT: texture 0 type 03 levels 1 size 240x28
+# IMG_A_MBI-NEXT:   level bitmap 18 clut 1a60
+# IMG_A_MBI-NEXT: bitmap 0 at 18 type 03 240x28 load 00000000 bytes 6720 crc 1f16956a first 67885252525252e2
+# IMG_A_MBI-NEXT: clut 0 at 1a60 colors 256 load 00000000 crc 78527e0c first 10488ca28a4106a3
+
+# A 16-bit YCrCb image
+# RUN: rm -rf %t.img16 && mkdir -p %t.img16
+# RUN: %python %S/../Inputs/mkbmp.py image %t.img16/a.bmp
+# RUN: cd %t.img16 && nuon-bmp2mbm -img -16 -ycrcb a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=IMG16_MSG --input-file=%t.img16/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.img16/a.MBI | FileCheck --check-prefix=IMG16_A_MBI %s
+# IMG16_MSG: Reading file a.BMP
+# IMG16_MSG-NEXT: -Warning: Width (240) resolution does not allow image to be tiled
+# IMG16_MSG-NEXT: -Warning: Height (30) resolution does not allow image to be tiled
+# IMG16_MSG-NEXT: Input mode : 24 bit
+# IMG16_MSG-NEXT: Output mode : 16 bit (YCrCb)
+# IMG16_A_MBI: version 10 textures 1 bitmaps 1 cluts 0 reserved 0 size 13472
+# IMG16_A_MBI-NEXT: texture 0 type 0a levels 1 size 240x28
+# IMG16_A_MBI-NEXT:   level bitmap 18 clut 0
+# IMG16_A_MBI-NEXT: bitmap 0 at 18 type 0a 240x28 load 00000000 bytes 13440 crc e62f8a8c first aa692e376f366f36
+
+# At 4 bits an image must be a multiple of 16 pixels wide
+# RUN: rm -rf %t.imgw && mkdir -p %t.imgw
+# RUN: %python %S/../Inputs/mkbmp.py image %t.imgw/a.bmp
+# RUN: cd %t.imgw && nuon-bmp2mbm -IMG -4 a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=IMGW_MSG --input-file=%t.imgw/msgs.txt %s
+# IMGW_MSG: Reading file a.BMP
+# IMGW_MSG-NEXT: -Warning: Width (240) resolution does not allow image to be tiled
+# IMGW_MSG-NEXT: -Warning: Height (30) resolution does not allow image to be tiled
+# IMGW_MSG-NEXT: Input mode : 24 bit
+# IMGW_MSG-NEXT: Output mode : 4 bit (GRB)
+
+# A texture side must be a power of two
+# RUN: rm -rf %t.odd && mkdir -p %t.odd
+# RUN: %python %S/../Inputs/mkbmp.py odd %t.odd/a.bmp
+# RUN: cd %t.odd && not nuon-bmp2mbm a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=ODD_MSG --input-file=%t.odd/msgs.txt %s
+# ODD_MSG: Reading file a.BMP
+# ODD_MSG-NEXT: -Error: Width (30) is not on a power of 2!
+
+# A texture must have at most 4096 pixels
+# RUN: rm -rf %t.huge && mkdir -p %t.huge
+# RUN: %python %S/../Inputs/mkbmp.py huge %t.huge/a.bmp
+# RUN: cd %t.huge && not nuon-bmp2mbm a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=HUGE_MSG --input-file=%t.huge/msgs.txt %s
+# HUGE_MSG: Reading file a.BMP
+# HUGE_MSG-NEXT: -Error: Bitmapsize (8192) > max size (4096) for any bit mode!
+
+# An 8-bit file kept at 8 bits (-NQ) is still quantized
+# RUN: rm -rf %t.pal8 && mkdir -p %t.pal8
+# RUN: %python %S/../Inputs/mkbmp.py pal8 %t.pal8/a.bmp
+# RUN: cd %t.pal8 && nuon-bmp2mbm -NQ -NM a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=PAL8_MSG --input-file=%t.pal8/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.pal8/a.MBM | FileCheck --check-prefix=PAL8_A_MBM %s
+# PAL8_MSG: Reading file a.BMP
+# PAL8_MSG-NEXT: Input mode : 8 bit
+# PAL8_MSG-NEXT: Output mode : 8 bit (GRB)
+# PAL8_A_MBM: version 10 textures 1 bitmaps 1 cluts 1 reserved 0 size 336
+# PAL8_A_MBM-NEXT: texture 0 type 03 levels 1 size 16x16
+# PAL8_A_MBM-NEXT:   level bitmap 18 clut 120
+# PAL8_A_MBM-NEXT: bitmap 0 at 18 type 03 16x16 load 00000000 bytes 256 crc d070b8ec first 0412100612011300
+# PAL8_A_MBM-NEXT: clut 0 at 120 colors 20 load 00000000 crc 74b08f8f first 30e4841dcd775383
+
+# A 4-bit file is read low half of each byte first
+# RUN: rm -rf %t.pal4 && mkdir -p %t.pal4
+# RUN: %python %S/../Inputs/mkbmp.py pal4 %t.pal4/a.bmp
+# RUN: cd %t.pal4 && nuon-bmp2mbm -16 -NM a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=PAL4_MSG --input-file=%t.pal4/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.pal4/a.MBM | FileCheck --check-prefix=PAL4_A_MBM %s
+# PAL4_MSG: Reading file a.BMP
+# PAL4_MSG-NEXT: Input mode : 4 bit
+# PAL4_MSG-NEXT: Output mode : 16 bit (GRB)
+# PAL4_A_MBM: version 10 textures 1 bitmaps 1 cluts 0 reserved 0 size 544
+# PAL4_A_MBM-NEXT: texture 0 type 02 levels 1 size 16x16
+# PAL4_A_MBM-NEXT:   level bitmap 18 clut 0
+# PAL4_A_MBM-NEXT: bitmap 0 at 18 type 02 16x16 load 00000000 bytes 512 crc f67a6f3b first e7e3462eb21d223b
+
+# -M must be positive
+# RUN: rm -rf %t.m0 && mkdir -p %t.m0
+# RUN: %python %S/../Inputs/mkbmp.py few %t.m0/a.bmp
+# RUN: cd %t.m0 && not nuon-bmp2mbm -M0 a.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=M0_MSG --input-file=%t.m0/msgs.txt %s
+# M0_MSG: Mipmapsize must be positive number
+
+# Only the last file named is converted
+# RUN: rm -rf %t.last && mkdir -p %t.last
+# RUN: %python %S/../Inputs/mkbmp.py few %t.last/a.bmp
+# RUN: %python %S/../Inputs/mkbmp.py some %t.last/b.bmp
+# RUN: cd %t.last && nuon-bmp2mbm -8 -NM a.bmp b.bmp > msgs.txt
+# RUN: FileCheck --check-prefix=LAST_MSG --input-file=%t.last/msgs.txt %s
+# RUN: not %python %S/../Inputs/mbmdump.py %t.last/a.MBM
+# RUN: %python %S/../Inputs/mbmdump.py %t.last/b.MBM | FileCheck --check-prefix=LAST_B_MBM %s
+# LAST_MSG: Reading file b.BMP
+# LAST_MSG-NEXT: Input mode : 24 bit
+# LAST_MSG-NEXT: Output mode : 8 bit (GRB)
+# LAST_B_MBM: version 10 textures 1 bitmaps 1 cluts 1 reserved 0 size 1256
+# LAST_B_MBM-NEXT: texture 0 type 03 levels 1 size 32x32
+# LAST_B_MBM-NEXT:   level bitmap 18 clut 420
+# LAST_B_MBM-NEXT: bitmap 0 at 18 type 03 32x32 load 00000000 bytes 1024 crc 9735ef6a first 1d07075454545454
+# LAST_B_MBM-NEXT: clut 0 at 420 colors 96 load 00000000 crc 9e074a99 first 08219c267cf3382e
+
+# A wildcard converts each file; the colour table carries over
+# RUN: rm -rf %t.wild && mkdir -p %t.wild
+# RUN: %python %S/../Inputs/mkbmp.py some %t.wild/a.bmp
+# RUN: %python %S/../Inputs/mkbmp.py few %t.wild/b.bmp
+# RUN: cd %t.wild && nuon-bmp2mbm -8 -NM '?.bmp' > msgs.txt
+# RUN: FileCheck --check-prefix=WILD_MSG --input-file=%t.wild/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.wild/a.MBM | FileCheck --check-prefix=WILD_A_MBM %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.wild/b.MBM | FileCheck --check-prefix=WILD_B_MBM %s
+# WILD_MSG: Reading file a.BMP
+# WILD_MSG-NEXT: Input mode : 24 bit
+# WILD_MSG-NEXT: Output mode : 8 bit (GRB)
+# WILD_MSG-NEXT: Reading file b.BMP
+# WILD_MSG-NEXT: Input mode : 24 bit
+# WILD_MSG-NEXT: Output mode : 8 bit (GRB)
+# WILD_A_MBM: version 10 textures 1 bitmaps 1 cluts 1 reserved 0 size 1256
+# WILD_A_MBM-NEXT: texture 0 type 03 levels 1 size 32x32
+# WILD_A_MBM-NEXT:   level bitmap 18 clut 420
+# WILD_A_MBM-NEXT: bitmap 0 at 18 type 03 32x32 load 00000000 bytes 1024 crc 9735ef6a first 1d07075454545454
+# WILD_A_MBM-NEXT: clut 0 at 420 colors 96 load 00000000 crc 9e074a99 first 08219c267cf3382e
+# WILD_B_MBM: version 10 textures 1 bitmaps 1 cluts 1 reserved 0 size 320
+# WILD_B_MBM-NEXT: texture 0 type 03 levels 1 size 16x16
+# WILD_B_MBM-NEXT:   level bitmap 18 clut 120
+# WILD_B_MBM-NEXT: bitmap 0 at 18 type 03 16x16 load 00000000 bytes 256 crc b3433f83 first 0808080808080808
+# WILD_B_MBM-NEXT: clut 0 at 120 colors 12 load 00000000 crc fa31d0e2 first 6c2c1c7fdc6d67d6

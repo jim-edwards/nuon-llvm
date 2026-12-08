@@ -645,6 +645,53 @@ unchanged, and checks it against its MD5. `CreateNuonCD` also contains a
 parser for a configuration file describing other layouts, but version 1.08
 always uses its built-in one.
 
+## Graphics tools
+
+The SDK converts images with Windows-only tools: `BMP2MBM`, `MBMINFO`,
+`MBMPOS`, `MERGEMBM` and `TFN2MBM` (version 0.26 and 0.02, from Miracle
+Designs, the authors of M3DL) for M3DL textures, and `rgb2ycrcb` for raw
+pixel data. The tools in `llvm/tools/nuon-gfx` replace them with the same
+options, messages and output; `nuon-mbm2bmp` and `nuon-ycrcb2bmp` convert
+back to BMP files. The rules were learned by running the SDK tools under
+Wine on generated images and comparing; each tool's header comment lists
+them, and the differences that remain.
+
+### MBM files
+
+An MBM file (MBI for an image) holds textures, each a list of levels
+(mip-maps); each level points to a bitmap and, for 4- and 8-bit pixels, a
+colour table of 16-bit colours. Sizes are stored as a quarter of the real
+size in a byte, so a level narrower or lower than four pixels has no pixels
+in the file and an image is at most 1020 pixels wide. The pixel type holds
+the DMA pixel mode, YCrCb or GRB, and "index 0 / black is transparent".
+`MERGEMBM` and `TFN2MBM` concatenate files, padding the texture table to
+eight bytes; `MBMPOS` assigns load addresses (bitmaps of 512 bytes or more
+in SDRAM start on 512-byte boundaries and are transferred as pixels, the
+others carry M3DL's "linear" flag, bit 29).
+
+### Colours
+
+`BMP2MBM`'s 16-bit colours round each 8-bit component to 5 or 6 bits and
+saturate. Its YCrCb is BT.601 with the studio-range factors held as floats
+and computed in double precision, rounded to 8 bits and then to 6 and 5.
+`rgb2ycrcb` uses the full-range factors rounded to three places, scaled to
+the studio range, and rounds by adding a half and truncating toward zero.
+Both read BMP files as if rows had no padding.
+
+### The quantizer
+
+4- and 8-bit textures come from Xiaolin Wu's quantizer ("Efficient
+Statistical Computations for Optimal Color Quantization", Graphics Gems II)
+on a 32x32x32 histogram. The palette is in the order the boxes are cut, and
+each pixel takes the mean colour of its box. The sums of squares are
+floats, so rounding decides between nearly equal cuts; matching the SDK's
+output for images with many colours needed the exact points where its x87
+code rounds to float. Those were read from the instructions of `BMP2MBM`'s
+quantizer (where values are stored to memory); no code was taken from it.
+The rest of the tool's behaviour was learned from its output alone,
+including what it does with a colour table it keeps for the whole run,
+whose stale entries show in the padding of short tables.
+
 ## Verification
 
 Four independent checks were used, all against the VM Labs tools. They are run
@@ -700,6 +747,11 @@ by hand because those tools are proprietary.
    for each rule and error case, comparing the output files, the messages and
    the exit status. Signatures from `nuon-makeapp` were checked with the
    SDK's GnuPG, and a signed program runs in Nuance as the unsigned one does.
+9. **Graphics tools.** The SDK samples' images convert to the files the
+   samples ship with, and about a thousand random images and option sets
+   give the same files and messages from `nuon-bmp2mbm` as from `BMP2MBM`.
+   The MBM tools and `nuon-rgb2ycrcb` were compared the same way. The test
+   files in `test/gfx` come from those runs.
 
 The lit suite in `test` keeps the results: about 800 llama-verified
 encodings, layout tests whose expected bytes came from llama, COFF headers,
@@ -724,7 +776,9 @@ The encodings were learned from:
 - the behaviour of the VM Labs tools (assembling, disassembling and linking
   test inputs) and the facts in their usage messages;
 - the architecture documentation;
-- the instruction decoder of the Nuance emulator.
+- the instruction decoder of the Nuance emulator;
+- for the graphics tools, their output, and the order of the floating-point
+  operations in `BMP2MBM`'s quantizer (see above).
 
 No VM Labs code, documentation text, headers or binaries are in this
 repository. Nuance's original code is not under an open licence, so only

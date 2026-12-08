@@ -28,6 +28,8 @@ config.environment["PATH"] = os.pathsep.join(
     [tools_dir, config.environment.get("PATH", os.environ.get("PATH", ""))])
 for name in ("clang", "llc", "llvm-mc", "llvm-objdump", "llvm-readobj", "nuon-elf2cof",
              "nuon-coffpack", "nuon-createcd", "nuon-vmstrip", "nuon-makeapp",
+             "nuon-bmp2mbm", "nuon-mbminfo", "nuon-mbmpos", "nuon-mergembm",
+             "nuon-tfn2mbm", "nuon-rgb2ycrcb", "nuon-mbm2bmp", "nuon-ycrcb2bmp",
              "nuon-cof2elf", "nuon-ld", "ld.lld",
              "FileCheck", "not", "count"):
     exe = name + (".exe" if sys.platform == "win32" else "")
