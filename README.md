@@ -151,7 +151,7 @@ contain the tools and the runtime libraries.
 
 ## Matching decompilation
 
-Three scripts support rebuilding original NUON code byte for byte with the
+These scripts support rebuilding original NUON code byte for byte with the
 original SDK tools (used by
 [nuon-sdk-decomp](https://github.com/jim-edwards/nuon-sdk-decomp)):
 
@@ -163,9 +163,17 @@ original SDK tools (used by
 - `utils/nuon-sigscan.py` finds SDK library functions in linked programs, and
   tells from which library build matches which SDK release a program was
   linked with.
+- `utils/nuon-split.py` turns a program into assembly source for each code
+  section (labelled with the program's symbols, where it kept them) and raw
+  files for its data; `utils/nuon-relink.py` assembles them back into the
+  program's layout, taking replacements from a project's own sources, and
+  compares. Space Invaders XL, Merlin Racing and Tempest 3000 come back
+  byte for byte.
+- `utils/nuon-symmap.py` lists the functions of a program that kept its
+  symbol table by source file, marking those that are SDK library code.
 - `utils/nuondecomp.py`: the code they share (COFF and archive reading,
   splitting objects into functions, comparing objects, running the SDK
-  tools).
+  tools, disassembling and assembling).
 
 ## Layout
 
@@ -177,7 +185,7 @@ original SDK tools (used by
 - `patches/llvm-nuon.patch`: the changes to LLVM, clang, lld and the C++ runtime themselves (a new architecture in `Triple` and its data layout, the ELF machine and relocation numbers, three assembler-parser options for llama syntax, registering the clang target and lld port, and the NUON port of libunwind).
 - `runtime/c99`: C99 additions to the SDK's C library, for libc++. `runtime/builtins`: compiler helpers of our own.
 - `utils/build-runtime.py`: builds compiler-rt's builtins into `libclang_rt.builtins.a`, and the C++ runtime.
-- `utils/nuon-libmatch.py`, `utils/nuon-sigscan.py`, `utils/nuondecomp.py`: the matching-decompilation tools.
+- `utils/nuon-libmatch.py`, `utils/nuon-sigscan.py`, `utils/nuon-split.py`, `utils/nuon-relink.py`, `utils/nuon-symmap.py`, `utils/nuondecomp.py`: the matching-decompilation tools.
 - `test`: the lit test suite; `test/run`: C and C++ programs run in Nuance by `utils/nuon-run-tests.py`.
 - `docs/design.md`: how it fits together and why.
 

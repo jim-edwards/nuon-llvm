@@ -108,7 +108,10 @@ class Coff:
             if secnum == N_DEBUG or sclass not in (C_EXT, C_STAT, C_LABEL):
                 continue
             if 0 < secnum <= nscns:
-                value -= self.sections[secnum - 1].paddr
+                # In an object, values count from the section's load
+                # address (zero); in an executable they are run addresses.
+                sec = self.sections[secnum - 1]
+                value -= sec.paddr if self.is_object else sec.vaddr
             self.symbols.append(Symbol(sname, value, secnum, sclass))
         for sec, (relptr, nreloc) in zip(self.sections, rel):
             for r in range(nreloc):
@@ -429,3 +432,95 @@ def win_flag(flag):
     if flag.startswith("-I") and flag[2:].startswith("/"):
         return "-I" + win_path(flag[2:])
     return flag
+
+
+# Disassembling and assembling with nuon-llvm.
+
+def run_tool(args, cwd=None):
+    r = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError("%s failed:\n%s" % (os.path.basename(args[0]),
+                                               r.stderr[-3000:]))
+    return r.stdout
+
+
+def elf_section(path, name):
+    """The contents of a section of a big-endian ELF32 file."""
+    with open(path, "rb") as f:
+        d = f.read()
+    shoff, = struct.unpack(">I", d[32:36])
+    shentsize, shnum, shstrndx = struct.unpack(">HHH", d[46:52])
+    secs = [struct.unpack(">IIIIIIIIII",
+                          d[shoff + i * shentsize:shoff + i * shentsize + 40])
+            for i in range(shnum)]
+    strtab = secs[shstrndx][4]
+    for s in secs:
+        n = d[strtab + s[0]:d.index(b"\0", strtab + s[0])].decode()
+        if n == name:
+            return d[s[4]:s[4] + s[5]]
+    return None
+
+
+def disassemble(tools, raw, vaddr, work):
+    """Disassembles code at vaddr with llvm-objdump. Returns a list of
+    (offset, size, text), text being the packet's lines (None where the
+    bytes are not an instruction)."""
+    with open(os.path.join(work, "raw.bin"), "wb") as f:
+        f.write(raw)
+    with open(os.path.join(work, "wrap.s"), "w") as f:
+        f.write("\t.text\n\t.incbin \"raw.bin\"\n")
+    run_tool([os.path.join(tools, "llvm-mc"), "-triple=nuon",
+              "-filetype=obj", "-o", "wrap.o", "wrap.s"], cwd=work)
+    out = run_tool([os.path.join(tools, "llvm-objdump"), "-d", "-z",
+                    "--no-show-raw-insn", "--adjust-vma=0x%x" % vaddr,
+                    "wrap.o"], cwd=work)
+    items = []
+    for line in out.splitlines():
+        m = re.match(r"^\s*([0-9a-f]+):\s*(.*)$", line)
+        if m:
+            text = m.group(2).strip()
+            items.append([int(m.group(1), 16) - vaddr,
+                          None if text.startswith("<unknown>") else [text]])
+        elif items and items[-1][1] is not None and \
+                (line.startswith("\t") or line.startswith("}")):
+            items[-1][1].append(line.strip("\n"))
+    result = []
+    for i, (off, lines) in enumerate(items):
+        end = items[i + 1][0] if i + 1 < len(items) else len(raw)
+        result.append((off, end - off, "\n".join(lines) if lines else None))
+    return result
+
+
+def assemble_section(tools, source, work, name="code"):
+    """Assembles source with llvm-mc in exact-encoding mode; returns the
+    bytes of the section called name."""
+    obj = os.path.join(work, "asm.o")
+    run_tool([os.path.join(tools, "llvm-mc"), "-triple=nuon",
+              "-filetype=obj", "-nuon-exact-encoding", "-o", obj,
+              os.path.abspath(source)], cwd=os.path.dirname(
+                  os.path.abspath(source)))
+    return elf_section(obj, name)
+
+
+def coff_image(data):
+    """(offset of the COFF image in the file, image) for a COFF file or a
+    signed nuon.run."""
+    base = 0
+    if data[:4] == b"Bles":
+        base = struct.unpack(">H", data[0x52:0x54])[0]
+    return base, data[base:]
+
+
+def section_file_offsets(data):
+    """{section name: (file offset, size)} of the sections with contents."""
+    base, img = coff_image(data)
+    _, nscns, _, _, _, opthdr, _ = struct.unpack(">HHIIIHH", img[:20])
+    out = {}
+    off = 20 + opthdr
+    for _ in range(nscns):
+        name, _, _, size, scnptr = struct.unpack(">8sIIII", img[off:off + 24])
+        name = name.split(b"\0")[0].decode("latin-1")
+        if scnptr:
+            out[name] = (base + scnptr, size)
+        off += 44
+    return out
