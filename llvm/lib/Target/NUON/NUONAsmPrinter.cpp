@@ -150,6 +150,11 @@ void NUONAsmPrinter::lowerInstruction(const MachineInstr &MI,
     Inst.addOperand(MCOperand::createImm(MI.getOperand(1).getImm()));
     Inst.addOperand(lowerOperand(MI.getOperand(0)));
     return;
+  case NUON::BRIND:
+    Inst.setOpcode(NUON::JMPIN_cc32);
+    Inst.addOperand(Always);
+    Inst.addOperand(lowerOperand(MI.getOperand(0)));
+    return;
   case NUON::CALL:
     Inst.setOpcode(NUON::JSRN_cc64);
     Inst.addOperand(Always);

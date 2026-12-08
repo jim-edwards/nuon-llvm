@@ -120,6 +120,9 @@ def BR : NUONPseudo<(outs), (ins brtarget:$dst), [(br bb:$dst)]>;
 let Uses = [CC] in
 def BRCC : NUONPseudo<(outs), (ins brtarget:$dst, i32imm:$cc),
                       [(NUONbrcc bb:$dst, timm:$cc)]>;
+// Computed goto and jump tables.
+let isBarrier = 1, isIndirectBranch = 1 in
+def BRIND : NUONPseudo<(outs), (ins GPR:$dst), [(brind GPR:$dst)]>;
 }
 
 // Expanded into a branch around a move after instruction selection.
