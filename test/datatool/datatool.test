@@ -1,0 +1,55 @@
+# nuon-datatool against DataTool: the expected exports in Inputs are what
+# DataTool writes for these files and options, but for the fixes (the .c
+# table's commas and include).
+
+# RUN: rm -rf %t && mkdir -p %t && cd %t
+# RUN: %python %S/../Inputs/mkdat.py files
+# RUN: nuon-datatool -o out.dat -e hics -f FILEREF,BLOCK,NUMBLOCKS,NUMBYTES,BLOCKOFFSET,BYTEOFFSET -F fileref,block,numblocks,numbytes,blockoffset,byteoffset alpha.bin beta.raw gamma.dat:u d1.bin "e-x y.txt:u"
+# RUN: %python %S/../Inputs/mkdat.py check out.dat 2048 alpha.bin:0 beta.raw:2048 gamma.dat:4096 d1.bin:10240 "e-x y.txt:10241" | FileCheck --check-prefix=DAT %s
+# DAT: size 14336 good
+# RUN: %python %S/../Inputs/cmpfiles.py %S/Inputs/out-dat.h out-dat.h
+# RUN: %python %S/../Inputs/cmpfiles.py %S/Inputs/out-dat.i out-dat.i
+# RUN: %python %S/../Inputs/cmpfiles.py %S/Inputs/out-dat.c out-dat.c
+# RUN: %python %S/../Inputs/cmpfiles.py %S/Inputs/out-dat.s out-dat.s
+
+# A DataTool project: its block size (1024) and alignments. The default
+# fields, and only the .h by default.
+# RUN: %python %S/../Inputs/mkdat.py project p.lst
+# RUN: nuon-datatool -o proj.dat -list p.lst
+# RUN: %python %S/../Inputs/mkdat.py check proj.dat 1024 alpha.bin:0 beta.raw:1024 gamma.dat:3072 d1.bin:8192 "e-x y.txt:8193" | FileCheck --check-prefix=DAT2 %s
+# DAT2: size 11264 good
+# RUN: not %python -c "open('proj-dat.i')"
+# RUN: %python -c "import sys; sys.stdout.write(open('proj-dat.h').read().replace('\r', ''))" | FileCheck --check-prefix=PROJ %s
+# PROJ:      #define ALPHA_BIN_BLOCK       		(0)
+# PROJ-NEXT: #define ALPHA_BIN_NUMBLOCKS   		(1)
+# PROJ-NEXT: #define ALPHA_BIN_NUMBYTES    		(100)
+# PROJ-EMPTY:
+# PROJ:      #define GAMMA_DAT_BLOCK       		(3)
+# PROJ-NEXT: #define GAMMA_DAT_NUMBLOCKS   		(5)
+# PROJ:      #define E_X_Y_TXT_BLOCK       		(8)
+# PROJ-NEXT: #define E_X_Y_TXT_NUMBLOCKS   		(3)
+
+# Fixed: NUMBLOCKS counts the blocks a file spans. beta.raw (2048 bytes)
+# starts at 100 and spans two; DataTool says 1.
+# RUN: nuon-datatool -n -o span.dat -f NUMBLOCKS,FILENAME alpha.bin beta.raw:u
+# RUN: not %python -c "open('span.dat')"
+# RUN: %python -c "import sys; sys.stdout.write(open('span-dat.h').read().replace('\r', ''))" | FileCheck --check-prefix=SPAN %s
+# SPAN:      #define ALPHA_BIN_NUMBLOCKS   		(1)
+# SPAN-NEXT: #define ALPHA_BIN_FILENAME    		"alpha.bin"
+# SPAN:      #define BETA_RAW_NUMBLOCKS   		(2)
+
+# Fixed: names are valid. And the directory: big-endian entries of eight
+# words, then four words of -1, padded to a block; the files follow it.
+# RUN: mkdir -p sub
+# RUN: %python -c "open('sub/9 a+b.bin','wb').write(b'xyz')"
+# RUN: nuon-datatool -d -b 512 -o dir.dat -f BYTEOFFSET "sub/9 a+b.bin" alpha.bin:u
+# RUN: %python -c "import sys; sys.stdout.write(open('dir-dat.h').read().replace('\r', ''))" | FileCheck --check-prefix=NAMES %s
+# NAMES: #define SUB_9_A_B_BIN_BYTEOFFSET  		(512)
+# NAMES: #define ALPHA_BIN_BYTEOFFSET  		(515)
+# RUN: %python -c "d=open('dir.dat','rb').read(); print(len(d), d[:80].hex(), d[512:515])" | FileCheck --check-prefix=DIR %s
+# DIR: 1024 00000001000000010000000300000000000002000000000000000000000000000000000100000001000000640000000300000203000000000000000000000000ffffffffffffffffffffffffffffffff b'xyz'
+
+# RUN: not nuon-datatool missing.bin 2>&1 | FileCheck --check-prefix=MISSING %s
+# MISSING: nuon-datatool: missing.bin: {{[Nn]}}o such file or directory
+# RUN: not nuon-datatool -b 4096 alpha.bin 2>&1 | FileCheck --check-prefix=BS %s
+# BS: nuon-datatool: the block size is 512, 1024 or 2048

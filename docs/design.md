@@ -722,6 +722,39 @@ writes what `h2i` writes, except for `<stdbool.h>`: clang's own comes first
 on the include path, so there `bool` is `_Bool` and not the SDK's enum. An
 enum whose values do not fit in 32 bits is 8 bytes in clang and 4 in `mgcc`.
 
+### DataTool
+
+DataTool, a Windows GUI program, joins data files into `NUON.DAT` (by
+default `C:\NUON\NUON.DAT`) in list order. A file whose alignment is on
+starts on a block (512, 1024 or 2048 bytes); one with it off follows the one
+before. Gaps and the end, up to a whole block, are zeros. For each file it
+can export six numbers: FILEREF (its index), BLOCK and BLOCKOFFSET (its
+offset divided by the block size and the remainder), NUMBLOCKS, NUMBYTES
+(its size) and BYTEOFFSET (its offset). The names are the file's path as
+listed, in capitals, with `\`, `.`, space and `-` made `_`. Exports go next
+to the data file, named `<stem>-dat`: `.h` (`#define NAME_FIELD  \t\t(n)`,
+CRLF line ends, a blank line after each file), `.i` (`.export` lines, a
+blank line, `NAME_FIELD = n` lines, three blank lines; CRLF), and `.c` and
+`.s`, a table of eight words per file (block, NUMBLOCKS, NUMBYTES,
+BLOCKOFFSET, BYTEOFFSET, three zeros) named `nuon_dat_directory` (LF line
+ends). The fields of the `.h` and the `.i` are chosen separately (bits 1
+FILEREF, 2 BLOCK, 4 NUMBLOCKS, 8 NUMBYTES, 16 BLOCKOFFSET, 32 BYTEOFFSET, 64
+FILENAME in the registry), BLOCK, NUMBLOCKS and NUMBYTES by default.
+
+A project (`.LST`) is `NUONDATATOOLLIST`, the block size, the home directory
+and the data file (200 bytes each), the number of files and, for each, its
+alignment flag, size and time (4 bytes each, little-endian) and its name (244
+bytes). `nuon-datatool -list` reads it.
+
+These facts come from running DataTool under Wine on an X server of its
+own, driven with `xdotool`, and from the format strings and file handling in
+its code. 46 random lists, block sizes and field choices give the same
+data files and exports from both, apart from the fixes. DataTool's NUMBLOCKS
+is the size divided by the block size, rounded up; `nuon-datatool` counts
+the blocks the file spans. Its in-file directory (`-d`) was broken in
+DataTool and is new: big-endian eight-word entries, four words of -1, padded
+to a block, with every offset counting it.
+
 ## Graphics tools
 
 The SDK converts images with Windows-only tools: `BMP2MBM`, `MBMINFO`,
@@ -899,6 +932,9 @@ relocations and symbols, and linked programs whose expected contents came from
 3. **The GCC 2.95 C++ ABI**, if programs need to use the SDK's C++
    libraries.
 4. **Upstreaming:** propose the target and the core patch to LLVM.
+5. **The remaining SDK tools:** the README lists those without a
+   replacement (`createrom`, `zcoff`, the development-hardware loaders and
+   debuggers, profiling) and what to use instead where there is something.
 
 ## Clean-room notes
 

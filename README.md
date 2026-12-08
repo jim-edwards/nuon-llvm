@@ -29,6 +29,7 @@ SDK, the NUON BIOS and the
 | `nuon-hash-image` | Replaces the SDK's `hash-image`: writes the MD5 of each 128 KiB block of a disc image (`<image>.hash`). Same output. |
 | `nuon-authinfo` | Replaces the SDK's Windows-only `authinfo`: prints a signed program's blessing (version, app type, program offset, and for version 2 the media and the lead-in string's offset) and takes the COFF program back out. Same switches and output, with its bugs fixed. |
 | `nuon-h2i` | Replaces the SDK's `h2i`, which writes the layouts of C structures, unions and enums as llama symbols for assembly code. It reads the C with clang's front end, laid out as `mgcc` lays it out: the same output for 277 of the SDK's 278 headers (the other is `<stdbool.h>`, where clang's own comes first). |
+| `nuon-datatool` | Replaces the SDK's `DataTool`, a Windows-only GUI program, with a command line: joins a program's data files into the disc's `NUON.DAT` and writes where each one is (`-dat.h`, `-dat.i`, `-dat.c`, `-dat.s`), or reads a DataTool project (`-list`). Same data file and exports, with its bugs fixed. |
 | `nuon-createcd` | Replaces the SDK's `CreateNuonCD`, which is Windows-only: writes the `NUON.CD` image for a CD-R. Same command line and output; it takes the signed CD loader from the SDK. |
 | Graphics converters | `nuon-bmp2mbm`, `nuon-mbminfo`, `nuon-mbmpos`, `nuon-mergembm` and `nuon-tfn2mbm` replace the SDK's Windows-only M3DL texture tools (`BMP2MBM`, `MBMINFO`, `MBMPOS`, `MERGEMBM`, `TFN2MBM`), `nuon-m3dinfo` its model lister (`M3DINFO`), and `nuon-rgb2ycrcb` its `rgb2ycrcb`: same options, messages and output, down to the colour quantizer's choices. `nuon-mbm2bmp` and `nuon-ycrcb2bmp` go the other way, back to BMP files. |
 | `nuon-mergemf` | Replaces the SDK's Windows-only `mergemf`, which merges the tracks of a MIDI file into one for the SDK's MIDI player, with `-StripText` and `-Karaoke`. Same output. `nuon-splitmf` goes the other way: a track for each channel, for editing in a sequencer, or a .KAR file with `-Karaoke`. |
@@ -74,6 +75,7 @@ with the originals.
 | `MBMINFO`, `MBMPOS` | A name with an extension other than `.MBM` is garbled or replaced, so `.MBI` images cannot be listed or placed. | Fixed: any name works. |
 | `authinfo` | `-l` (`--leadin`) prints nothing; only `-v` shows the lead-in offset. A byte 0xFF in the version, app type or an offset is taken for the end of the file, so such a file cannot be read, and bytes from 0x80 are sign-extended (version 0x0180 prints as 128, offsets from 2 GiB as negative numbers). Unknown long switches are silently ignored. | Fixed: `nuon-authinfo` reads and prints them all, and rejects unknown switches. |
 | `h2i` | Exits with 0 and writes nothing when a file does not compile; its default compiler, `merlin-local-gcc`, is not in the SDK, so it fails that way unless given `-C mgcc`. A definition met again in a second file (from a header both include) is written again without its members, and tagless ones restart at `$0fake` in each file, so their names clash. Switches after a file name are compiled as files. | Fixed: `nuon-h2i` stops on errors, writes each definition once, numbers tagless ones on and takes switches anywhere. |
+| `DataTool` | `NUMBLOCKS` is the size divided by the block size, one short for a file that does not start on a block and crosses one more, so reading that many blocks misses its end. The `.c` table has no commas between its entries and does not compile, and the FILENAME field writes nothing. Names keep characters that cannot be in a C name (`A+B(C)!_X`, `9LIVES_BIN`). Its "simple file system directory" is little-endian, its data starts 16 bytes per file later than the directory says, and the exports ignore it. | Fixed in `nuon-datatool`. |
 | `M3DINFO` | Prints each vertex's x coordinate three times instead of x, y and z. | Fixed: `nuon-m3dinfo` prints all three. |
 | M3DL manual | Gives the magic number of a version 2 model (with a bounding box) as `0x4d444411`; the library and `M3DINFO` use `0x4d334411` ("M3D", 0x11). | `nuon-m3dinfo` reads `0x4d334411`, as the SDK's tools do. |
 | `rgb2ycrcb` | BMP files with a palette give no output or pixels from the wrong places, and every source after the first comes out short or empty. | Fixed: `nuon-rgb2ycrcb` converts them all. |
@@ -82,6 +84,29 @@ Bugs that change what a program or a file contains are otherwise kept where
 compatibility needs them: `nuon-bmp2mbm` writes exactly what `BMP2MBM` writes,
 including the colour table entries it leaves over from earlier
 quantizations, and nothing changes the ABI.
+
+## SDK tools without a replacement
+
+The SDK's other programs, and what to use instead where there is something.
+Any of them could be added later.
+
+| SDK tool | What it does | Instead |
+|---|---|---|
+| `mgcc`, `mg++` (`cc1`, `cc1plus`, `collect2`, `vmcpp`) | C and C++ compilers, preprocessor | `clang`, `clang++` (`--target=nuon`), `clang -E` |
+| `llama`, `merlin-local-as` | Assembler | `llvm-mc` (llama syntax) |
+| `vmld` | Linker | `nuon-ld`, `ld.lld` |
+| `vmar`, `merlin-local-ranlib` | Archiver | `llvm-ar`, `llvm-ranlib` |
+| `vmnm`, `vmdisasm`, `coffdump`, `vmdump` | List symbols, disassemble, dump COFF | `llvm-objdump -t`/`-d` and `llvm-readobj` on ELF; `nuon-cof2elf` converts the SDK's COFF first |
+| `c++filt` | Demangles GCC 2 C++ names | `llvm-cxxfilt` for clang's (Itanium) names; nothing for `mg++`'s |
+| `vmocopy` | GNU objcopy for COFF; no SDK makefile uses it | `llvm-objcopy` on ELF, before `nuon-elf2cof` |
+| `gmake` | GNU make | GNU make |
+| `vmcrlf` | Converts line ends between DOS and Unix | `dos2unix`, `unix2dos` |
+| `createrom` | Builds flash images for development hardware | None |
+| `zcoff` | Compresses a COFF file | None |
+| `genhooks`, `vmexpr` | VM Labs' internal build helpers | None |
+| `mload`, `puffin`, `puffin2k`, `puffin5`, `xlisp`, `mtrace` | Load, debug and trace programs on development hardware | Nuance's debugger; on a player, a CD-R made with `nuon-createcd` |
+| `gcov`, `gprof` | GCC coverage and profiling | None for NUON yet |
+| `vmupdate` | Updates the SDK | Not needed |
 
 ## Using it
 
@@ -209,7 +234,7 @@ cmake -G Ninja -S build/llvm-project/llvm -B build/llvm \
   -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF \
   -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF \
   -DCLANG_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_DOCS=OFF
-cmake --build build/llvm --target clang clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-authinfo nuon-h2i nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo nuon-mergemf nuon-splitmf lld FileCheck not count
+cmake --build build/llvm --target clang clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-authinfo nuon-h2i nuon-datatool nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo nuon-mergemf nuon-splitmf lld FileCheck not count
 python3 utils/build-runtime.py --tools build/llvm/bin --llvm-src build/llvm-project --sdk path/to/nuon-sdk/vmlabs
 python3 build/llvm-project/llvm/utils/lit/lit.py -v test --param llvm_tools_dir=build/llvm/bin
 ```
