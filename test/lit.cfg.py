@@ -11,6 +11,8 @@ import lit.formats
 
 config.name = "nuon-llvm"
 config.test_format = lit.formats.ShTest(execute_external=False)
+if sys.platform == "win32":
+    config.available_features.add("system-windows")
 config.suffixes = [".s", ".txt", ".test", ".ll", ".c", ".cpp"]
 # run/ holds programs for utils/nuon-run-tests.py, not lit tests.
 config.excludes = ["Inputs", "lit.cfg.py", "run"]

@@ -424,28 +424,3 @@
 # LAST_B_MBM-NEXT:   level bitmap 18 clut 420
 # LAST_B_MBM-NEXT: bitmap 0 at 18 type 03 32x32 load 00000000 bytes 1024 crc 9735ef6a first 1d07075454545454
 # LAST_B_MBM-NEXT: clut 0 at 420 colors 96 load 00000000 crc 9e074a99 first 08219c267cf3382e
-
-# A wildcard converts each file; the colour table carries over
-# RUN: rm -rf %t.wild && mkdir -p %t.wild
-# RUN: %python %S/../Inputs/mkbmp.py some %t.wild/a.bmp
-# RUN: %python %S/../Inputs/mkbmp.py few %t.wild/b.bmp
-# RUN: cd %t.wild && nuon-bmp2mbm -8 -NM '?.bmp' > msgs.txt
-# RUN: FileCheck --check-prefix=WILD_MSG --input-file=%t.wild/msgs.txt %s
-# RUN: %python %S/../Inputs/mbmdump.py %t.wild/a.MBM | FileCheck --check-prefix=WILD_A_MBM %s
-# RUN: %python %S/../Inputs/mbmdump.py %t.wild/b.MBM | FileCheck --check-prefix=WILD_B_MBM %s
-# WILD_MSG: Reading file a.BMP
-# WILD_MSG-NEXT: Input mode : 24 bit
-# WILD_MSG-NEXT: Output mode : 8 bit (GRB)
-# WILD_MSG-NEXT: Reading file b.BMP
-# WILD_MSG-NEXT: Input mode : 24 bit
-# WILD_MSG-NEXT: Output mode : 8 bit (GRB)
-# WILD_A_MBM: version 10 textures 1 bitmaps 1 cluts 1 reserved 0 size 1256
-# WILD_A_MBM-NEXT: texture 0 type 03 levels 1 size 32x32
-# WILD_A_MBM-NEXT:   level bitmap 18 clut 420
-# WILD_A_MBM-NEXT: bitmap 0 at 18 type 03 32x32 load 00000000 bytes 1024 crc 9735ef6a first 1d07075454545454
-# WILD_A_MBM-NEXT: clut 0 at 420 colors 96 load 00000000 crc 9e074a99 first 08219c267cf3382e
-# WILD_B_MBM: version 10 textures 1 bitmaps 1 cluts 1 reserved 0 size 320
-# WILD_B_MBM-NEXT: texture 0 type 03 levels 1 size 16x16
-# WILD_B_MBM-NEXT:   level bitmap 18 clut 120
-# WILD_B_MBM-NEXT: bitmap 0 at 18 type 03 16x16 load 00000000 bytes 256 crc b3433f83 first 0808080808080808
-# WILD_B_MBM-NEXT: clut 0 at 120 colors 12 load 00000000 crc fa31d0e2 first 6c2c1c7fdc6d67d6

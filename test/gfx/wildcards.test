@@ -1,0 +1,67 @@
+# Wildcards that nuon-bmp2mbm and nuon-mergembm expand themselves, as the
+# SDK's tools do (expected output from BMP2MBM 0.26 and MERGEMBM 0.02).
+# lit's shell on Windows expands them even when quoted, so these run
+# elsewhere only.
+# UNSUPPORTED: system-windows
+
+# A wildcard converts each file; the colour table carries over
+# RUN: rm -rf %t.wild && mkdir -p %t.wild
+# RUN: %python %S/../Inputs/mkbmp.py some %t.wild/a.bmp
+# RUN: %python %S/../Inputs/mkbmp.py few %t.wild/b.bmp
+# RUN: cd %t.wild && nuon-bmp2mbm -8 -NM '?.bmp' > msgs.txt
+# RUN: FileCheck --check-prefix=WILD_MSG --input-file=%t.wild/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.wild/a.MBM | FileCheck --check-prefix=WILD_A_MBM %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.wild/b.MBM | FileCheck --check-prefix=WILD_B_MBM %s
+# WILD_MSG: Reading file a.BMP
+# WILD_MSG-NEXT: Input mode : 24 bit
+# WILD_MSG-NEXT: Output mode : 8 bit (GRB)
+# WILD_MSG-NEXT: Reading file b.BMP
+# WILD_MSG-NEXT: Input mode : 24 bit
+# WILD_MSG-NEXT: Output mode : 8 bit (GRB)
+# WILD_A_MBM: version 10 textures 1 bitmaps 1 cluts 1 reserved 0 size 1256
+# WILD_A_MBM-NEXT: texture 0 type 03 levels 1 size 32x32
+# WILD_A_MBM-NEXT:   level bitmap 18 clut 420
+# WILD_A_MBM-NEXT: bitmap 0 at 18 type 03 32x32 load 00000000 bytes 1024 crc 9735ef6a first 1d07075454545454
+# WILD_A_MBM-NEXT: clut 0 at 420 colors 96 load 00000000 crc 9e074a99 first 08219c267cf3382e
+# WILD_B_MBM: version 10 textures 1 bitmaps 1 cluts 1 reserved 0 size 320
+# WILD_B_MBM-NEXT: texture 0 type 03 levels 1 size 16x16
+# WILD_B_MBM-NEXT:   level bitmap 18 clut 120
+# WILD_B_MBM-NEXT: bitmap 0 at 18 type 03 16x16 load 00000000 bytes 256 crc b3433f83 first 0808080808080808
+# WILD_B_MBM-NEXT: clut 0 at 120 colors 12 load 00000000 crc fa31d0e2 first 6c2c1c7fdc6d67d6
+
+# mergembm: the pattern's extension becomes .MBM
+# RUN: rm -rf %t.mergeext && mkdir -p %t.mergeext
+# RUN: %python %S/../Inputs/mkbmp.py trans %t.mergeext/a.bmp
+# RUN: cd %t.mergeext && nuon-bmp2mbm -8 -T -M16 a.bmp > %t.mergeext/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py few %t.mergeext/b.bmp
+# RUN: cd %t.mergeext && nuon-bmp2mbm -4 -NM -YCRCB b.bmp > %t.mergeext/bmp2mbm.txt
+# RUN: %python %S/../Inputs/mkbmp.py image %t.mergeext/i.bmp
+# RUN: cd %t.mergeext && nuon-bmp2mbm -IMG -16 i.bmp > %t.mergeext/bmp2mbm.txt
+# RUN: cd %t.mergeext && nuon-mergembm '*.MB?' out.mbm > msgs.txt
+# RUN: FileCheck --check-prefix=MERGEEXT_MSG --input-file=%t.mergeext/msgs.txt %s
+# RUN: %python %S/../Inputs/mbmdump.py %t.mergeext/out.MBM | FileCheck --check-prefix=MERGEEXT_OUT_MBM %s
+# MERGEEXT_MSG:  File      : out.MBM
+# MERGEEXT_MSG-NEXT:  Materials : 2
+# MERGEEXT_MSG-NEXT:  Bitmaps   : 5
+# MERGEEXT_MSG-NEXT:  Cluts     : 5
+# MERGEEXT_MSG-NEXT: -------------------------------------------------------------------------------
+# MERGEEXT_MSG-NEXT:  Adding file a.MBM
+# MERGEEXT_MSG-NEXT:  Adding file b.MBM
+# MERGEEXT_OUT_MBM: version 10 textures 2 bitmaps 5 cluts 5 reserved 0 size 2336
+# MERGEEXT_OUT_MBM-NEXT: texture 0 type 23 levels 4 size 32x32
+# MERGEEXT_OUT_MBM-NEXT:   level bitmap 40 clut 638
+# MERGEEXT_OUT_MBM-NEXT:   level bitmap 448 clut 6c0
+# MERGEEXT_OUT_MBM-NEXT:   level bitmap 550 clut 848
+# MERGEEXT_OUT_MBM-NEXT:   level bitmap 598 clut 8d0
+# MERGEEXT_OUT_MBM-NEXT: texture 1 type 09 levels 1 size 16x16
+# MERGEEXT_OUT_MBM-NEXT:   level bitmap 5b0 clut 900
+# MERGEEXT_OUT_MBM-NEXT: bitmap 0 at 40 type 23 32x32 load 00000000 bytes 1024 crc 20f9e669 first 050d0d0d0d0d0d0d
+# MERGEEXT_OUT_MBM-NEXT: bitmap 1 at 448 type 23 16x16 load 00000000 bytes 256 crc a9ad8fdc first 316c5a474717189c
+# MERGEEXT_OUT_MBM-NEXT: bitmap 2 at 550 type 23 8x8 load 00000000 bytes 64 crc aee42a48 first 2c2a1703150d2933
+# MERGEEXT_OUT_MBM-NEXT: bitmap 3 at 598 type 23 4x4 load 00000000 bytes 16 crc fa1b812d first 0209010e1007030a
+# MERGEEXT_OUT_MBM-NEXT: bitmap 4 at 5b0 type 09 16x16 load 00000000 bytes 128 crc af91e3d1 first 8888888888888845
+# MERGEEXT_OUT_MBM-NEXT: clut 0 at 638 colors 64 load 00000000 crc 9bb5e6b3 first 00002cc8a4e93aab
+# MERGEEXT_OUT_MBM-NEXT: clut 1 at 6c0 colors 192 load 00000000 crc 32c9299b first 000042b1788962b2
+# MERGEEXT_OUT_MBM-NEXT: clut 2 at 848 colors 64 load 00000000 crc cfa4017f first 00004218810e42f9
+# MERGEEXT_OUT_MBM-NEXT: clut 3 at 8d0 colors 20 load 00000000 crc e3478999 first 000071f272b53a97
+# MERGEEXT_OUT_MBM-NEXT: clut 4 at 900 colors 12 load 00000000 crc 14031e28 first 55713ddc90ce92f2
