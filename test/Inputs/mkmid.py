@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the MIDI test files of test/mergemf, and lists MIDI files.
+"""Writes the MIDI test files of test/midi, and lists MIDI files.
 
   mkmid.py song <output>   a format 1 file of three tracks: names, a tempo,
                            notes in running status, a system exclusive
