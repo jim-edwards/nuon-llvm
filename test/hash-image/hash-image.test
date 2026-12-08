@@ -1,0 +1,28 @@
+# nuon-hash-image writes the MD5 of each 128 KiB block of an image, as the
+# SDK's hash-image does. Inputs/bless.py reimplements it and checks the output.
+
+# RUN: rm -rf %t && mkdir %t && cd %t
+
+# A non-block-aligned image: two full 0x20000 blocks and a partial third.
+# RUN: %python -c "open('img.bin','wb').write(bytes((i*7)&0xff for i in range(300001)))"
+# RUN: nuon-hash-image img.bin
+# RUN: %python %S/../Inputs/bless.py hash img.bin | FileCheck --check-prefix=IMG %s
+# IMG:      hashes 3
+# IMG-NEXT: hashlist good
+
+# An image that is exactly two blocks: two hashes, no empty third.
+# RUN: %python -c "open('two.bin','wb').write(bytes(0x40000))"
+# RUN: nuon-hash-image two.bin
+# RUN: %python %S/../Inputs/bless.py hash two.bin | FileCheck --check-prefix=TWO %s
+# TWO:      hashes 2
+# TWO-NEXT: hashlist good
+
+# An empty image still produces one hash (the MD5 of no bytes), like the SDK.
+# RUN: %python -c "open('empty.bin','wb').write(b'')"
+# RUN: nuon-hash-image empty.bin
+# RUN: %python -c "d=open('empty.bin.hash','rb').read(); print('bytes', len(d)); print('md5', d.hex())" | FileCheck --check-prefix=EMPTY %s
+# EMPTY:      bytes 16
+# EMPTY-NEXT: md5 d41d8cd98f00b204e9800998ecf8427e
+
+# RUN: nuon-hash-image | FileCheck --check-prefix=USAGE %s
+# USAGE: Usage: nuon-hash-image image

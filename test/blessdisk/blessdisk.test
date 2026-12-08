@@ -1,0 +1,33 @@
+# nuon-blessdisk writes a disc blessing: the 112-byte block (with the MD5 of
+# the program up to its symbol table at 0x20 and the layout offsets), the empty
+# hash list, and the 1024-byte signature area. Inputs/bless.py reimplements
+# blessdisk and checks the output; the expected bytes match the SDK's blessdisk.
+
+# RUN: rm -rf %t && mkdir %t && cd %t
+
+# A COFF whose symbol table (f_symptr, the big-endian word at offset 8) is well
+# inside the file, so the digest covers a defined range.
+# RUN: %python %S/../Inputs/bless.py mkcoff prog.cof 0x400 0x1000
+# RUN: nuon-blessdisk prog.cof
+# RUN: %python %S/../Inputs/bless.py disk prog.cof | FileCheck --check-prefix=DISK %s
+# DISK:      length 1152 numHashes 1
+# DISK-NEXT: blessing good
+
+# The fixed header, the hash-list offset (0x70) and length (0x10), and the
+# program offset (0x70 + 0x10 + 0x400 = 0x480).
+# RUN: %python -c "d=open('prog.cof.bless','rb').read(); print(d[:6].hex()); print('coffoff', d[0x50:0x54].hex()); print('hashoff', d[0x5c:0x60].hex()); print('hashlen', d[0x60:0x64].hex())" | FileCheck --check-prefix=HDR %s
+# HDR:      426c65730001
+# HDR-NEXT: coffoff 00000480
+# HDR-NEXT: hashoff 00000070
+# HDR-NEXT: hashlen 00000010
+
+# With a nuon.dat present, its length in 2048-byte sectors is recorded at 0x64.
+# RUN: %python -c "open('nuon.dat','wb').write(bytes(5000))"
+# RUN: nuon-blessdisk prog.cof
+# RUN: %python %S/../Inputs/bless.py disk prog.cof | FileCheck --check-prefix=DAT %s
+# DAT:      blessing good
+# RUN: %python -c "d=open('prog.cof.bless','rb').read(); print('datsectors', d[0x64:0x68].hex())" | FileCheck --check-prefix=SECT %s
+# SECT: datsectors 00000003
+
+# RUN: nuon-blessdisk | FileCheck --check-prefix=USAGE %s
+# USAGE: Usage: nuon-blessdisk coff-file [app-type]

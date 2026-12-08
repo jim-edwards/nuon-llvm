@@ -1,0 +1,24 @@
+# nuon-blessdriver writes a 32-byte blessing: "Bles", the format 2, the MD5 of
+# the whole driver file at offset 6, then zeros. Inputs/bless.py checks it.
+
+# RUN: rm -rf %t && mkdir %t && cd %t
+
+# RUN: %python -c "open('drv','wb').write(bytes((i*13+1)&0xff for i in range(5000)))"
+# RUN: nuon-blessdriver drv
+# RUN: %python %S/../Inputs/bless.py driver drv | FileCheck --check-prefix=DRV %s
+# DRV:      length 32
+# DRV-NEXT: blessing good
+
+# The magic and format are fixed and the ten bytes after the digest are zero.
+# RUN: %python -c "d=open('drv.bless','rb').read(); print(d[:6].hex()); print(d[22:].hex())" | FileCheck --check-prefix=HEX %s
+# HEX:      426c65730002
+# HEX-NEXT: 00000000000000000000
+
+# An empty driver: MD5 of no bytes.
+# RUN: %python -c "open('e','wb').write(b'')"
+# RUN: nuon-blessdriver e
+# RUN: %python -c "d=open('e.bless','rb').read(); print(d[6:22].hex())" | FileCheck --check-prefix=EMPTY %s
+# EMPTY: d41d8cd98f00b204e9800998ecf8427e
+
+# RUN: nuon-blessdriver | FileCheck --check-prefix=USAGE %s
+# USAGE: Usage: nuon-blessdriver driver

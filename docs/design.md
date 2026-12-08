@@ -560,8 +560,10 @@ layout check assumed otherwise, and its padding type is packed instead.
 The SDK prepares a program for a disc with `vmstrip`, which removes its
 symbols, `coffpack`, which merges its sections, `CreateNuonCD`, which wraps
 it in the image a NUON player runs from a CD-R, and `vmmakeapp`, which signs
-it for a DVD. `nuon-vmstrip`, `nuon-coffpack`, `nuon-createcd` and
-`nuon-makeapp` replace them. They take the
+it for a DVD, and `blessdisk`, `blessdriver` and `hash-image`, which bless
+discs and drivers. `nuon-vmstrip`, `nuon-coffpack`, `nuon-createcd`,
+`nuon-makeapp`, `nuon-blessdisk`, `nuon-blessdriver` and `nuon-hash-image`
+replace them. They take the
 same arguments and write the same bytes and messages, so SDK makefiles can use
 them unchanged; the differences are listed in each tool's header comment.
 Everything below was learned by running the SDK tools on test files.
@@ -626,9 +628,39 @@ Current GnuPG no longer makes ElGamal signatures, so `nuon-makeapp` makes
 them itself, reading the key from the SDK's GnuPG keyring. The signature's
 creation time and its two numbers differ from run to run, as they do with
 GnuPG; everything else is the same as `vmmakeapp`'s output, and the SDK's
-GnuPG verifies the signatures. The SDK's other keys, for discs and drivers,
-are protected by passphrases the SDK does not include, and `blessdisk`,
-`blessdriver` and `hash-image` are not replaced yet.
+GnuPG verifies the signatures.
+
+### Disc and driver blessings
+
+Discs and drivers are blessed by three more SDK tools, which `nuon-blessdisk`,
+`nuon-blessdriver` and `nuon-hash-image` replace. Unlike `vmmakeapp`, none of
+these sign: they only write the blessing or hash block, and the SDK's
+`makedisk`/`makedriver` scripts run GnuPG over it separately. (The SDK's disc
+and driver signing keys are passphrase-protected and the passphrases were
+never released — the one in the SDK's own authentication notes does not
+decrypt them — so that signing step still needs a key the project does not
+have; the blessing tools themselves are complete.)
+
+- `blessdriver` writes `<driver>.bless`, 32 bytes: `Bles`, the format 2
+  (16 bits), at offset 6 the MD5 of the *whole* driver file (not just its
+  COFF headers and sections, as `blessapp` hashes), then a 4-byte
+  speed/compatibility flag and 6 reserved bytes, all zero.
+- `hash-image` writes `<image>.hash`, the MD5 of each 0x20000-byte (128 KiB)
+  block of a disc image in order, 16 bytes each; the last block is whatever
+  is left, and an empty image still yields one hash (the MD5 of no bytes).
+- `blessdisk` writes `<program>.bless`: the 112-byte blessing, then a hash
+  list of empty 16-byte entries (filled in later by mastering), then a
+  1024-byte signature area. The blessing holds `Bles`, the format 1, and at
+  0x20 the MD5 of the program up to its COFF symbol table (the big-endian
+  word at COFF offset 8); at 0x50 the offset to the program (blessing + hash
+  list + signature area), at 0x5c the hash list's offset (0x70) and at 0x60
+  its length, and, if a `nuon.dat` is present in the current directory, at
+  0x64 its length in 2048-byte sectors. The number of hash entries is one per
+  128 KiB of the program, `nuon.dat`, blessing, signature area and the hash
+  list itself, rounded up as `blessdisk` rounds it. `blessdisk` takes an
+  app-type argument but, through a quirk of the original, writes it to its
+  template only after the file is written, so it never reaches the output;
+  `nuon-blessdisk` reproduces that.
 
 ### NUON.CD
 
@@ -747,6 +779,10 @@ by hand because those tools are proprietary.
    for each rule and error case, comparing the output files, the messages and
    the exit status. Signatures from `nuon-makeapp` were checked with the
    SDK's GnuPG, and a signed program runs in Nuance as the unsigned one does.
+   `nuon-blessdriver`, `nuon-blessdisk` and `nuon-hash-image` were likewise
+   run next to `blessdriver`, `blessdisk` and `hash-image` on programs and
+   images of many sizes, with and without a `nuon.dat`, and at the 128 KiB
+   block boundaries: every `.bless` and `.hash` file matches byte for byte.
 9. **Graphics tools.** The SDK samples' images convert to the files the
    samples ship with, and about a thousand random images and option sets
    give the same files and messages from `nuon-bmp2mbm` as from `BMP2MBM`.

@@ -23,7 +23,10 @@ SDK, the NUON BIOS and the
 | `nuon-cof2elf` | Converts the SDK's COFF objects and libraries to ELF (`nuon-ld` does this itself). |
 | `nuon-coffpack` | Replaces the SDK's `coffpack`: merges a program's sections for loading from a disc. Same options and output. |
 | `nuon-vmstrip` | Replaces the SDK's `vmstrip`: removes symbols and debugging information from objects and programs. Same options (except `-D`, for drivers) and output. |
-| `nuon-makeapp` | Replaces the SDK's `vmmakeapp`, which signs a program for DVD (`nuon.run`): same arguments and output, with the SDK's signing key. It makes the GnuPG 1.x ElGamal signature itself, which current GnuPG cannot. Disc and driver signing are not done yet. |
+| `nuon-makeapp` | Replaces the SDK's `vmmakeapp`, which signs a program for DVD (`nuon.run`): same arguments and output, with the SDK's signing key. It makes the GnuPG 1.x ElGamal signature itself, which current GnuPG cannot. |
+| `nuon-blessdriver` | Replaces the SDK's `blessdriver`: writes a driver's 32-byte blessing (`<driver>.bless`), the MD5 of the whole file. Same output. |
+| `nuon-blessdisk` | Replaces the SDK's `blessdisk`: writes a disc's blessing (`<program>.bless`) — the 112-byte block, the empty hash list sized to the image, and the signature area — reading `nuon.dat` for its size. Same output. |
+| `nuon-hash-image` | Replaces the SDK's `hash-image`: writes the MD5 of each 128 KiB block of a disc image (`<image>.hash`). Same output. |
 | `nuon-createcd` | Replaces the SDK's `CreateNuonCD`, which is Windows-only: writes the `NUON.CD` image for a CD-R. Same command line and output; it takes the signed CD loader from the SDK. |
 | Graphics converters | `nuon-bmp2mbm`, `nuon-mbminfo`, `nuon-mbmpos`, `nuon-mergembm` and `nuon-tfn2mbm` replace the SDK's Windows-only M3DL texture tools (`BMP2MBM`, `MBMINFO`, `MBMPOS`, `MERGEMBM`, `TFN2MBM`), and `nuon-rgb2ycrcb` its `rgb2ycrcb`: same options, messages and output, down to the colour quantizer's choices. `nuon-mbm2bmp` and `nuon-ycrcb2bmp` go the other way, back to BMP files. |
 | C and media libraries | The SDK's, for now. `runtime/c99` adds the parts of C99 that its C library lacks and libc++ needs (`snprintf`, `strtoll`, `<inttypes.h>`, the C99 math functions). |
@@ -38,6 +41,7 @@ How this was checked:
 - The hand-written assembly in Nuance (its BIOS and minibios) assembles to output identical to llama's.
 - Objects converted with `nuon-elf2cof` link with `vmld` to the same executable as llama's.
 - `nuon-coffpack`, `nuon-createcd` and `nuon-vmstrip` write the same bytes and messages as `coffpack`, `CreateNuonCD` and `vmstrip` for every SDK sample program (and, for `vmstrip`, every object, with random option sets), and for test files made to try each rule and error case.
+- `nuon-blessdriver`, `nuon-blessdisk` and `nuon-hash-image` write the same `.bless` and `.hash` files as the SDK's `blessdriver`, `blessdisk` and `hash-image`, checked next to them on programs and images of many sizes, with and without a `nuon.dat`, and at the block boundaries.
 - The graphics converters were run next to the SDK's (under Wine) on the SDK samples' images, which they convert to identical files, and on about a thousand random images and option sets: `nuon-bmp2mbm` writes the same files and messages for all of them. The differences that remain are listed in each tool's header comment.
 - All 55 SDK sample programs that build on Linux, relinked with `nuon-ld` from the same objects and libraries, are identical to `vmld`'s output: every section's load and run address and contents, and every global symbol.
 
@@ -162,7 +166,7 @@ cmake -G Ninja -S build/llvm-project/llvm -B build/llvm \
   -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF \
   -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF \
   -DCLANG_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_DOCS=OFF
-cmake --build build/llvm --target clang clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp lld FileCheck not count
+cmake --build build/llvm --target clang clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp lld FileCheck not count
 python3 utils/build-runtime.py --tools build/llvm/bin --llvm-src build/llvm-project --sdk path/to/nuon-sdk/vmlabs
 python3 build/llvm-project/llvm/utils/lit/lit.py -v test --param llvm_tools_dir=build/llvm/bin
 ```
@@ -203,7 +207,7 @@ splitting programs into assembly and data, matching decompiled C) live in
 - `clang/lib/Basic/Targets/NUON.*`, `clang/lib/CodeGen/Targets/NUON.cpp`, `clang/lib/Driver/ToolChains/NUON.*`: clang's NUON target, ABI and driver.
 - `llvm/tools/nuon-elf2cof`, `llvm/tools/nuon-cof2elf`: the converters between ELF and COFF.
 - `llvm/tools/nuon-ld`: the `vmld`-compatible linker front end.
-- `llvm/tools/nuon-coffpack`, `llvm/tools/nuon-createcd`, `llvm/tools/nuon-vmstrip`, `llvm/tools/nuon-makeapp`: replacements for the SDK's program tools.
+- `llvm/tools/nuon-coffpack`, `llvm/tools/nuon-createcd`, `llvm/tools/nuon-vmstrip`, `llvm/tools/nuon-makeapp`, `llvm/tools/nuon-blessdriver`, `llvm/tools/nuon-blessdisk`, `llvm/tools/nuon-hash-image`: replacements for the SDK's program tools.
 - `llvm/tools/nuon-gfx`: the graphics converters and MBM tools, and the tools that convert back to BMP.
 - `lld/ELF/Arch/NUON.cpp`: the NUON port of `ld.lld`.
 - `patches/llvm-nuon.patch`: the changes to LLVM, clang, lld and the C++ runtime themselves (a new architecture in `Triple` and its data layout, the ELF machine and relocation numbers, three assembler-parser options for llama syntax, registering the clang target and lld port, and the NUON port of libunwind).

@@ -30,6 +30,7 @@ for name in ("clang", "llc", "llvm-mc", "llvm-objdump", "llvm-readobj", "nuon-el
              "nuon-coffpack", "nuon-createcd", "nuon-vmstrip", "nuon-makeapp",
              "nuon-bmp2mbm", "nuon-mbminfo", "nuon-mbmpos", "nuon-mergembm",
              "nuon-tfn2mbm", "nuon-rgb2ycrcb", "nuon-mbm2bmp", "nuon-ycrcb2bmp",
+             "nuon-blessdriver", "nuon-blessdisk", "nuon-hash-image",
              "nuon-cof2elf", "nuon-ld", "ld.lld",
              "FileCheck", "not", "count"):
     exe = name + (".exe" if sys.platform == "win32" else "")
