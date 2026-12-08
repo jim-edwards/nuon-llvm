@@ -1,3 +1,181 @@
+diff --git a/clang/include/clang/Basic/TargetInfo.h b/clang/include/clang/Basic/TargetInfo.h
+index 3aba4d2..5901434 100644
+--- a/clang/include/clang/Basic/TargetInfo.h
++++ b/clang/include/clang/Basic/TargetInfo.h
+@@ -228,6 +228,8 @@ class TargetInfo : public TransferrableTargetInfo,
+   TargetOptions *TargetOpts;
+   llvm::Triple Triple;
+ protected:
++  unsigned MinRecordAlign = 0;
++
+   // Target values set by the ctor of the actual target implementation.  Default
+   // values are specified by the TargetInfo constructor.
+   bool HasMustTail;
+@@ -756,6 +758,10 @@ public:
+     return DefaultAlignForAttributeAligned;
+   }
+ 
++  /// The minimum alignment of a structure or union that is not packed, in
++  /// bits, or 0 for none.
++  unsigned getMinRecordAlign() const { return MinRecordAlign; }
++
+   /// getMinGlobalAlign - Return the minimum alignment of a global variable,
+   /// unless its alignment is explicitly reduced via attributes. If \param
+   /// HasNonWeakDef is true, this concerns a VarDecl which has a definition
+diff --git a/clang/include/clang/Options/Options.td b/clang/include/clang/Options/Options.td
+index a7b9463..1bbaa51 100644
+--- a/clang/include/clang/Options/Options.td
++++ b/clang/include/clang/Options/Options.td
+@@ -5480,6 +5480,25 @@ def mguard_EQ : Joined<["-"], "mguard=">, Group<m_Group>,
+   HelpText<"Enable or disable Control Flow Guard checks and guard tables emission">,
+   Values<"none,cf,cf-nochecks">;
+ def mmcu_EQ : Joined<["-"], "mmcu=">, Group<m_Group>;
++
++// Options of the VM Labs NUON compiler (mgcc).
++let Flags = [TargetSpecific] in {
++def mbl : Flag<["-"], "mbl">, Group<m_Group>,
++  HelpText<"Link a NUON program with the boot loader startup code and BIOS">;
++def mnopatch : Flag<["-"], "mnopatch">, Group<m_Group>,
++  HelpText<"Do not reserve the NUON BIOS patch area when linking">;
++def mpe0 : Flag<["-"], "mpe0">, Group<m_Group>,
++  HelpText<"Link a NUON program to run on MPE 0">;
++foreach N = ["1", "2", "3"] in
++def mpe#N : Flag<["-"], "mpe"#N>, Group<m_Group>,
++  HelpText<"Accepted for compatibility with the VM Labs NUON compiler">;
++def mreopt : Flag<["-"], "mreopt">, Group<m_Group>,
++  HelpText<"Accepted for compatibility with the VM Labs NUON compiler">;
++def mreopt_more : Flag<["-"], "mreopt-more">, Group<m_Group>,
++  HelpText<"Accepted for compatibility with the VM Labs NUON compiler">;
++def mrom : Flag<["-"], "mrom">, Group<m_Group>,
++  HelpText<"Accepted for compatibility with the VM Labs NUON compiler">;
++}
+ def msim : Flag<["-"], "msim">, Group<m_Group>;
+ def mfix_and_continue : Flag<["-"], "mfix-and-continue">, Group<clang_ignored_m_Group>;
+ def mieee_fp : Flag<["-"], "mieee-fp">, Group<clang_ignored_m_Group>;
+diff --git a/clang/lib/AST/RecordLayoutBuilder.cpp b/clang/lib/AST/RecordLayoutBuilder.cpp
+index 854f88f..7a32ba4 100644
+--- a/clang/lib/AST/RecordLayoutBuilder.cpp
++++ b/clang/lib/AST/RecordLayoutBuilder.cpp
+@@ -1313,6 +1313,11 @@ void ItaniumRecordLayoutBuilder::InitializeLayout(const Decl *D) {
+ 
+   Packed = D->hasAttr<PackedAttr>();
+ 
++  // Some ABIs give every structure and union a minimum alignment.
++  if (!Packed)
++    if (unsigned MinAlign = Context.getTargetInfo().getMinRecordAlign())
++      UpdateAlignment(Context.toCharUnitsFromBits(MinAlign));
++
+   // Honor the default struct packing maximum alignment flag.
+   if (unsigned DefaultMaxFieldAlignment = Context.getLangOpts().PackStruct) {
+     MaxFieldAlignment = CharUnits::fromQuantity(DefaultMaxFieldAlignment);
+diff --git a/clang/lib/Basic/CMakeLists.txt b/clang/lib/Basic/CMakeLists.txt
+index 21851e7..1d798d1 100644
+--- a/clang/lib/Basic/CMakeLists.txt
++++ b/clang/lib/Basic/CMakeLists.txt
+@@ -105,6 +105,7 @@ add_clang_library(clangBasic
+   Targets/DirectX.cpp
+   Targets/Hexagon.cpp
+   Targets/Lanai.cpp
++  Targets/NUON.cpp
+   Targets/LoongArch.cpp
+   Targets/M68k.cpp
+   Targets/MSP430.cpp
+diff --git a/clang/lib/Basic/Targets.cpp b/clang/lib/Basic/Targets.cpp
+index 8c01cfc..240747e 100644
+--- a/clang/lib/Basic/Targets.cpp
++++ b/clang/lib/Basic/Targets.cpp
+@@ -23,6 +23,7 @@
+ #include "Targets/DirectX.h"
+ #include "Targets/Hexagon.h"
+ #include "Targets/Lanai.h"
++#include "Targets/NUON.h"
+ #include "Targets/LoongArch.h"
+ #include "Targets/M68k.h"
+ #include "Targets/MSP430.h"
+@@ -135,6 +136,9 @@ std::unique_ptr<TargetInfo> AllocateTarget(const llvm::Triple &Triple,
+   case llvm::Triple::lanai:
+     return std::make_unique<LanaiTargetInfo>(Triple, Opts);
+ 
++  case llvm::Triple::nuon:
++    return std::make_unique<NUONTargetInfo>(Triple, Opts);
++
+   case llvm::Triple::aarch64_32:
+     if (Triple.isOSDarwin())
+       return std::make_unique<DarwinAArch64TargetInfo>(Triple, Opts);
+diff --git a/clang/lib/CodeGen/CMakeLists.txt b/clang/lib/CodeGen/CMakeLists.txt
+index 853f038..4e2577b 100644
+--- a/clang/lib/CodeGen/CMakeLists.txt
++++ b/clang/lib/CodeGen/CMakeLists.txt
+@@ -145,6 +145,7 @@ add_clang_library(clangCodeGen
+   Targets/DirectX.cpp
+   Targets/Hexagon.cpp
+   Targets/Lanai.cpp
++  Targets/NUON.cpp
+   Targets/LoongArch.cpp
+   Targets/M68k.cpp
+   Targets/MSP430.cpp
+diff --git a/clang/lib/CodeGen/CodeGenModule.cpp b/clang/lib/CodeGen/CodeGenModule.cpp
+index a910e5e..f4264cc 100644
+--- a/clang/lib/CodeGen/CodeGenModule.cpp
++++ b/clang/lib/CodeGen/CodeGenModule.cpp
+@@ -289,6 +289,9 @@ createTargetCodeGenInfo(CodeGenModule &CGM) {
+     return createHexagonTargetCodeGenInfo(CGM);
+   case llvm::Triple::lanai:
+     return createLanaiTargetCodeGenInfo(CGM);
++
++  case llvm::Triple::nuon:
++    return createNUONTargetCodeGenInfo(CGM);
+   case llvm::Triple::r600:
+     return createAMDGPUTargetCodeGenInfo(CGM);
+   case llvm::Triple::amdgpu:
+diff --git a/clang/lib/CodeGen/TargetInfo.h b/clang/lib/CodeGen/TargetInfo.h
+index 9405cf0..73589d3 100644
+--- a/clang/lib/CodeGen/TargetInfo.h
++++ b/clang/lib/CodeGen/TargetInfo.h
+@@ -519,6 +519,9 @@ createHexagonTargetCodeGenInfo(CodeGenModule &CGM);
+ std::unique_ptr<TargetCodeGenInfo>
+ createLanaiTargetCodeGenInfo(CodeGenModule &CGM);
+ 
++std::unique_ptr<TargetCodeGenInfo>
++createNUONTargetCodeGenInfo(CodeGenModule &CGM);
++
+ std::unique_ptr<TargetCodeGenInfo>
+ createLoongArchTargetCodeGenInfo(CodeGenModule &CGM, unsigned GRLen,
+                                  unsigned FLen);
+diff --git a/clang/lib/Driver/CMakeLists.txt b/clang/lib/Driver/CMakeLists.txt
+index 506536c..900cb2d 100644
+--- a/clang/lib/Driver/CMakeLists.txt
++++ b/clang/lib/Driver/CMakeLists.txt
+@@ -80,6 +80,7 @@ add_clang_library(clangDriver
+   ToolChains/MipsLinux.cpp
+   ToolChains/MinGW.cpp
+   ToolChains/MSP430.cpp
++  ToolChains/NUON.cpp
+   ToolChains/MSVC.cpp
+   ToolChains/NetBSD.cpp
+   ToolChains/OHOS.cpp
+diff --git a/clang/lib/Driver/Driver.cpp b/clang/lib/Driver/Driver.cpp
+index e606cdc..0a97cc6 100644
+--- a/clang/lib/Driver/Driver.cpp
++++ b/clang/lib/Driver/Driver.cpp
+@@ -30,6 +30,7 @@
+ #include "ToolChains/Hurd.h"
+ #include "ToolChains/LFILinux.h"
+ #include "ToolChains/Lanai.h"
++#include "ToolChains/NUON.h"
+ #include "ToolChains/Linux.h"
+ #include "ToolChains/MSP430.h"
+ #include "ToolChains/MSVC.h"
+@@ -7274,6 +7275,9 @@ const ToolChain &Driver::getToolChain(const ArgList &Args,
+       case llvm::Triple::lanai:
+         TC = std::make_unique<toolchains::LanaiToolChain>(*this, Target, Args);
+         break;
++      case llvm::Triple::nuon:
++        TC = std::make_unique<toolchains::NUONToolChain>(*this, Target, Args);
++        break;
+       case llvm::Triple::xcore:
+         TC = std::make_unique<toolchains::XCoreToolChain>(*this, Target, Args);
+         break;
 diff --git a/lld/ELF/CMakeLists.txt b/lld/ELF/CMakeLists.txt
 index e22897c..f42cd60 100644
 --- a/lld/ELF/CMakeLists.txt
@@ -108,6 +286,26 @@ index 0000000..079f0ea
 +ELF_RELOC(R_NUON_BRA32,         20)  // 32-bit bra
 +ELF_RELOC(R_NUON_BRA48,         21)  // 48-bit bra
 +ELF_RELOC(R_NUON_STS_ADDR,      22)  // 64-bit st_s #imm destination address
+diff --git a/llvm/include/llvm/IR/RuntimeLibcalls.td b/llvm/include/llvm/IR/RuntimeLibcalls.td
+index d5f38b9..e9a3697 100644
+--- a/llvm/include/llvm/IR/RuntimeLibcalls.td
++++ b/llvm/include/llvm/IR/RuntimeLibcalls.td
+@@ -2659,6 +2659,15 @@ def LanaiSystemLibrary
+   let DefaultLibcallCallingConv = FASTCC;
+ }
+ 
++//===----------------------------------------------------------------------===//
++// NUON Runtime Libcalls
++//===----------------------------------------------------------------------===//
++
++def isNUON : RuntimeLibcallPredicate<"TT.getArch() == Triple::nuon">;
++
++def NUONSystemLibrary
++    : SystemRuntimeLibrary<isNUON, (add DefaultLibcallImpls32)>;
++
+ //===----------------------------------------------------------------------===//
+ // Mips16 Runtime Libcalls
+ //===----------------------------------------------------------------------===//
 diff --git a/llvm/include/llvm/MC/MCAsmInfo.h b/llvm/include/llvm/MC/MCAsmInfo.h
 index 6b29225..e7a636c 100644
 --- a/llvm/include/llvm/MC/MCAsmInfo.h
@@ -332,6 +530,33 @@ index 0d742e3..2a6a2d4 100644
    default:
      // Nothing to do.
      break;
+diff --git a/llvm/lib/TargetParser/TargetDataLayout.cpp b/llvm/lib/TargetParser/TargetDataLayout.cpp
+index 18f0c13..61a678a 100644
+--- a/llvm/lib/TargetParser/TargetDataLayout.cpp
++++ b/llvm/lib/TargetParser/TargetDataLayout.cpp
+@@ -508,6 +508,13 @@ static std::string computeLanaiDataLayout() {
+          "-S64";    // 64 bit natural stack alignment
+ }
+ 
++static std::string computeNUONDataLayout() {
++  // Matches the VM Labs C compiler: big endian, 32-bit pointers, 64-bit
++  // integers and doubles aligned to 8, aggregates aligned to at least 4, a
++  // 16-byte aligned stack, and a leading underscore on C names.
++  return "E-m:o-p:32:32-i64:64-f64:64-a:0:32-n32-S128";
++}
++
+ static std::string computeWebAssemblyDataLayout(const Triple &TT) {
+   return TT.getArch() == Triple::wasm64
+              ? (TT.isOSEmscripten() ? "e-m:e-p:64:64-p10:8:8-p20:8:8-i64:64-"
+@@ -644,6 +651,8 @@ std::string Triple::computeDataLayout(StringRef ABIName) const {
+     return computeSPIRVDataLayout(*this);
+   case Triple::lanai:
+     return computeLanaiDataLayout();
++  case Triple::nuon:
++    return computeNUONDataLayout();
+   case Triple::wasm32:
+   case Triple::wasm64:
+     return computeWebAssemblyDataLayout(*this);
 diff --git a/llvm/lib/TargetParser/Triple.cpp b/llvm/lib/TargetParser/Triple.cpp
 index 2e4fe7c..c648536 100644
 --- a/llvm/lib/TargetParser/Triple.cpp

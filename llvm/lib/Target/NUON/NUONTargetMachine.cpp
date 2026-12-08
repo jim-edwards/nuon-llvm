@@ -1,16 +1,98 @@
-//===-- NUONTargetMachine.cpp - NUON code generator entry point -----------===//
+//===-- NUONTargetMachine.cpp - NUON target machine -----------------------===//
 //
 // Part of the nuon-llvm project, under the Apache License v2.0 with LLVM
 // Exceptions. See the LICENSE file for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 //===----------------------------------------------------------------------===//
-//
-// There is no NUON code generator yet. Tools that call InitializeAllTargets()
-// still link, and simply find no target machine for NUON.
-//
-//===----------------------------------------------------------------------===//
 
+#include "NUONTargetMachine.h"
+#include "NUON.h"
+#include "NUONMachineFunctionInfo.h"
+#include "TargetInfo/NUONTargetInfo.h"
+#include "llvm/BinaryFormat/ELF.h"
+#include "llvm/CodeGen/Passes.h"
+#include "llvm/CodeGen/TargetPassConfig.h"
+#include "llvm/IR/GlobalObject.h"
+#include "llvm/MC/MCContext.h"
+#include "llvm/MC/MCSectionELF.h"
+#include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Compiler.h"
 
-extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeNUONTarget() {}
+using namespace llvm;
+
+extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeNUONTarget() {
+  RegisterTargetMachine<NUONTargetMachine> X(getTheNUONTarget());
+  PassRegistry &PR = *PassRegistry::getPassRegistry();
+  initializeNUONAsmPrinterPass(PR);
+  initializeNUONDAGToDAGISelLegacyPass(PR);
+  initializeNUONHazardPass(PR);
+}
+
+void NUONTargetObjectFile::Initialize(MCContext &Ctx,
+                                      const TargetMachine &TM) {
+  TargetLoweringObjectFileELF::Initialize(Ctx, TM);
+  RodataSection =
+      Ctx.getELFSection("rodata", ELF::SHT_PROGBITS, ELF::SHF_ALLOC);
+}
+
+MCSection *NUONTargetObjectFile::SelectSectionForGlobal(
+    const GlobalObject *GO, SectionKind Kind, const TargetMachine &TM) const {
+  if (Kind.isText())
+    return TextSection;
+  if (Kind.isBSS())
+    return BSSSection;
+  if (Kind.isReadOnly())
+    return RodataSection;
+  return DataSection;
+}
+
+MCSection *NUONTargetObjectFile::getSectionForConstant(
+    const DataLayout &DL, SectionKind Kind, const Constant *C,
+    Align &Alignment, const Function *F) const {
+  return RodataSection;
+}
+
+NUONTargetMachine::NUONTargetMachine(const Target &T, const Triple &TT,
+                                     StringRef CPU, StringRef FS,
+                                     const TargetOptions &Options,
+                                     std::optional<Reloc::Model> RM,
+                                     std::optional<CodeModel::Model> CM,
+                                     CodeGenOptLevel OL, bool JIT)
+    : CodeGenTargetMachineImpl(T, TT.computeDataLayout(), TT, CPU, FS,
+                               Options, RM.value_or(Reloc::Static),
+                               getEffectiveCodeModel(CM, CodeModel::Small),
+                               OL),
+      TLOF(std::make_unique<NUONTargetObjectFile>()),
+      Subtarget(TT, CPU, FS, *this) {
+  initAsmInfo();
+}
+
+MachineFunctionInfo *NUONTargetMachine::createMachineFunctionInfo(
+    BumpPtrAllocator &Allocator, const Function &F,
+    const TargetSubtargetInfo *STI) const {
+  return NUONMachineFunctionInfo::create<NUONMachineFunctionInfo>(Allocator, F,
+                                                                  STI);
+}
+
+namespace {
+class NUONPassConfig : public TargetPassConfig {
+public:
+  NUONPassConfig(NUONTargetMachine &TM, PassManagerBase &PM)
+      : TargetPassConfig(TM, PM) {}
+
+  void addIRPasses() override {
+    addPass(createAtomicExpandLegacyPass());
+    TargetPassConfig::addIRPasses();
+  }
+  bool addInstSelector() override {
+    addPass(createNUONISelDag(getTM<NUONTargetMachine>()));
+    return false;
+  }
+  void addPreEmitPass2() override { addPass(createNUONHazardPass()); }
+};
+} // namespace
+
+TargetPassConfig *NUONTargetMachine::createPassConfig(PassManagerBase &PM) {
+  return new NUONPassConfig(*this, PM);
+}

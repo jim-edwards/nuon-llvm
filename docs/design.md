@@ -1,9 +1,10 @@
 # nuon-llvm design
 
-This document describes nuon-llvm so far: an LLVM assembler and disassembler
-for the NUON media processor (MPE), a linker (`ld.lld` with a NUON port and
-`nuon-ld`, a front end that works like the VM Labs linker), and converters
-between ELF and the VM Labs COFF format. It records the decisions made and the
+This document describes nuon-llvm so far: a C compiler (clang with an LLVM
+code generator for the NUON media processor, the MPE), an assembler and
+disassembler, a linker (`ld.lld` with a NUON port and `nuon-ld`, a front end
+that works like the VM Labs linker), and converters between ELF and the VM
+Labs COFF format. It records the decisions made and the
 facts about the hardware and the VM Labs tools they rest on.
 
 ## Goals
@@ -18,15 +19,17 @@ facts about the hardware and the VM Labs tools they rest on.
 4. Build on LLVM, so that later phases (a linker, a C compiler, debug
    information) extend the same target instead of starting again.
 
-Not yet done: code generation, C/C++ libraries, debug information, and
-llama's optimizer (`-O`).
+Not yet done: packing instructions into packets and filling delay slots in
+compiled code, C++, open C and media libraries, and llama's optimizer
+(`-O`).
 
 ## Repository layout and LLVM version
 
 The repository is not an LLVM fork. It holds:
 
-- the NUON target (`llvm/lib/Target/NUON`) and the converter
-  (`llvm/tools/nuon-elf2cof`), as directories to drop into an LLVM tree;
+- the NUON target (`llvm/lib/Target/NUON`), clang's NUON files, the lld
+  port and the tools (`llvm/tools/nuon-*`), as files and directories to drop
+  into an LLVM tree;
 - `patches/llvm-nuon.patch`, the changes to LLVM's own files;
 - `llvm-version.txt`, the LLVM release they apply to and its checksum.
 
@@ -45,6 +48,9 @@ The core patch is kept to what a new target cannot do on its own:
 | `MCAsmInfo::UseLlamaStyleMacros` | llama macros use bare parameter names (LLVM's `.altmacro` behaviour), end with `.mend`, and llama closes `.if` with `.end`. |
 | `llvm-mc` honours `MCAsmInfo::UseMotorolaIntegers` | llama writes hexadecimal as `$1F`. |
 | lld: register the NUON port and the `nuonelf` emulation | lld has no way to add a target from outside. |
+| The NUON data layout, and a runtime library entry in `RuntimeLibcalls.td` | Both are tables in LLVM's own sources. |
+| clang: register the target, its ABI and its driver, and add `mgcc`'s `-m` options | clang has no way to add a target from outside either. |
+| clang: `TargetInfo::MinRecordAlign` | `mgcc` aligns every structure and union to at least 4 bytes (see below), which no existing clang setting expresses. |
 
 All of these are off unless a target asks for them, so the patch is a
 candidate for upstreaming along with the target.
@@ -314,6 +320,134 @@ addresses and links again with a linker script that places every section and
 defines the symbols. COFF inputs are converted with `nuon-cof2elf` first, and
 the output with `nuon-elf2cof`.
 
+## The compiler
+
+`clang --target=nuon` compiles C. The goal for now is to be a drop-in
+replacement for the VM Labs compiler, `mgcc` (GCC 2.95.3), so that its output
+links with the SDK's libraries, which were built by `mgcc`, and with objects
+`mgcc` builds. Every rule below was found by compiling test functions with
+`mgcc` and reading the assembly it writes, and is checked by running programs
+built by both compilers.
+
+### Types and layout
+
+- Big-endian. `char` is signed. `short` 16 bits, `int`, `long` and pointers 32,
+  `long long` 64. `float` and `double` are IEEE single and double;
+  `long double` is `double`.
+- `long long` and `double` are 8-byte aligned.
+- Every structure and union is at least 4-byte aligned, whatever its members,
+  so `struct { char c; }` has size 4. This is `MinRecordAlign`.
+- `size_t` is `unsigned int`; `wchar_t` is `unsigned short`.
+- C names get a leading underscore. In the data layout this is the Mach-O
+  mangling mode (`m:o`), which also gives private labels an `L` prefix.
+- `va_list` is a `char *`. Every variadic argument starts in a new 4-byte
+  slot, doubles included.
+
+### Calling convention
+
+- Arguments go in `r0`..`r9`, a word at a time. A value of several words goes
+  entirely in registers or entirely on the stack. A 64-bit value needs no
+  even register.
+- The rest go on the stack in 4-byte slots, starting at the stack pointer
+  (`r31`) on entry, in order.
+- In a variadic function the last named argument counts as anonymous, as in
+  GCC 2.95 without `STRICT_ARGUMENT_NAMING`. The named arguments before it
+  are passed in registers, and it and the anonymous ones go on the stack, so
+  `va_start` finds them all in memory. For `printf(fmt, ...)` that puts every
+  argument on the stack; `sprintf(buf, fmt, ...)` gets `buf` in `r0`.
+- Structures and unions of up to 10 words are passed by value like arrays of
+  words, in registers when they fit. Larger ones are copied to the stack.
+- Results come back in `r0`, or `r0` and `r1` for 64-bit values, the high word
+  in `r0`. Structures and unions are returned in memory: the caller passes
+  the address as a hidden first argument, in `r0`.
+- `char` and `short` arguments and results are passed extended to 32 bits.
+  `mgcc` extends them both when it sends them and when it receives them;
+  clang relies on the sender.
+- `r12`..`r28` are preserved across calls (the callee saves those it uses);
+  `r0`..`r11` and `r29` are not. `r30` is the frame pointer and `r31` the
+  stack pointer, kept 16-byte aligned.
+
+### Frames
+
+Every function that calls another or needs stack space has a frame like
+`mgcc`'s:
+
+```
+        caller's outgoing arguments     <- r31 on entry
+FP ->   v7 (r28..r31), and the return address in r29
+        saved vectors v3..v6, as used
+        locals and spill slots
+        outgoing arguments              <- r31
+```
+
+The prologue loads the return address (`rz`) into `r29`, saves the vector
+`v7` (`r28`..`r31`) at entry minus 16, makes that the frame pointer, saves
+the vectors of callee-saved registers the function uses and drops `r31` by
+the frame size. The epilogue restores `r31` from the frame pointer. `mgcc` gives
+every function a frame; clang leaves it out of a function that calls nothing
+and needs no stack space. Local variables and spill slots are
+addressed from the frame pointer.
+
+### Pipeline hazards
+
+The MPE does not interlock, so the compiler keeps the pipeline rules the VM
+Labs documentation sets out:
+
+- The result of a load, or of a multiply other than `addm`, `subm` and
+  `buttm`, is not available in the next packet. A `nop` goes between them and
+  a following instruction that reads or writes the register.
+- No MEM unit move (`mv_s`, `mv_v`, `mirror`) may follow a load, and no
+  `addm`, `subm` or `buttm` may follow a multiply, because the register write
+  port is busy.
+- Branches, calls and returns use the forms whose delay slots are not
+  executed (`bra ...,nop`, `jsr ...,nop`, `rts nop`).
+
+A late pass (`NUONHazards.cpp`) adds the `nop`s. Each instruction is its own
+packet, which keeps these rules simple. Packing up to five instructions into
+one packet and filling delay slots are the next performance work.
+
+### Memory access
+
+Byte and 16-bit loads use `ld_b` and `ld_w`, which put the value in the
+high bits of the register; a shift moves it down. There is no narrow store to ordinary memory, so a byte
+or 16-bit store reads the word that holds it, merges the new value in with a
+mask rotated into place by the address, and writes the word back. That is
+what `mgcc` does too. It is not atomic, which matters for memory another
+processor writes at the same time.
+
+### Code placement
+
+Compiled code runs from the instruction cache, so packets are placed as
+llama `-c` places them: none crosses a 32-byte cache line, and code sections
+are aligned to 32 bytes. The driver turns this on for the compiler and the
+assembler (`-mllvm -nuon-cache=32`).
+
+### Driver
+
+The NUON toolchain in clang's driver:
+
+- finds the SDK through `--sysroot` or `$VMLABS`, and searches clang's own
+  headers and then `<sdk>/include`;
+- compiles with `-fcommon`, GCC 2.95's behaviour, which C code of that era
+  relies on;
+- links with `nuon-ld` the way `mgcc` does: the same entry point and
+  sections for the chosen MPE (`-mpe0`..`-mpe3`), `crt0.o` (`crt0l.o` with
+  `-mbl`), `-lgcc -lc -lrombios -lgcc` (`-lbios` with `-mbl`, and `-lg` with
+  `-g`), then `crtend.o`;
+- adds `libclang_rt.builtins.a` after the SDK's libraries. Built from
+  compiler-rt by `utils/build-runtime.py`, it provides the integer and
+  floating-point helpers that the SDK's `libgcc` lacks, such as
+  `__floatunsidf`, while `libgcc`'s own come first.
+
+### Not done yet
+
+- Instruction packing, delay slot filling, and the 16-bit encodings of
+  instructions in compiled code. Code is correct but larger and slower than
+  `mgcc`'s.
+- C++. `mg++` uses the GCC 2.95 C++ ABI, which clang does not implement.
+- Jump tables, `__builtin_frame_address` and `__builtin_return_address`.
+- Debug information for variables kept in frame slots is approximate.
+
 ## Verification
 
 Four independent checks were used, all against the VM Labs tools. They are run
@@ -341,6 +475,18 @@ by hand because those tools are proprietary.
    instead of llama, 20 of the 21 that the assembler accepts are still
    identical; the other one hits the unknown `-c` padding rule above.
    `utils/nuon-link-compare.py` repeats the comparison.
+6. **The compiler.** `utils/nuon-run-tests.py` builds the C programs in
+   `test/run` with clang and runs them in Nuance's headless runner. What they
+   print must match what the `mgcc` builds print, at every optimisation
+   level. The ABI test is two files, built by each compiler and linked in all
+   four combinations. Its expected output was produced by `mgcc` builds, so a
+   clang-only build can be checked without the VM Labs tools. The SDK's C
+   samples were also built with clang standing in for `mgcc` and run in
+   Nuance, and their screenshots compared with those of the `mgcc` builds:
+   37 of 53 programs are identical at frames 100, 200 and 300, and the 15
+   others that draw a screen show the same things at a different moment of
+   an animation, a clock or a random sequence. This check found the variadic
+   argument rule above, which broke every `sprintf` into a buffer.
 
 The lit suite in `test` keeps the results: about 800 llama-verified
 encodings, layout tests whose expected bytes came from llama, COFF headers,
@@ -349,13 +495,12 @@ relocations and symbols, and linked programs whose expected contents came from
 
 ## Roadmap
 
-1. **Compiler:** NUON code generation in LLVM, with a calling convention
-   compatible with the SDK's GCC 2.95 libraries during the transition.
-   Packetisation and the MPEs' small local memories are the hard parts.
+1. **Compiler performance:** packing instructions into packets, filling
+   delay slots and using the short encodings. Code for the MPEs' small local
+   memories.
 2. **Libraries and headers:** clean-room replacements for the SDK's C
    library, BIOS interface and media libraries.
-3. **Upstreaming:** propose the target and the core patch to LLVM once the
-   compiler exists.
+3. **Upstreaming:** propose the target and the core patch to LLVM.
 
 ## Clean-room notes
 

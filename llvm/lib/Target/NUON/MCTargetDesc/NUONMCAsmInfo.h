@@ -18,6 +18,8 @@ class Triple;
 class NUONMCAsmInfo : public MCAsmInfoELF {
 public:
   NUONMCAsmInfo(const Triple &TT, const MCTargetOptions &Options);
+
+  MCSection *getStackSection(MCContext &Ctx, bool Exec) const override;
 };
 
 } // namespace llvm

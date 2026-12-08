@@ -1,0 +1,169 @@
+//===--- NUON.cpp - NUON ToolChain Implementations --------------*- C++ -*-===//
+//
+// Part of the nuon-llvm project, under the Apache License v2.0 with LLVM
+// Exceptions. See the LICENSE file for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "NUON.h"
+#include "clang/Driver/CommonArgs.h"
+#include "clang/Driver/Compilation.h"
+#include "clang/Driver/Driver.h"
+#include "clang/Options/Options.h"
+#include "llvm/Option/ArgList.h"
+#include "llvm/Support/Path.h"
+#include "llvm/Support/Process.h"
+#include "llvm/Support/VirtualFileSystem.h"
+
+using namespace clang::driver;
+using namespace clang::driver::toolchains;
+using namespace clang::driver::tools;
+using namespace clang;
+using namespace llvm::opt;
+
+NUONToolChain::NUONToolChain(const Driver &D, const llvm::Triple &Triple,
+                             const ArgList &Args)
+    : ToolChain(D, Triple, Args) {
+  getProgramPaths().push_back(D.Dir);
+  std::string SysRoot = computeSysRoot();
+  if (!SysRoot.empty()) {
+    SmallString<128> Lib(SysRoot);
+    llvm::sys::path::append(Lib, "lib");
+    getFilePaths().push_back(std::string(Lib));
+  }
+}
+
+// --sysroot, or else the SDK named by $VMLABS as the VM Labs tools use it.
+std::string NUONToolChain::computeSysRoot() const {
+  if (!getDriver().SysRoot.empty())
+    return getDriver().SysRoot;
+  if (std::optional<std::string> VMLabs =
+          llvm::sys::Process::GetEnv("VMLABS"))
+    return *VMLabs;
+  return std::string();
+}
+
+void NUONToolChain::AddClangSystemIncludeArgs(const ArgList &DriverArgs,
+                                              ArgStringList &CC1Args) const {
+  if (DriverArgs.hasArg(options::OPT_nostdinc))
+    return;
+  if (!DriverArgs.hasArg(options::OPT_nobuiltininc)) {
+    SmallString<128> Dir(getDriver().ResourceDir);
+    llvm::sys::path::append(Dir, "include");
+    addSystemInclude(DriverArgs, CC1Args, Dir);
+  }
+  if (DriverArgs.hasArg(options::OPT_nostdlibinc))
+    return;
+  std::string SysRoot = computeSysRoot();
+  if (SysRoot.empty())
+    return;
+  SmallString<128> Dir(SysRoot);
+  llvm::sys::path::append(Dir, "include");
+  addSystemInclude(DriverArgs, CC1Args, Dir);
+}
+
+void NUONToolChain::addClangTargetOptions(const ArgList &DriverArgs,
+                                          ArgStringList &CC1Args, BoundArch,
+                                          Action::OffloadKind) const {
+  CC1Args.push_back("-nostdsysteminc");
+  // Compiled code runs from the instruction cache: packets in inline assembly
+  // keep off cache line boundaries as the compiler's own do (llama -c).
+  CC1Args.push_back("-mllvm");
+  CC1Args.push_back("-nuon-cache=32");
+  // The VM Labs compiler's options that only matter to it or to linking.
+  for (auto Opt : {options::OPT_mreopt, options::OPT_mreopt_more,
+                   options::OPT_mrom, options::OPT_mpe0, options::OPT_mpe1,
+                   options::OPT_mpe2, options::OPT_mpe3, options::OPT_mbl,
+                   options::OPT_mnopatch})
+    DriverArgs.ClaimAllArgs(Opt);
+  // The VM Labs compiler puts tentative definitions in common, and SDK code
+  // relies on it.
+  if (!DriverArgs.hasArg(options::OPT_fcommon, options::OPT_fno_common))
+    CC1Args.push_back("-fcommon");
+}
+
+void NUONToolChain::addClangCC1ASTargetOptions(const ArgList &Args,
+                                               ArgStringList &CC1ASArgs) const {
+  // Assembly through the compiler driver is in cache mode, as mgcc runs
+  // llama -c.
+  CC1ASArgs.push_back("-mllvm");
+  CC1ASArgs.push_back("-nuon-cache=32");
+}
+
+Tool *NUONToolChain::buildLinker() const { return new nuon::Linker(*this); }
+
+void nuon::Linker::ConstructJob(Compilation &C, const JobAction &JA,
+                                const InputInfo &Output,
+                                const InputInfoList &Inputs,
+                                const ArgList &Args,
+                                const char *LinkingOutput) const {
+  const ToolChain &TC = getToolChain();
+  ArgStringList CmdArgs;
+  bool Relocatable = Args.hasArg(options::OPT_r);
+  bool StartFiles =
+      !Relocatable && !Args.hasArg(options::OPT_nostdlib, options::OPT_nostartfiles);
+  bool DefaultLibs = !Relocatable && !Args.hasArg(options::OPT_nostdlib,
+                                                  options::OPT_nodefaultlibs);
+
+  for (auto Opt : {options::OPT_mreopt, options::OPT_mreopt_more,
+                   options::OPT_mrom, options::OPT_mpe1, options::OPT_mpe2,
+                   options::OPT_mpe3})
+    Args.ClaimAllArgs(Opt);
+  // The program layout the VM Labs compiler asks its linker for. -mbl links
+  // with the boot loader's startup code and BIOS library; -mpe0 places the
+  // MPE-local sections for MPE 0.
+  bool BootLoader = Args.hasArg(options::OPT_mbl);
+  bool PE0 = Args.hasArg(options::OPT_mpe0);
+  if (Relocatable) {
+    CmdArgs.push_back("-r");
+  } else {
+    CmdArgs.push_back("-e");
+    CmdArgs.push_back("__start");
+    auto Place = [&](const char *Opt, const char *Spec) {
+      CmdArgs.push_back(Opt);
+      CmdArgs.push_back(Spec);
+    };
+    if (BootLoader) {
+      Place("-T", "iram=0x20300000");
+      Place("-T", "dtram=0x20100000");
+    }
+    if (PE0) {
+      Place("-T", "intcode=0x20301000");
+      Place("-T", "intdata=0x20101000");
+    } else {
+      Place("-T", BootLoader ? "intdata=0x20100c00" : "intdata=0x20100c00:0x80");
+    }
+    if (!BootLoader && !Args.hasArg(options::OPT_mnopatch))
+      Place("-R", "patches=0x807fc000:0x4000");
+    Place("-B", "0x80010000");
+  }
+  CmdArgs.push_back("-o");
+  CmdArgs.push_back(Output.getFilename());
+
+  if (StartFiles)
+    CmdArgs.push_back(
+        Args.MakeArgString(TC.GetFilePath(BootLoader ? "crt0l.o" : "crt0.o")));
+  Args.AddAllArgs(CmdArgs, options::OPT_L);
+  TC.AddFilePathLibArgs(Args, CmdArgs);
+  AddLinkerInputs(TC, Inputs, Args, CmdArgs, JA);
+  if (DefaultLibs) {
+    CmdArgs.push_back("-lgcc");
+    if (Args.hasArg(options::OPT_g_Group))
+      CmdArgs.push_back("-lg");
+    CmdArgs.push_back("-lc");
+    CmdArgs.push_back(BootLoader ? "-lbios" : "-lrombios");
+    CmdArgs.push_back("-lgcc");
+    // compiler-rt's builtins supply what the SDK's libgcc lacks.
+    std::string RT = TC.getCompilerRT(Args, "builtins");
+    if (TC.getVFS().exists(RT))
+      CmdArgs.push_back(Args.MakeArgString(RT));
+  }
+  if (StartFiles)
+    CmdArgs.push_back(Args.MakeArgString(TC.GetFilePath("crtend.o")));
+
+  C.addCommand(std::make_unique<Command>(
+      JA, *this, ResponseFileSupport::None(),
+      Args.MakeArgString(TC.GetProgramPath(getShortName())), CmdArgs, Inputs,
+      Output));
+}

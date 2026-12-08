@@ -60,7 +60,12 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=$launcher \
             -DCMAKE_CXX_COMPILER_LAUNCHER=$launcher \
-            -DLLVM_ENABLE_PROJECTS=lld \
+            -DLLVM_ENABLE_PROJECTS="clang;lld" \
+            -DCLANG_ENABLE_STATIC_ANALYZER=OFF \
+            -DCLANG_ENABLE_OBJC_REWRITER=OFF \
+            -DCLANG_PLUGIN_SUPPORT=OFF \
+            -DCLANG_INCLUDE_TESTS=OFF \
+            -DCLANG_INCLUDE_DOCS=OFF \
             -DLLVM_TARGETS_TO_BUILD="" \
             -DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=NUON \
             -DLLVM_ENABLE_ASSERTIONS=ON \
@@ -73,7 +78,10 @@ jobs:
             -DLLVM_ENABLE_LIBXML2=OFF
 
       - name: Build
-        run: cmake --build build/llvm --target llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld lld FileCheck not count
+        run: cmake --build build/llvm --target clang clang-resource-headers llc llvm-ar llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld lld FileCheck not count
+
+      - name: Build the runtime library
+        run: python utils/build-runtime.py --tools build/llvm/bin --src build/llvm-project/compiler-rt/lib/builtins
 
       - name: Test
         run: python build/llvm-project/llvm/utils/lit/lit.py -v test --param llvm_tools_dir=build/llvm/bin --param build_dir=build
@@ -85,9 +93,11 @@ jobs:
           mkdir -p $dist/bin
           ext=""
           if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
-          for t in llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld ld.lld; do
+          for t in clang llc llvm-ar llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld ld.lld; do
             cp build/llvm/bin/$t$ext $dist/bin/
           done
+          mkdir -p $dist/lib/clang
+          cp -r build/llvm/lib/clang/* $dist/lib/clang/
           cp README.md LICENSE $dist/
 
       - uses: actions/upload-artifact@v4

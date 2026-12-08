@@ -4,22 +4,41 @@ set(LLVM_TARGET_DEFINITIONS NUON.td)
 
 tablegen(LLVM NUONGenAsmMatcher.inc -gen-asm-matcher)
 tablegen(LLVM NUONGenAsmWriter.inc -gen-asm-writer)
+tablegen(LLVM NUONGenDAGISel.inc -gen-dag-isel)
 tablegen(LLVM NUONGenDisassemblerTables.inc -gen-disassembler)
 tablegen(LLVM NUONGenInstrInfo.inc -gen-instr-info)
 tablegen(LLVM NUONGenMCCodeEmitter.inc -gen-emitter)
 tablegen(LLVM NUONGenRegisterInfo.inc -gen-register-info)
+tablegen(LLVM NUONGenSDNodeInfo.inc -gen-sd-node-info)
 tablegen(LLVM NUONGenSubtargetInfo.inc -gen-subtarget)
 
 add_public_tablegen_target(NUONCommonTableGen)
 
-# There is no code generator yet. This library only provides the
-# LLVMInitializeNUONTarget entry point that InitializeAllTargets() expects.
 add_llvm_target(NUONCodeGen
+  NUONAsmPrinter.cpp
+  NUONFrameLowering.cpp
+  NUONHazards.cpp
+  NUONInstrInfo.cpp
+  NUONISelDAGToDAG.cpp
+  NUONISelLowering.cpp
+  NUONRegisterInfo.cpp
+  NUONSelectionDAGInfo.cpp
+  NUONSubtarget.cpp
   NUONTargetMachine.cpp
 
   LINK_COMPONENTS
-  Support
+  Analysis
+  AsmPrinter
+  CodeGen
+  CodeGenTypes
+  Core
+  MC
+  NUONDesc
   NUONInfo
+  SelectionDAG
+  Support
+  Target
+  TargetParser
 
   ADD_TO_COMPONENT
   NUON

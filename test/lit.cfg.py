@@ -11,8 +11,9 @@ import lit.formats
 
 config.name = "nuon-llvm"
 config.test_format = lit.formats.ShTest(execute_external=False)
-config.suffixes = [".s", ".txt", ".test"]
-config.excludes = ["Inputs", "lit.cfg.py"]
+config.suffixes = [".s", ".txt", ".test", ".ll", ".c"]
+# run/ holds programs for utils/nuon-run-tests.py, not lit tests.
+config.excludes = ["Inputs", "lit.cfg.py", "run"]
 config.test_source_root = os.path.dirname(__file__)
 config.test_exec_root = os.path.join(
     lit_config.params.get("build_dir", os.path.join(config.test_source_root, "..", "build")),
@@ -25,7 +26,7 @@ tools_dir = os.path.abspath(tools_dir)
 
 config.environment["PATH"] = os.pathsep.join(
     [tools_dir, config.environment.get("PATH", os.environ.get("PATH", ""))])
-for name in ("llvm-mc", "llvm-objdump", "llvm-readobj", "nuon-elf2cof",
+for name in ("clang", "llc", "llvm-mc", "llvm-objdump", "llvm-readobj", "nuon-elf2cof",
              "nuon-cof2elf", "nuon-ld", "ld.lld",
              "FileCheck", "not", "count"):
     exe = name + (".exe" if sys.platform == "win32" else "")

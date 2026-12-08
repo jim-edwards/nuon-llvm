@@ -33,4 +33,10 @@ NUONMCAsmInfo::NUONMCAsmInfo(const Triple &TT, const MCTargetOptions &Options)
   AsciiDirective = "\t.ascii\t";
   AscizDirective = "\t.asciiz\t";
   SupportsDebugInformation = true;
+  ExceptionsType = ExceptionHandling::DwarfCFI;
+}
+
+// COFF has no use for a .note.GNU-stack section.
+MCSection *NUONMCAsmInfo::getStackSection(MCContext &, bool) const {
+  return nullptr;
 }

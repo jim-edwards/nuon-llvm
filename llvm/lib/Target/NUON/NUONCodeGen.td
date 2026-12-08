@@ -1,0 +1,218 @@
+//===-- NUONCodeGen.td - NUON code generation ---------------*- tablegen -*-===//
+//
+// Part of the nuon-llvm project, under the Apache License v2.0 with LLVM
+// Exceptions. See the LICENSE file for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// Selection DAG nodes, pseudo instructions and patterns for the C compiler.
+// The instructions themselves are described in NUONInstrInfo.td.
+//
+// The MPE has only register-indirect and absolute addressing, no byte or
+// halfword stores, and no conditional moves. Every ALU instruction sets the
+// condition codes, so a compare is glued to the branch or select that uses it.
+//
+//===----------------------------------------------------------------------===//
+
+//===----------------------------------------------------------------------===//
+// Target nodes
+//===----------------------------------------------------------------------===//
+
+def SDT_NUONCallSeqStart : SDCallSeqStart<[SDTCisVT<0, i32>,
+                                           SDTCisVT<1, i32>]>;
+def SDT_NUONCallSeqEnd : SDCallSeqEnd<[SDTCisVT<0, i32>, SDTCisVT<1, i32>]>;
+def SDT_NUONCall : SDTypeProfile<0, -1, [SDTCisVT<0, i32>]>;
+def SDT_NUONCmp : SDTypeProfile<0, 2, [SDTCisVT<0, i32>, SDTCisVT<1, i32>]>;
+def SDT_NUONBrCC : SDTypeProfile<0, 2, [SDTCisVT<0, OtherVT>,
+                                        SDTCisVT<1, i32>]>;
+def SDT_NUONSelectCC : SDTypeProfile<1, 3, [SDTCisVT<0, i32>,
+                                            SDTCisSameAs<0, 1>,
+                                            SDTCisSameAs<0, 2>,
+                                            SDTCisVT<3, i32>]>;
+def SDT_NUONLoadW : SDTypeProfile<1, 1, [SDTCisVT<0, i32>, SDTCisVT<1, i32>]>;
+def SDT_NUONStoreW : SDTypeProfile<0, 2, [SDTCisVT<0, i32>, SDTCisVT<1, i32>]>;
+
+def callseq_start : SDNode<"ISD::CALLSEQ_START", SDT_NUONCallSeqStart,
+                           [SDNPHasChain, SDNPOutGlue]>;
+def callseq_end : SDNode<"ISD::CALLSEQ_END", SDT_NUONCallSeqEnd,
+                         [SDNPHasChain, SDNPOptInGlue, SDNPOutGlue]>;
+
+// A call, to a symbol or through a register.
+def NUONcall : SDNode<"NUONISD::CALL", SDT_NUONCall,
+                      [SDNPHasChain, SDNPOutGlue, SDNPOptInGlue,
+                       SDNPVariadic]>;
+// Return from a function.
+def NUONret : SDNode<"NUONISD::RET", SDTNone,
+                     [SDNPHasChain, SDNPOptInGlue, SDNPVariadic]>;
+// Compare two values, setting the condition codes for (op0 - op1).
+def NUONcmp : SDNode<"NUONISD::CMP", SDT_NUONCmp, [SDNPOutGlue]>;
+// Branch on the condition codes set by the glued compare.
+def NUONbrcc : SDNode<"NUONISD::BR_CC", SDT_NUONBrCC,
+                      [SDNPHasChain, SDNPInGlue]>;
+// Select operand 0 if the condition holds, else operand 1.
+def NUONselectcc : SDNode<"NUONISD::SELECT_CC", SDT_NUONSelectCC,
+                          [SDNPInGlue]>;
+// The address of a global, external symbol, block or constant pool entry.
+def NUONwrapper : SDNode<"NUONISD::WRAPPER", SDTIntUnaryOp>;
+// Load or store the aligned word holding the addressed byte. Scalar loads and
+// stores ignore the low two address bits.
+def NUONloadw : SDNode<"NUONISD::LOADW", SDT_NUONLoadW,
+                       [SDNPHasChain, SDNPMayLoad, SDNPMemOperand]>;
+def NUONstorew : SDNode<"NUONISD::STOREW", SDT_NUONStoreW,
+                        [SDNPHasChain, SDNPMayStore, SDNPMemOperand]>;
+
+//===----------------------------------------------------------------------===//
+// Operands and immediates
+//===----------------------------------------------------------------------===//
+
+def brtarget : Operand<OtherVT>;
+def calltarget : Operand<i32>;
+
+def immU5 : ImmLeaf<i32, [{ return isUInt<5>(Imm); }]>;
+def immS5 : ImmLeaf<i32, [{ return isInt<5>(Imm); }]>;
+def immS12 : ImmLeaf<i32, [{ return isInt<12>(Imm); }]>;
+def immNegU5 : ImmLeaf<i32, [{ return Imm < 0 && Imm >= -31; }]>;
+def immRotl5 : ImmLeaf<i32, [{ return Imm > 0 && Imm < 32; }]>;
+
+def NegImm : SDNodeXForm<imm, [{
+  return CurDAG->getSignedTargetConstant(-N->getSExtValue(), SDLoc(N),
+                                         MVT::i32);
+}]>;
+def RotlToRotr : SDNodeXForm<imm, [{
+  return CurDAG->getTargetConstant(32 - N->getZExtValue(), SDLoc(N),
+                                   MVT::i32);
+}]>;
+
+//===----------------------------------------------------------------------===//
+// Pseudo instructions
+//===----------------------------------------------------------------------===//
+
+class NUONPseudo<dag outs, dag ins, list<dag> pattern = []>
+    : NUONInst<outs, ins, "", UnitPseudo, 0> {
+  let isPseudo = 1;
+  let isCodeGenOnly = 1;
+  let Pattern = pattern;
+}
+
+let Defs = [R31], Uses = [R31], hasSideEffects = 1 in {
+def ADJCALLSTACKDOWN : NUONPseudo<(outs), (ins i32imm:$amt1, i32imm:$amt2),
+                                  [(callseq_start timm:$amt1, timm:$amt2)]>;
+def ADJCALLSTACKUP : NUONPseudo<(outs), (ins i32imm:$amt1, i32imm:$amt2),
+                                [(callseq_end timm:$amt1, timm:$amt2)]>;
+}
+
+// Calls are made with the "nop" form of jsr, so they have no delay slots.
+let isCall = 1, Uses = [R31] in {
+def CALL : NUONPseudo<(outs), (ins calltarget:$dst, variable_ops)>;
+def CALLR : NUONPseudo<(outs), (ins GPR:$dst, variable_ops)>;
+}
+def : Pat<(NUONcall tglobaladdr:$dst), (CALL tglobaladdr:$dst)>;
+def : Pat<(NUONcall texternalsym:$dst), (CALL texternalsym:$dst)>;
+def : Pat<(NUONcall GPR:$dst), (CALLR GPR:$dst)>;
+
+let isReturn = 1, isTerminator = 1, isBarrier = 1 in
+def RET : NUONPseudo<(outs), (ins variable_ops), [(NUONret)]>;
+
+let isBranch = 1, isTerminator = 1 in {
+let isBarrier = 1 in
+def BR : NUONPseudo<(outs), (ins brtarget:$dst), [(br bb:$dst)]>;
+let Uses = [CC] in
+def BRCC : NUONPseudo<(outs), (ins brtarget:$dst, i32imm:$cc),
+                      [(NUONbrcc bb:$dst, timm:$cc)]>;
+}
+
+// Expanded into a branch around a move after instruction selection.
+let usesCustomInserter = 1, Uses = [CC] in
+def SELECT_CC : NUONPseudo<(outs GPR:$dst),
+                           (ins GPR:$t, GPR:$f, i32imm:$cc),
+                           [(set GPR:$dst,
+                                 (NUONselectcc GPR:$t, GPR:$f, timm:$cc))]>;
+
+// Frame addresses, rewritten as an add to the frame pointer once the frame
+// is laid out.
+let Defs = [CC] in
+def FRAMEADDR : NUONPseudo<(outs GPR:$d), (ins i32imm:$fi, i32imm:$off)>;
+// Spills and reloads. These compute the address in r29 with mv_s and addm,
+// which leave the condition codes alone: the register allocator may put them
+// between a compare and its branch.
+let mayLoad = 1 in
+def LDS_FI : NUONPseudo<(outs GPR:$d), (ins i32imm:$fi, i32imm:$off)>;
+let mayStore = 1 in
+def STS_FI : NUONPseudo<(outs), (ins GPR:$s, i32imm:$fi, i32imm:$off)>;
+
+//===----------------------------------------------------------------------===//
+// Patterns
+//===----------------------------------------------------------------------===//
+
+// Constants and addresses.
+let AddedComplexity = 2 in
+def : Pat<(i32 immS5:$n), (MVS_ri16 imm:$n)>;
+let AddedComplexity = 1 in
+def : Pat<(i32 immS12:$n), (MVS_ri32 imm:$n)>;
+def : Pat<(i32 imm:$n), (MVS_ri48 imm:$n)>;
+def : Pat<(NUONwrapper tglobaladdr:$a), (MVS_ri48 tglobaladdr:$a)>;
+def : Pat<(NUONwrapper texternalsym:$a), (MVS_ri48 texternalsym:$a)>;
+def : Pat<(NUONwrapper tblockaddress:$a), (MVS_ri48 tblockaddress:$a)>;
+def : Pat<(NUONwrapper tconstpool:$a), (MVS_ri48 tconstpool:$a)>;
+def : Pat<(NUONwrapper tjumptable:$a), (MVS_ri48 tjumptable:$a)>;
+
+// Arithmetic. In the three-operand forms "op a,b,c" computes c = b op a.
+def : Pat<(add GPR:$x, GPR:$y), (ADD_rrr32 GPR:$y, GPR:$x)>;
+let AddedComplexity = 1 in {
+def : Pat<(add GPR:$x, immU5:$n), (ADD_irr32 imm:$n, GPR:$x)>;
+def : Pat<(add GPR:$x, immNegU5:$n), (SUB_irr32 (NegImm imm:$n), GPR:$x)>;
+}
+def : Pat<(add GPR:$x, imm:$n), (ADD_irr64 imm:$n, GPR:$x)>;
+def : Pat<(sub GPR:$x, GPR:$y), (SUB_rrr32 GPR:$y, GPR:$x)>;
+let AddedComplexity = 1 in
+def : Pat<(sub immU5:$n, GPR:$x), (SUB_rir32 GPR:$x, imm:$n)>;
+def : Pat<(sub imm:$n, GPR:$x), (SUB_rir64 GPR:$x, imm:$n)>;
+
+multiclass LogicPats<SDNode op, Instruction rrr, Instruction irr,
+                     Instruction irr64> {
+  def : Pat<(op GPR:$x, GPR:$y), (rrr GPR:$y, GPR:$x)>;
+  let AddedComplexity = 1 in
+  def : Pat<(op GPR:$x, immS5:$n), (irr imm:$n, GPR:$x)>;
+  def : Pat<(op GPR:$x, imm:$n), (irr64 imm:$n, GPR:$x)>;
+}
+defm : LogicPats<and, AND_rrr32, AND_irr32, AND_irr64>;
+defm : LogicPats<or, OR_rrr32, OR_irr32, OR_irr64>;
+defm : LogicPats<xor, EOR_rrr32, EOR_irr32, EOR_irr64>;
+
+// Shifts and rotates. A register shift count is signed: negative counts
+// shift left.
+def : Pat<(shl GPR:$x, immU5:$n), (ASL_rir32 imm:$n, GPR:$x)>;
+def : Pat<(sra GPR:$x, immU5:$n), (ASR_rir32 imm:$n, GPR:$x)>;
+def : Pat<(srl GPR:$x, immU5:$n), (LSR_rir32 imm:$n, GPR:$x)>;
+def : Pat<(sra GPR:$x, GPR:$n), (AS_rrr32 GPR:$n, GPR:$x)>;
+def : Pat<(srl GPR:$x, GPR:$n), (LS_rrr32 GPR:$n, GPR:$x)>;
+def : Pat<(shl GPR:$x, GPR:$n), (LS_rrr32 (SUB_rir32 GPR:$n, 0), GPR:$x)>;
+def : Pat<(rotr GPR:$x, immU5:$n), (ROT_rir32 imm:$n, GPR:$x)>;
+def : Pat<(rotl GPR:$x, immRotl5:$n), (ROT_rir32 (RotlToRotr imm:$n), GPR:$x)>;
+def : Pat<(rotr GPR:$x, GPR:$n), (ROT_rrr32 GPR:$n, GPR:$x)>;
+def : Pat<(rotl GPR:$x, GPR:$n), (ROT_rrr32 (SUB_rir32 GPR:$n, 0), GPR:$x)>;
+
+// The multiplier forms the full product; shift it by nothing.
+def : Pat<(mul GPR:$x, GPR:$y), (MUL_rshr32 GPR:$y, GPR:$x, 0)>;
+
+// Compares.
+def : Pat<(NUONcmp GPR:$l, GPR:$r), (CMP_rr16 GPR:$r, GPR:$l)>;
+let AddedComplexity = 1 in
+def : Pat<(NUONcmp GPR:$l, immU5:$n), (CMP_ri16 imm:$n, GPR:$l)>;
+def : Pat<(NUONcmp GPR:$l, imm:$n), (CMP_ri48 imm:$n, GPR:$l)>;
+
+// Loads. Byte and halfword loads fill the top of the register.
+def : Pat<(i32 (load GPR:$p)), (LDS_ind16 GPR:$p)>;
+def : Pat<(i32 (NUONloadw GPR:$p)), (LDS_ind16 GPR:$p)>;
+def : Pat<(i32 (zextloadi8 GPR:$p)), (LSR_rir32 24, (LDB_ind32 GPR:$p))>;
+def : Pat<(i32 (extloadi8 GPR:$p)), (LSR_rir32 24, (LDB_ind32 GPR:$p))>;
+def : Pat<(i32 (sextloadi8 GPR:$p)), (ASR_rir32 24, (LDB_ind32 GPR:$p))>;
+def : Pat<(i32 (zextloadi16 GPR:$p)), (LSR_rir32 16, (LDW_ind32 GPR:$p))>;
+def : Pat<(i32 (extloadi16 GPR:$p)), (LSR_rir32 16, (LDW_ind32 GPR:$p))>;
+def : Pat<(i32 (sextloadi16 GPR:$p)), (ASR_rir32 16, (LDW_ind32 GPR:$p))>;
+
+// Stores. Byte and halfword stores are lowered to a read-modify-write of the
+// word.
+def : Pat<(store GPR:$v, GPR:$p), (STS_ind16 GPR:$v, GPR:$p)>;
+def : Pat<(NUONstorew GPR:$v, GPR:$p), (STS_ind16 GPR:$v, GPR:$p)>;

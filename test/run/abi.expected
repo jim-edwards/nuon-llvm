@@ -1,0 +1,13 @@
+many 650
+ll -4 -1775253130
+split 7081
+dbl 130
+retp 15 8 rett -300 65
+argp 12869
+big 628 mid 414
+chars -2943000 -106 4464
+var 1 166
+var2 174645
+sprintf -12:ab:beef
+callback -68
+globals 7 callee

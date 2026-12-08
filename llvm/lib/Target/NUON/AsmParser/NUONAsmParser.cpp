@@ -108,6 +108,8 @@ class NUONAsmParser : public MCTargetAsmParser {
   SmallVector<std::pair<MCSection *, int64_t>, 4> DefaultOrigins;
   // Sections created by llama section directives.
   SmallVector<MCSectionELF *, 8> NamedSections;
+  // Whether this is inline assembly in compiled code.
+  bool InlineAsm = false;
   unsigned validateTargetOperandClass(MCParsedAsmOperand &Op,
                                       unsigned Kind) override;
 
@@ -1400,6 +1402,13 @@ void NUONAsmParser::onLabelParsed(MCSymbol *Symbol) {
 
 // llama assembles into instruction RAM until told otherwise.
 void NUONAsmParser::onBeginOfFile() {
+  // Inline assembly goes wherever the compiler is emitting code.
+  SourceMgr &SM = getParser().getSourceManager();
+  InlineAsm = SM.getNumBuffers() &&
+              SM.getMemoryBuffer(SM.getMainFileID())->getBufferIdentifier() ==
+                  "<inline asm>";
+  if (InlineAsm)
+    return;
   // llama writes its predefined sections first, in this order, and the
   // others in the order they are first used. Creating them now gives the
   // object the same order. Empty sections are left out of COFF output and
@@ -1414,6 +1423,8 @@ void NUONAsmParser::onBeginOfFile() {
 void NUONAsmParser::onEndOfFile() {
   if (InPacket)
     Error(PacketLoc, "packet is not closed with '}'");
+  if (InlineAsm)
+    return;
   // llama section names do not say whether they hold code; mark only the
   // ones that do as executable.
   for (MCSectionELF *Sec : NamedSections)

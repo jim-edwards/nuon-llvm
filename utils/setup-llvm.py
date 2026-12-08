@@ -2,8 +2,8 @@
 """Prepare an LLVM source tree with the NUON target.
 
 Downloads the LLVM release named in llvm-version.txt (once; it is cached),
-checks its SHA-256, extracts the parts needed to build the tools (LLVM and
-lld), applies patches/llvm-nuon.patch and installs this repository's NUON
+checks its SHA-256, extracts the parts needed to build the tools (LLVM, clang,
+lld and compiler-rt's builtins), applies patches/llvm-nuon.patch and installs this repository's NUON
 sources into the tree, by symbolic link (--link, for development) or by copy.
 
 usage: setup-llvm.py [--dest DIR] [--cache DIR] [--link]
@@ -21,14 +21,21 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Paths in this repository that are added to the LLVM tree.
 OVERLAY = ["llvm/lib/Target/NUON", "llvm/tools/nuon-elf2cof",
            "llvm/tools/nuon-cof2elf", "llvm/tools/nuon-ld",
-           "lld/ELF/Arch/NUON.cpp"]
-# Parts of the release archive the build needs. lld's build also wants its
+           "lld/ELF/Arch/NUON.cpp",
+           "clang/lib/Basic/Targets/NUON.h", "clang/lib/Basic/Targets/NUON.cpp",
+           "clang/lib/CodeGen/Targets/NUON.cpp",
+           "clang/lib/Driver/ToolChains/NUON.h",
+           "clang/lib/Driver/ToolChains/NUON.cpp"]
+# Parts of the release archive the build needs (LLVM, clang and lld, and
+# compiler-rt's builtins for the runtime library). lld's build also wants its
 # docs directory and libunwind's headers.
-KEEP = ("llvm/", "cmake/", "third-party/", "libc/", "lld/",
+KEEP = ("llvm/", "cmake/", "third-party/", "libc/", "lld/", "clang/",
+        "compiler-rt/lib/builtins/", "compiler-rt/LICENSE.TXT",
         "libunwind/include/")
 SKIP = ("llvm/test/", "llvm/unittests/", "llvm/docs/", "llvm/benchmarks/",
         "llvm/examples/", "libc/test/", "libc/docs/", "libc/utils/",
-        "libc/benchmarks/", "lld/test/", "lld/unittests/")
+        "libc/benchmarks/", "lld/test/", "lld/unittests/", "clang/test/",
+        "clang/unittests/", "clang/docs/", "clang/www/")
 
 
 def sha256(path):

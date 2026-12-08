@@ -1,0 +1,572 @@
+//===-- NUONISelLowering.cpp - NUON DAG lowering --------------------------===//
+//
+// Part of the nuon-llvm project, under the Apache License v2.0 with LLVM
+// Exceptions. See the LICENSE file for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// The calling convention is that of the VM Labs C compiler:
+//
+// - Arguments are passed in r0-r9, one word per register, in order. A value
+//   of several words (a 64-bit integer or double, or a structure) goes
+//   entirely in registers or entirely on the stack; when it does not fit in
+//   the registers left, later arguments may still use them.
+// - Stack arguments start at the stack pointer on entry, in 4-byte slots with
+//   no further alignment.
+// - All arguments of a variable-argument function are passed on the stack.
+// - Results are returned in r0 (and r1 for the low word of 64-bit values).
+//   Structures are returned through a pointer passed as a hidden first
+//   argument.
+// - r12-r28, r30 and r31 are preserved across calls.
+//
+//===----------------------------------------------------------------------===//
+
+#include "NUONISelLowering.h"
+#include "MCTargetDesc/NUONBaseInfo.h"
+#include "MCTargetDesc/NUONMCTargetDesc.h"
+#include "NUONMachineFunctionInfo.h"
+#include "NUONSelectionDAGInfo.h"
+#include "NUONSubtarget.h"
+#include "llvm/CodeGen/CallingConvLower.h"
+#include "llvm/CodeGen/MachineFrameInfo.h"
+#include "llvm/CodeGen/MachineFunction.h"
+#include "llvm/CodeGen/MachineInstrBuilder.h"
+#include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
+#include "llvm/IR/DerivedTypes.h"
+#include "llvm/Support/ErrorHandling.h"
+
+using namespace llvm;
+
+#define DEBUG_TYPE "nuon-lower"
+
+NUONTargetLowering::NUONTargetLowering(const TargetMachine &TM,
+                                       const NUONSubtarget &STI)
+    : TargetLowering(TM, STI), Subtarget(STI) {
+  addRegisterClass(MVT::i32, &NUON::GPRRegClass);
+  computeRegisterProperties(STI.getRegisterInfo());
+
+  setStackPointerRegisterToSaveRestore(NUON::R31);
+  setBooleanContents(ZeroOrOneBooleanContent);
+  setSchedulingPreference(Sched::Source);
+  setMinFunctionAlignment(Align(2));
+  setPrefFunctionAlignment(Align(2));
+  setMaxAtomicSizeInBitsSupported(0);
+
+  // Loads fill the top of a register, so every narrow load is an extending
+  // load. There are no byte or halfword stores.
+  for (unsigned Ext : {ISD::EXTLOAD, ISD::ZEXTLOAD, ISD::SEXTLOAD})
+    setLoadExtAction(Ext, MVT::i32, MVT::i1, Promote);
+  setTruncStoreAction(MVT::i32, MVT::i8, Custom);
+  setTruncStoreAction(MVT::i32, MVT::i16, Custom);
+
+  for (unsigned Op : {ISD::GlobalAddress, ISD::ExternalSymbol,
+                      ISD::BlockAddress, ISD::ConstantPool, ISD::JumpTable})
+    setOperationAction(Op, MVT::i32, Custom);
+
+  // Branches and selects go through a compare that sets the condition codes.
+  setOperationAction(ISD::BR_CC, MVT::i32, Custom);
+  setOperationAction(ISD::BRCOND, MVT::Other, Expand);
+  setOperationAction(ISD::BR_JT, MVT::Other, Expand);
+  setOperationAction(ISD::SETCC, MVT::i32, Expand);
+  setOperationAction(ISD::SELECT, MVT::i32, Expand);
+  setOperationAction(ISD::SELECT_CC, MVT::i32, Custom);
+
+  for (unsigned Op : {ISD::SDIV, ISD::UDIV, ISD::SREM, ISD::UREM})
+    setOperationAction(Op, MVT::i32, LibCall);
+  for (unsigned Op :
+       {ISD::SDIVREM, ISD::UDIVREM, ISD::MULHS, ISD::MULHU, ISD::SMUL_LOHI,
+        ISD::UMUL_LOHI, ISD::SHL_PARTS, ISD::SRA_PARTS, ISD::SRL_PARTS,
+        ISD::CTLZ, ISD::CTTZ, ISD::CTPOP, ISD::BSWAP, ISD::BITREVERSE,
+        ISD::ADDC, ISD::ADDE, ISD::SUBC, ISD::SUBE, ISD::DYNAMIC_STACKALLOC})
+    setOperationAction(Op, MVT::i32, Expand);
+  for (MVT VT : {MVT::i1, MVT::i8, MVT::i16})
+    setOperationAction(ISD::SIGN_EXTEND_INREG, VT, Expand);
+
+  setOperationAction(ISD::STACKSAVE, MVT::Other, Expand);
+  setOperationAction(ISD::STACKRESTORE, MVT::Other, Expand);
+  setOperationAction(ISD::VASTART, MVT::Other, Custom);
+  setOperationAction(ISD::VAARG, MVT::Other, Expand);
+  setOperationAction(ISD::VACOPY, MVT::Other, Expand);
+  setOperationAction(ISD::VAEND, MVT::Other, Expand);
+
+  MaxStoresPerMemset = MaxStoresPerMemcpy = MaxStoresPerMemmove = 8;
+  MaxStoresPerMemsetOptSize = MaxStoresPerMemcpyOptSize =
+      MaxStoresPerMemmoveOptSize = 4;
+}
+
+//===----------------------------------------------------------------------===//
+// Calling convention
+//===----------------------------------------------------------------------===//
+
+static const MCPhysReg ArgRegs[] = {NUON::R0, NUON::R1, NUON::R2, NUON::R3,
+                                    NUON::R4, NUON::R5, NUON::R6, NUON::R7,
+                                    NUON::R8, NUON::R9};
+
+namespace {
+// In a variadic function the last named argument counts as anonymous, as in
+// gcc 2.95 without STRICT_ARGUMENT_NAMING: the named arguments before it
+// are passed in registers, and it and the anonymous ones on the stack.
+class NUONCCState : public CCState {
+public:
+  using CCState::CCState;
+
+  // The first value that goes on the stack whether or not registers remain.
+  unsigned FirstStackValue = ~0u;
+
+  template <typename ArgT> void setVarArgs(ArrayRef<ArgT> Args) {
+    if (!isVarArg())
+      return;
+    unsigned LastNamed = 0;
+    bool Found = false;
+    for (const ArgT &Arg : Args)
+      if (!Arg.Flags.isVarArg() && Arg.OrigArgIndex != ~0u &&
+          (!Found || Arg.OrigArgIndex > LastNamed)) {
+        LastNamed = Arg.OrigArgIndex;
+        Found = true;
+      }
+    for (unsigned I = 0, E = Args.size(); I != E; ++I)
+      if (!Found || Args[I].Flags.isVarArg() ||
+          Args[I].OrigArgIndex == LastNamed) {
+        FirstStackValue = I;
+        return;
+      }
+  }
+};
+} // namespace
+
+// Assigns argument words. The words of one argument are collected and then
+// placed together, in registers if all of them fit and on the stack if not.
+static bool CC_NUON(unsigned ValNo, MVT ValVT, MVT LocVT,
+                    CCValAssign::LocInfo LocInfo, ISD::ArgFlagsTy ArgFlags,
+                    Type *OrigTy, CCState &State) {
+  if (ArgFlags.isByVal()) {
+    int64_t Offset =
+        State.AllocateStack(alignTo(ArgFlags.getByValSize(), 4), Align(4));
+    State.addLoc(CCValAssign::getMem(ValNo, ValVT, Offset, LocVT, LocInfo));
+    return false;
+  }
+  assert(LocVT == MVT::i32 && "arguments are passed as words");
+
+  SmallVectorImpl<CCValAssign> &Pending = State.getPendingLocs();
+  bool Last;
+  if (ArgFlags.isInConsecutiveRegs())
+    Last = ArgFlags.isInConsecutiveRegsLast();
+  else if (ArgFlags.isSplit() || !Pending.empty())
+    Last = ArgFlags.isSplitEnd();
+  else
+    Last = true;
+  Pending.push_back(CCValAssign::getPending(ValNo, ValVT, LocVT, LocInfo));
+  if (!Last)
+    return false;
+
+  unsigned Next = State.getFirstUnallocated(ArgRegs);
+  bool InRegs =
+      Pending.front().getValNo() <
+          static_cast<NUONCCState &>(State).FirstStackValue &&
+      Next + Pending.size() <= std::size(ArgRegs);
+  for (CCValAssign VA : Pending) {
+    if (InRegs)
+      VA.convertToReg(State.AllocateReg(ArgRegs[Next++]));
+    else
+      VA.convertToMem(State.AllocateStack(4, Align(4)));
+    State.addLoc(VA);
+  }
+  Pending.clear();
+  return false;
+}
+
+static bool RetCC_NUON(unsigned ValNo, MVT ValVT, MVT LocVT,
+                       CCValAssign::LocInfo LocInfo, ISD::ArgFlagsTy ArgFlags,
+                       Type *OrigTy, CCState &State) {
+  static const MCPhysReg RetRegs[] = {NUON::R0, NUON::R1};
+  if (MCRegister Reg = State.AllocateReg(RetRegs)) {
+    State.addLoc(CCValAssign::getReg(ValNo, ValVT, Reg, LocVT, LocInfo));
+    return false;
+  }
+  return true;
+}
+
+bool NUONTargetLowering::functionArgumentNeedsConsecutiveRegisters(
+    Type *Ty, CallingConv::ID, bool, const DataLayout &) const {
+  // Structures are passed as arrays of words.
+  return Ty->isArrayTy();
+}
+
+SDValue NUONTargetLowering::LowerFormalArguments(
+    SDValue Chain, CallingConv::ID CallConv, bool IsVarArg,
+    const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &DL,
+    SelectionDAG &DAG, SmallVectorImpl<SDValue> &InVals) const {
+  MachineFunction &MF = DAG.getMachineFunction();
+  MachineFrameInfo &MFI = MF.getFrameInfo();
+  MachineRegisterInfo &MRI = MF.getRegInfo();
+
+  SmallVector<CCValAssign, 16> ArgLocs;
+  NUONCCState CCInfo(CallConv, IsVarArg, MF, ArgLocs, *DAG.getContext());
+  CCInfo.setVarArgs(ArrayRef(Ins));
+  CCInfo.AnalyzeFormalArguments(Ins, CC_NUON);
+
+  for (const CCValAssign &VA : ArgLocs) {
+    if (VA.isRegLoc()) {
+      Register VReg = MRI.createVirtualRegister(&NUON::GPRRegClass);
+      MRI.addLiveIn(VA.getLocReg(), VReg);
+      InVals.push_back(DAG.getCopyFromReg(Chain, DL, VReg, MVT::i32));
+      continue;
+    }
+    ISD::ArgFlagsTy Flags = Ins[VA.getValNo()].Flags;
+    if (Flags.isByVal()) {
+      int FI = MFI.CreateFixedObject(Flags.getByValSize(),
+                                     VA.getLocMemOffset(), false);
+      InVals.push_back(DAG.getFrameIndex(FI, MVT::i32));
+      continue;
+    }
+    int FI = MFI.CreateFixedObject(4, VA.getLocMemOffset(), true);
+    InVals.push_back(DAG.getLoad(VA.getLocVT(), DL, Chain,
+                                 DAG.getFrameIndex(FI, MVT::i32),
+                                 MachinePointerInfo::getFixedStack(MF, FI)));
+  }
+
+  if (IsVarArg) {
+    int FI = MFI.CreateFixedObject(4, CCInfo.getStackSize(), true);
+    MF.getInfo<NUONMachineFunctionInfo>()->setVarArgsFrameIndex(FI);
+  }
+  return Chain;
+}
+
+SDValue NUONTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
+                                      SmallVectorImpl<SDValue> &InVals) const {
+  SelectionDAG &DAG = CLI.DAG;
+  SDLoc &DL = CLI.DL;
+  SmallVectorImpl<ISD::OutputArg> &Outs = CLI.Outs;
+  SmallVectorImpl<SDValue> &OutVals = CLI.OutVals;
+  SmallVectorImpl<ISD::InputArg> &Ins = CLI.Ins;
+  SDValue Chain = CLI.Chain;
+  SDValue Callee = CLI.Callee;
+  MachineFunction &MF = DAG.getMachineFunction();
+  CLI.IsTailCall = false;
+
+  SmallVector<CCValAssign, 16> ArgLocs;
+  NUONCCState CCInfo(CLI.CallConv, CLI.IsVarArg, MF, ArgLocs,
+                     *DAG.getContext());
+  CCInfo.setVarArgs(ArrayRef(Outs));
+  CCInfo.AnalyzeCallOperands(Outs, CC_NUON);
+  unsigned NumBytes = CCInfo.getStackSize();
+
+  Chain = DAG.getCALLSEQ_START(Chain, NumBytes, 0, DL);
+
+  SmallVector<std::pair<MCRegister, SDValue>, 10> RegsToPass;
+  SmallVector<SDValue, 8> MemOpChains;
+  SDValue StackPtr;
+  for (unsigned I = 0, E = ArgLocs.size(); I != E; ++I) {
+    const CCValAssign &VA = ArgLocs[I];
+    SDValue Arg = OutVals[I];
+    ISD::ArgFlagsTy Flags = Outs[I].Flags;
+    if (VA.isRegLoc()) {
+      RegsToPass.push_back({VA.getLocReg(), Arg});
+      continue;
+    }
+    if (!StackPtr)
+      StackPtr = DAG.getCopyFromReg(Chain, DL, NUON::R31, MVT::i32);
+    SDValue Addr = DAG.getNode(ISD::ADD, DL, MVT::i32, StackPtr,
+                               DAG.getIntPtrConstant(VA.getLocMemOffset(), DL));
+    if (Flags.isByVal()) {
+      SDValue Size = DAG.getConstant(Flags.getByValSize(), DL, MVT::i32);
+      MemOpChains.push_back(DAG.getMemcpy(
+          Chain, DL, Addr, Arg, Size, Align(4), Flags.getNonZeroByValAlign(),
+          /*isVol=*/false, /*AlwaysInline=*/true, /*CI=*/nullptr, std::nullopt,
+          MachinePointerInfo(), MachinePointerInfo()));
+      continue;
+    }
+    MemOpChains.push_back(
+        DAG.getStore(Chain, DL, Arg, Addr, MachinePointerInfo()));
+  }
+  if (!MemOpChains.empty())
+    Chain = DAG.getNode(ISD::TokenFactor, DL, MVT::Other, MemOpChains);
+
+  SDValue Glue;
+  for (auto &[Reg, Val] : RegsToPass) {
+    Chain = DAG.getCopyToReg(Chain, DL, Reg, Val, Glue);
+    Glue = Chain.getValue(1);
+  }
+
+  if (auto *G = dyn_cast<GlobalAddressSDNode>(Callee))
+    Callee = DAG.getTargetGlobalAddress(G->getGlobal(), DL, MVT::i32,
+                                        G->getOffset());
+  else if (auto *S = dyn_cast<ExternalSymbolSDNode>(Callee))
+    Callee = DAG.getTargetExternalSymbol(S->getSymbol(), MVT::i32);
+
+  SmallVector<SDValue, 16> Ops = {Chain, Callee};
+  for (auto &[Reg, Val] : RegsToPass)
+    Ops.push_back(DAG.getRegister(Reg, Val.getValueType()));
+  const TargetRegisterInfo *TRI = Subtarget.getRegisterInfo();
+  Ops.push_back(
+      DAG.getRegisterMask(TRI->getCallPreservedMask(MF, CLI.CallConv)));
+  if (Glue)
+    Ops.push_back(Glue);
+
+  Chain = DAG.getNode(NUONISD::CALL, DL, DAG.getVTList(MVT::Other, MVT::Glue),
+                      Ops);
+  Glue = Chain.getValue(1);
+  Chain = DAG.getCALLSEQ_END(Chain, NumBytes, 0, Glue, DL);
+  Glue = Chain.getValue(1);
+
+  SmallVector<CCValAssign, 4> RVLocs;
+  CCState RetInfo(CLI.CallConv, CLI.IsVarArg, MF, RVLocs, *DAG.getContext());
+  RetInfo.AnalyzeCallResult(Ins, RetCC_NUON);
+  for (const CCValAssign &VA : RVLocs) {
+    SDValue V = DAG.getCopyFromReg(Chain, DL, VA.getLocReg(), VA.getValVT(),
+                                   Glue);
+    Chain = V.getValue(1);
+    Glue = V.getValue(2);
+    InVals.push_back(V);
+  }
+  return Chain;
+}
+
+bool NUONTargetLowering::CanLowerReturn(
+    CallingConv::ID CallConv, MachineFunction &MF, bool IsVarArg,
+    const SmallVectorImpl<ISD::OutputArg> &Outs, LLVMContext &Context,
+    const Type *RetTy) const {
+  SmallVector<CCValAssign, 4> RVLocs;
+  CCState CCInfo(CallConv, IsVarArg, MF, RVLocs, Context);
+  return CCInfo.CheckReturn(Outs, RetCC_NUON);
+}
+
+SDValue
+NUONTargetLowering::LowerReturn(SDValue Chain, CallingConv::ID CallConv,
+                                bool IsVarArg,
+                                const SmallVectorImpl<ISD::OutputArg> &Outs,
+                                const SmallVectorImpl<SDValue> &OutVals,
+                                const SDLoc &DL, SelectionDAG &DAG) const {
+  SmallVector<CCValAssign, 4> RVLocs;
+  CCState CCInfo(CallConv, IsVarArg, DAG.getMachineFunction(), RVLocs,
+                 *DAG.getContext());
+  CCInfo.AnalyzeReturn(Outs, RetCC_NUON);
+
+  SDValue Glue;
+  SmallVector<SDValue, 4> RetOps(1, Chain);
+  for (unsigned I = 0, E = RVLocs.size(); I != E; ++I) {
+    const CCValAssign &VA = RVLocs[I];
+    Chain = DAG.getCopyToReg(Chain, DL, VA.getLocReg(), OutVals[I], Glue);
+    Glue = Chain.getValue(1);
+    RetOps.push_back(DAG.getRegister(VA.getLocReg(), VA.getLocVT()));
+  }
+  RetOps[0] = Chain;
+  if (Glue)
+    RetOps.push_back(Glue);
+  return DAG.getNode(NUONISD::RET, DL, MVT::Other, RetOps);
+}
+
+//===----------------------------------------------------------------------===//
+// Custom lowering
+//===----------------------------------------------------------------------===//
+
+SDValue NUONTargetLowering::LowerOperation(SDValue Op,
+                                           SelectionDAG &DAG) const {
+  switch (Op.getOpcode()) {
+  case ISD::GlobalAddress:
+  case ISD::ExternalSymbol:
+  case ISD::BlockAddress:
+  case ISD::ConstantPool:
+  case ISD::JumpTable:
+    return lowerAddress(Op, DAG);
+  case ISD::BR_CC:
+    return lowerBR_CC(Op, DAG);
+  case ISD::SELECT_CC:
+    return lowerSELECT_CC(Op, DAG);
+  case ISD::VASTART:
+    return lowerVASTART(Op, DAG);
+  case ISD::STORE:
+    return lowerSTORE(Op, DAG);
+  default:
+    llvm_unreachable("unexpected operation to lower");
+  }
+}
+
+SDValue NUONTargetLowering::lowerAddress(SDValue Op, SelectionDAG &DAG) const {
+  SDLoc DL(Op);
+  SDValue T;
+  switch (Op.getOpcode()) {
+  case ISD::GlobalAddress: {
+    auto *G = cast<GlobalAddressSDNode>(Op);
+    T = DAG.getTargetGlobalAddress(G->getGlobal(), DL, MVT::i32,
+                                   G->getOffset());
+    break;
+  }
+  case ISD::ExternalSymbol:
+    T = DAG.getTargetExternalSymbol(
+        cast<ExternalSymbolSDNode>(Op)->getSymbol(), MVT::i32);
+    break;
+  case ISD::BlockAddress: {
+    auto *B = cast<BlockAddressSDNode>(Op);
+    T = DAG.getTargetBlockAddress(B->getBlockAddress(), MVT::i32,
+                                  B->getOffset());
+    break;
+  }
+  case ISD::ConstantPool: {
+    auto *C = cast<ConstantPoolSDNode>(Op);
+    T = DAG.getTargetConstantPool(C->getConstVal(), MVT::i32, C->getAlign(),
+                                  C->getOffset());
+    break;
+  }
+  case ISD::JumpTable:
+    T = DAG.getTargetJumpTable(cast<JumpTableSDNode>(Op)->getIndex(),
+                               MVT::i32);
+    break;
+  }
+  return DAG.getNode(NUONISD::WRAPPER, DL, MVT::i32, T);
+}
+
+// Condition code numbers for the flags of (LHS - RHS).
+static unsigned getCondCode(ISD::CondCode CC) {
+  switch (CC) {
+  case ISD::SETEQ: return 4;   // eq
+  case ISD::SETNE: return 0;   // ne
+  case ISD::SETLT: return 8;   // lt
+  case ISD::SETLE: return 12;  // le
+  case ISD::SETGT: return 16;  // gt
+  case ISD::SETGE: return 20;  // ge
+  case ISD::SETULT: return 5;  // cs
+  case ISD::SETULE: return 13; // ls
+  case ISD::SETUGT: return 11; // hi
+  case ISD::SETUGE: return 3;  // cc
+  default:
+    llvm_unreachable("unexpected integer condition");
+  }
+}
+
+SDValue NUONTargetLowering::emitCmp(SDValue LHS, SDValue RHS,
+                                    ISD::CondCode CC, unsigned &Cond,
+                                    const SDLoc &DL, SelectionDAG &DAG) const {
+  // Only the second operand of a compare can be an immediate.
+  if (isa<ConstantSDNode>(LHS) && !isa<ConstantSDNode>(RHS)) {
+    std::swap(LHS, RHS);
+    CC = ISD::getSetCCSwappedOperands(CC);
+  }
+  Cond = getCondCode(CC);
+  return DAG.getNode(NUONISD::CMP, DL, MVT::Glue, LHS, RHS);
+}
+
+SDValue NUONTargetLowering::lowerBR_CC(SDValue Op, SelectionDAG &DAG) const {
+  SDLoc DL(Op);
+  ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(1))->get();
+  unsigned Cond;
+  SDValue Glue =
+      emitCmp(Op.getOperand(2), Op.getOperand(3), CC, Cond, DL, DAG);
+  return DAG.getNode(NUONISD::BR_CC, DL, MVT::Other, Op.getOperand(0),
+                     Op.getOperand(4), DAG.getTargetConstant(Cond, DL, MVT::i32),
+                     Glue);
+}
+
+SDValue NUONTargetLowering::lowerSELECT_CC(SDValue Op,
+                                           SelectionDAG &DAG) const {
+  SDLoc DL(Op);
+  ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(4))->get();
+  unsigned Cond;
+  SDValue Glue =
+      emitCmp(Op.getOperand(0), Op.getOperand(1), CC, Cond, DL, DAG);
+  return DAG.getNode(NUONISD::SELECT_CC, DL, MVT::i32, Op.getOperand(2),
+                     Op.getOperand(3), DAG.getTargetConstant(Cond, DL, MVT::i32),
+                     Glue);
+}
+
+SDValue NUONTargetLowering::lowerVASTART(SDValue Op, SelectionDAG &DAG) const {
+  MachineFunction &MF = DAG.getMachineFunction();
+  auto *FI = MF.getInfo<NUONMachineFunctionInfo>();
+  SDLoc DL(Op);
+  SDValue Addr = DAG.getFrameIndex(FI->getVarArgsFrameIndex(), MVT::i32);
+  const Value *SV = cast<SrcValueSDNode>(Op.getOperand(2))->getValue();
+  return DAG.getStore(Op.getOperand(0), DL, Addr, Op.getOperand(1),
+                      MachinePointerInfo(SV));
+}
+
+// Stores a byte or halfword by rewriting the word that holds it. Scalar
+// loads and stores ignore the low two address bits; the rotate by eight
+// times the address moves the mask and the value to the addressed position.
+SDValue NUONTargetLowering::lowerSTORE(SDValue Op, SelectionDAG &DAG) const {
+  auto *ST = cast<StoreSDNode>(Op);
+  assert(ST->isTruncatingStore() && ST->isUnindexed() &&
+         "only byte and halfword stores are lowered");
+  SDLoc DL(Op);
+  unsigned Bits = ST->getMemoryVT().getSizeInBits();
+  SDValue Ptr = ST->getBasePtr();
+  MachineFunction &MF = DAG.getMachineFunction();
+  MachineMemOperand *MMO = ST->getMemOperand();
+  auto Flags = MMO->getFlags() & ~MachineMemOperand::MOStore;
+  MachineMemOperand *LoadMMO = MF.getMachineMemOperand(
+      MachinePointerInfo(MMO->getAddrSpace()), Flags | MachineMemOperand::MOLoad,
+      4, Align(4), MMO->getAAInfo());
+  MachineMemOperand *StoreMMO = MF.getMachineMemOperand(
+      MachinePointerInfo(MMO->getAddrSpace()),
+      Flags | MachineMemOperand::MOStore, 4, Align(4), MMO->getAAInfo());
+
+  SDValue Word = DAG.getMemIntrinsicNode(
+      NUONISD::LOADW, DL, DAG.getVTList(MVT::i32, MVT::Other),
+      {ST->getChain(), Ptr}, MVT::i32, LoadMMO);
+  SDValue Rot = DAG.getNode(ISD::SHL, DL, MVT::i32, Ptr,
+                            DAG.getConstant(3, DL, MVT::i32));
+  uint32_t Mask = Bits == 8 ? 0x00FFFFFFu : 0x0000FFFFu;
+  SDValue Keep = DAG.getNode(ISD::ROTR, DL, MVT::i32,
+                             DAG.getConstant(Mask, DL, MVT::i32), Rot);
+  SDValue Val = DAG.getNode(ISD::SHL, DL, MVT::i32, ST->getValue(),
+                            DAG.getConstant(32 - Bits, DL, MVT::i32));
+  Val = DAG.getNode(ISD::ROTR, DL, MVT::i32, Val, Rot);
+  SDValue New = DAG.getNode(
+      ISD::OR, DL, MVT::i32,
+      DAG.getNode(ISD::AND, DL, MVT::i32, Word, Keep), Val);
+  return DAG.getMemIntrinsicNode(NUONISD::STOREW, DL,
+                                 DAG.getVTList(MVT::Other),
+                                 {Word.getValue(1), New, Ptr}, MVT::i32,
+                                 StoreMMO);
+}
+
+//===----------------------------------------------------------------------===//
+// Custom inserters
+//===----------------------------------------------------------------------===//
+
+MachineBasicBlock *
+NUONTargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
+                                                MachineBasicBlock *BB) const {
+  assert(MI.getOpcode() == NUON::SELECT_CC && "unexpected instruction");
+  const TargetInstrInfo &TII = *Subtarget.getInstrInfo();
+  DebugLoc DL = MI.getDebugLoc();
+  MachineFunction *F = BB->getParent();
+  const BasicBlock *LLVMBB = BB->getBasicBlock();
+  MachineFunction::iterator It = std::next(BB->getIterator());
+
+  //   BB:    bra cc,Sink
+  //   False: (falls through)
+  //   Sink:  dst = phi [t, BB], [f, False]
+  MachineBasicBlock *FalseMBB = F->CreateMachineBasicBlock(LLVMBB);
+  MachineBasicBlock *SinkMBB = F->CreateMachineBasicBlock(LLVMBB);
+  F->insert(It, FalseMBB);
+  F->insert(It, SinkMBB);
+  SinkMBB->splice(SinkMBB->begin(), BB,
+                  std::next(MachineBasicBlock::iterator(MI)), BB->end());
+  SinkMBB->transferSuccessorsAndUpdatePHIs(BB);
+  BB->addSuccessor(FalseMBB);
+  BB->addSuccessor(SinkMBB);
+  FalseMBB->addSuccessor(SinkMBB);
+
+  BuildMI(BB, DL, TII.get(NUON::BRCC))
+      .addMBB(SinkMBB)
+      .addImm(MI.getOperand(3).getImm());
+  BuildMI(*SinkMBB, SinkMBB->begin(), DL, TII.get(TargetOpcode::PHI),
+          MI.getOperand(0).getReg())
+      .addReg(MI.getOperand(1).getReg())
+      .addMBB(BB)
+      .addReg(MI.getOperand(2).getReg())
+      .addMBB(FalseMBB);
+  MI.eraseFromParent();
+  return SinkMBB;
+}
+
+std::pair<unsigned, const TargetRegisterClass *>
+NUONTargetLowering::getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI,
+                                                 StringRef Constraint,
+                                                 MVT VT) const {
+  if (Constraint.size() == 1 && Constraint[0] == 'r')
+    return {0U, &NUON::GPRRegClass};
+  return TargetLowering::getRegForInlineAsmConstraint(TRI, Constraint, VT);
+}

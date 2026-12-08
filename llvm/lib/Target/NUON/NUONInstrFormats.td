@@ -94,6 +94,8 @@ class I64<dag outs, dag ins, string asmstr, NUONUnit unit, bits<2> unitcode>
 // 16-bit: 00 oooo aaaaa bbbbb
 class ALU16<bits<4> op, dag outs, dag ins, string asmstr>
     : I16<outs, ins, asmstr, UnitALU> {
+  // Sets the condition codes.
+  let Defs = [CC];
   let Inst{15-14} = 0b00;
   let Inst{13-10} = op;
   let EndsPacket = 1;
@@ -103,6 +105,8 @@ class ALU16<bits<4> op, dag outs, dag ins, string asmstr>
 // A field.
 class ALU48<bits<4> op, dag outs, dag ins, string asmstr>
     : I48<outs, ins, asmstr, UnitALU> {
+  // Sets the condition codes.
+  let Defs = [CC];
   bits<32> imm;
   let Inst{42-16} = imm{31-5};
   let Inst{15-14} = 0b00;
@@ -114,12 +118,16 @@ class ALU48<bits<4> op, dag outs, dag ins, string asmstr>
 // 32-bit: 1001 10 aaaaa bbbbb 101 T oooo mmm ccccc
 class ALU32<bits<4> op, bits<3> mode, dag outs, dag ins, string asmstr>
     : I32<outs, ins, asmstr, UnitALU, 0b10> {
+  // Sets the condition codes.
+  let Defs = [CC];
   let Inst{11-8} = op;
   let Inst{7-5} = mode;
 }
 
 class ALU64<bits<4> op, bits<3> mode, dag outs, dag ins, string asmstr>
     : I64<outs, ins, asmstr, UnitALU, 0b10> {
+  // Sets the condition codes.
+  let Defs = [CC];
   bits<32> imm;
   let Inst{58-32} = imm{31-5};
   let Inst{11-8} = op;
@@ -133,6 +141,8 @@ class ALU64<bits<4> op, bits<3> mode, dag outs, dag ins, string asmstr>
 // 16-bit: T 1000 s aaaaa bbbbb
 class MUL16<bit sv, dag outs, dag ins, string asmstr>
     : I16<outs, ins, asmstr, UnitMUL> {
+  // Sets the condition codes.
+  let Defs = [CC];
   let Inst{14-11} = 0b1000;
   let Inst{10} = sv;
 }
@@ -140,6 +150,8 @@ class MUL16<bit sv, dag outs, dag ins, string asmstr>
 // 32-bit: 1001 11 aaaaa bbbbb 101 T oooo f xxxxxxx
 class MUL32<bits<4> op, bit flag, dag outs, dag ins, string asmstr>
     : I32<outs, ins, asmstr, UnitMUL, 0b11> {
+  // Sets the condition codes.
+  let Defs = [CC];
   let Inst{11-8} = op;
   let Inst{7} = flag;
 }

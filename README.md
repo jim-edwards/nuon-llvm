@@ -4,22 +4,27 @@ An open-source toolchain for the VM Labs NUON media processor (the MPE), built
 on LLVM. The aim is a maintained replacement for the original NUON SDK tools,
 which are closed-source 1990s binaries.
 
-So far there is an **assembler and disassembler**, a **linker**, and
-converters between ELF and the COFF format used by the NUON SDK, the NUON BIOS
-and the [Nuance](https://github.com/andkrau/NuanceResurrection) emulator.
+So far there is a **C compiler** (clang), an **assembler and disassembler**,
+a **linker**, and converters between ELF and the COFF format used by the NUON
+SDK, the NUON BIOS and the
+[Nuance](https://github.com/andkrau/NuanceResurrection) emulator.
 
 ## Status
 
 | Piece | State |
 |---|---|
+| C compiler (`clang --target=nuon`) | Compiles C with the calling convention, structure layout and symbol names of the VM Labs compiler (`mgcc`, GCC 2.95), so its objects link with the SDK's libraries and with `mgcc` objects. The driver takes `mgcc`'s NUON options (`-mpe0`..`-mpe3`, `-mrom`, `-mbl`, `-mnopatch`) and links as `mgcc` does. Each instruction is its own packet for now: no packing or delay slot filling yet. No C++. |
 | Assembler (`llvm-mc -triple=nuon`) | Accepts the syntax of the VM Labs assembler, llama: packets, local labels, equates, macros, `.origin` and the llama data directives. Picks the same encodings as llama. |
 | Disassembler (`llvm-objdump`, `llvm-mc --disassemble`) | Decodes every encoding llama produces and prints llama syntax that reassembles to the same bytes. |
 | `nuon-elf2cof` | Writes relocatable COFF that the VM Labs linker (`vmld`) links, and executable COFF that Nuance loads. |
 | Linker (`ld.lld`, `nuon-ld`) | `ld.lld` applies every NUON relocation. `nuon-ld` takes `vmld`'s options and lays programs out as `vmld` does, linking ELF objects and the SDK's COFF objects and libraries. |
 | `nuon-cof2elf` | Converts the SDK's COFF objects and libraries to ELF (`nuon-ld` does this itself). |
-| C compiler, libraries | Later phases. |
+| C and media libraries | The SDK's, for now. |
 
 How this was checked:
+
+- C test programs (integer and floating-point arithmetic, memory, calls, control flow) print the same results when built by clang at every optimisation level as when built by `mgcc`. An ABI test is built from two files compiled by each compiler and linked in all four combinations.
+- All the SDK's C sample programs that `mgcc` builds on Linux also build with clang standing in for it. Run in Nuance, 37 of the 53 programs give screenshots identical to the `mgcc` builds'. The other 15 that draw a screen depend on timing (clocks, animations, random seeds), and their screens were checked by eye.
 
 - Every 16-bit word, and a dense sample of 32-, 48- and 64-bit words, was decoded and the result reassembled by llama to the same bytes.
 - The hand-written assembly in Nuance (its BIOS and minibios) assembles to output identical to llama's.
@@ -30,6 +35,29 @@ The [wiki](https://github.com/jim-edwards/nuon-llvm/wiki) tracks how the
 disassembler and assembler do on commercial NUON software.
 
 ## Using it
+
+Compile and link a C program against the SDK (`--sysroot`, or `$VMLABS` as
+set up for the VM Labs tools, names the SDK):
+
+```sh
+clang --target=nuon -O2 -c game.c -o game.o
+clang --target=nuon -mpe3 -mrom -o game.cof game.o -lmml2d -lnise
+```
+
+The driver passes `nuon-ld` the same layout, start files and libraries as
+`mgcc`, then `libclang_rt.builtins.a`, which supplies the few helpers (such as
+`__floatunsidf`) that the SDK's `libgcc` lacks.
+
+To build existing SDK code, put a script named `mgcc` ahead of the SDK on
+`PATH`. Code of that era is C89 and leans on things modern compilers reject
+by default:
+
+```sh
+#!/bin/sh
+exec clang --target=nuon -std=gnu89 -Wno-error=int-conversion \
+  -Wno-error=incompatible-pointer-types -Wno-error=implicit-int \
+  -Wno-error=implicit-function-declaration -Wno-error=return-mismatch "$@"
+```
 
 Assemble llama source to an ELF object, then convert it:
 
@@ -78,30 +106,42 @@ cross a cache line), which the SDK makefiles and `mgcc` use.
 You need CMake, Ninja, Python 3.12 or later, git and a C++17 compiler.
 
 ```sh
-python3 utils/setup-llvm.py            # fetch LLVM 23.1.7 (with lld), patch it, add the NUON sources
+python3 utils/setup-llvm.py            # fetch LLVM 23.1.7 (with clang and lld), patch it, add the NUON sources
 cmake -G Ninja -S build/llvm-project/llvm -B build/llvm \
-  -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_PROJECTS=lld \
+  -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_PROJECTS="clang;lld" \
   -DLLVM_TARGETS_TO_BUILD="" -DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=NUON \
   -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF \
-  -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF
-cmake --build build/llvm --target llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld lld FileCheck not count
+  -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF \
+  -DCLANG_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_DOCS=OFF
+cmake --build build/llvm --target clang clang-resource-headers llc llvm-ar llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld lld FileCheck not count
+python3 utils/build-runtime.py --tools build/llvm/bin --src build/llvm-project/compiler-rt/lib/builtins
 python3 build/llvm-project/llvm/utils/lit/lit.py -v test --param llvm_tools_dir=build/llvm/bin
 ```
 
 `setup-llvm.py --link` links the NUON sources into the tree instead of copying
 them, so edits in this repository are picked up by the next build.
 
+`utils/nuon-run-tests.py` compiles the C programs in `test/run`, runs them in
+Nuance's headless `nuance-cli` and compares what they print with the output
+of `mgcc` builds (`--mgcc` rebuilds that with `mgcc` too):
+
+```sh
+python3 utils/nuon-run-tests.py --tools build/llvm/bin --nuance-cli path/to/nuance-cli --mgcc
+```
+
 Every push is built and tested on Linux and Windows. The workflow's artifacts
 contain the tools.
 
 ## Layout
 
-- `llvm/lib/Target/NUON`: the LLVM target (TableGen description, assembler parser, disassembler, encoder, ELF writer).
+- `llvm/lib/Target/NUON`: the LLVM target (TableGen description, code generator, assembler parser, disassembler, encoder, ELF writer).
+- `clang/lib/Basic/Targets/NUON.*`, `clang/lib/CodeGen/Targets/NUON.cpp`, `clang/lib/Driver/ToolChains/NUON.*`: clang's NUON target, ABI and driver.
 - `llvm/tools/nuon-elf2cof`, `llvm/tools/nuon-cof2elf`: the converters between ELF and COFF.
 - `llvm/tools/nuon-ld`: the `vmld`-compatible linker front end.
 - `lld/ELF/Arch/NUON.cpp`: the NUON port of `ld.lld`.
-- `patches/llvm-nuon.patch`: the changes to LLVM and lld themselves (a new architecture in `Triple`, the ELF machine and relocation numbers, three assembler-parser options for llama syntax, and registering the lld port).
-- `test`: the lit test suite.
+- `patches/llvm-nuon.patch`: the changes to LLVM, clang and lld themselves (a new architecture in `Triple` and its data layout, the ELF machine and relocation numbers, three assembler-parser options for llama syntax, and registering the clang target and lld port).
+- `utils/build-runtime.py`: builds compiler-rt's builtins into `libclang_rt.builtins.a`.
+- `test`: the lit test suite; `test/run`: C programs run in Nuance by `utils/nuon-run-tests.py`.
 - `docs/design.md`: how it fits together and why.
 
 ## License

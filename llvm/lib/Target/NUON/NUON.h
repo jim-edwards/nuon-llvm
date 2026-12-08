@@ -1,0 +1,25 @@
+//===-- NUON.h - Top-level interface for the NUON code generator -*- C++ -*-===//
+//
+// Part of the nuon-llvm project, under the Apache License v2.0 with LLVM
+// Exceptions. See the LICENSE file for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef LLVM_LIB_TARGET_NUON_NUON_H
+#define LLVM_LIB_TARGET_NUON_NUON_H
+
+namespace llvm {
+class FunctionPass;
+class NUONTargetMachine;
+class PassRegistry;
+
+FunctionPass *createNUONISelDag(NUONTargetMachine &TM);
+FunctionPass *createNUONHazardPass();
+
+void initializeNUONAsmPrinterPass(PassRegistry &);
+void initializeNUONDAGToDAGISelLegacyPass(PassRegistry &);
+void initializeNUONHazardPass(PassRegistry &);
+} // namespace llvm
+
+#endif

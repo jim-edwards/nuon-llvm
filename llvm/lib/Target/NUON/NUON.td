@@ -31,6 +31,7 @@ include "NUONRegisterInfo.td"
 include "NUONOperands.td"
 include "NUONInstrFormats.td"
 include "NUONInstrInfo.td"
+include "NUONCodeGen.td"
 
 def NUONInstrInfo : InstrInfo;
 

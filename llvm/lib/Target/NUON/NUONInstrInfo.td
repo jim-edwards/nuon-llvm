@@ -480,12 +480,15 @@ defm MULP_V : MULVecVV<0xB, "mul_p", 0>;
 defm DOTP_S : MULVec<0xC, "dotp", 1>;
 defm DOTP_V : MULVecVV<0xD, "dotp", 1>;
 
+// The MUL unit arithmetic leaves the condition codes unchanged.
+let Defs = []<Register> in {
 def BUTTM_rrr32 : MUL32_abc<0xE, 0, (outs GPR:$c), (ins GPR:$b, GPR:$a),
                             "buttm\t$b,$a,$c">;
 def ADDM_rrr32 : MUL32_abc<0xE, 1, (outs GPR:$c), (ins GPR:$b, GPR:$a),
                            "addm\t$b,$a,$c">;
 def SUBM_rrr32 : MUL32_abc<0xF, 0, (outs GPR:$c), (ins GPR:$b, GPR:$a),
                            "subm\t$b,$a,$c">;
+}
 
 //===----------------------------------------------------------------------===//
 // MEM, 16-bit and 48-bit

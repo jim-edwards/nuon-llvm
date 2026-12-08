@@ -63,3 +63,8 @@ def SPECIAL : RegisterClass<"NUON", [i32], 32,
                                  SVSHIFT)> {
   let isAllocatable = 0;
 }
+
+// The VM Labs C compiler saves r12-r27 in groups of four (v3-v6) and v7
+// (r28-r31) in every frame; r29 holds the return address and r30 is the frame
+// pointer.
+def CSR : CalleeSavedRegs<(add (sequence "R%u", 12, 28))>;
