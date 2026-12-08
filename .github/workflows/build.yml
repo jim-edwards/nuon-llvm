@@ -87,7 +87,7 @@ jobs:
         run: |
           git clone --filter=blob:none --no-checkout https://github.com/cubanismo/nuon-sdk.git build/nuon-sdk
           cd build/nuon-sdk
-          git sparse-checkout set --no-cone /vmlabs/include/
+          git sparse-checkout set --no-cone vmlabs/include/
           git checkout 89b63077694e10f77c7465bceef5b54297a32e14
 
       - name: Build the runtime libraries

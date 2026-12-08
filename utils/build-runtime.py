@@ -194,11 +194,14 @@ def main():
     ar = os.path.join(tools, "llvm-ar" + exe)
     prefix = os.path.dirname(tools)
 
+    if args.sdk:
+        args.sdk = os.path.abspath(args.sdk)
+        if not os.path.exists(os.path.join(args.sdk, "include", "stdio.h")):
+            sys.exit("no SDK headers in " + os.path.join(args.sdk, "include"))
     build_builtins(args, clang, ar)
     if not args.sdk:
         print("no SDK given: not building the C++ runtime")
         return 0
-    args.sdk = os.path.abspath(args.sdk)
     build_c99(args, clang, ar, prefix)
     build_cxx(args, tools, prefix)
     return 0
