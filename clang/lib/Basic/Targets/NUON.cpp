@@ -32,6 +32,14 @@ NUONTargetInfo::NUONTargetInfo(const llvm::Triple &Triple,
   WIntType = UnsignedInt;
   // Every structure and union is at least word aligned.
   MinRecordAlign = 32;
+  // mgcc packs bit-fields one after another: a bit-field may cross the
+  // boundaries of its type, and its type does not align the structure.
+  UseBitFieldTypeAlignment = false;
+  // A zero-width bit-field starts the next field on a word, whatever its type.
+  ZeroLengthBitfieldNextAlign = 32;
+  // One as wide as an integer type, on that type's boundary, is laid out as
+  // an ordinary field: a 64-bit one at an 8-byte offset aligns the record.
+  AlignedModeBitfieldsAreFields = true;
   MaxAtomicPromoteWidth = MaxAtomicInlineWidth = 0;
   // C names get a leading underscore (the "m:o" mangling of the layout).
   UserLabelPrefix = "_";

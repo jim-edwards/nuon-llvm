@@ -1,23 +1,40 @@
 diff --git a/clang/include/clang/Basic/TargetInfo.h b/clang/include/clang/Basic/TargetInfo.h
-index 3aba4d2..5901434 100644
+index 3aba4d2..1f2d13c 100644
 --- a/clang/include/clang/Basic/TargetInfo.h
 +++ b/clang/include/clang/Basic/TargetInfo.h
-@@ -228,6 +228,8 @@ class TargetInfo : public TransferrableTargetInfo,
+@@ -228,6 +228,10 @@ class TargetInfo : public TransferrableTargetInfo,
    TargetOptions *TargetOpts;
    llvm::Triple Triple;
  protected:
 +  unsigned MinRecordAlign = 0;
++  unsigned ZeroLengthBitfieldNextAlign = 0;
++  bool AlignedModeBitfieldsAreFields = false;
 +
    // Target values set by the ctor of the actual target implementation.  Default
    // values are specified by the TargetInfo constructor.
    bool HasMustTail;
-@@ -756,6 +758,10 @@ public:
+@@ -756,6 +760,25 @@ public:
      return DefaultAlignForAttributeAligned;
    }
  
 +  /// The minimum alignment of a structure or union that is not packed, in
 +  /// bits, or 0 for none.
 +  unsigned getMinRecordAlign() const { return MinRecordAlign; }
++
++  /// For a target that does not honor bit-field type alignment, the boundary
++  /// in bits on which a zero-width bit-field starts the next field, whatever
++  /// its type and without aligning the record (GCC's EMPTY_FIELD_BOUNDARY),
++  /// or 0 for none.
++  unsigned getZeroLengthBitfieldNextAlign() const {
++    return ZeroLengthBitfieldNextAlign;
++  }
++
++  /// Whether a bit-field 8, 16, 32 or 64 bits wide that falls on a boundary
++  /// of its width is laid out as an ordinary field of that size, and so
++  /// aligns the record (GCC 2's layout_decl).
++  bool alignedModeBitfieldsAreFields() const {
++    return AlignedModeBitfieldsAreFields;
++  }
 +
    /// getMinGlobalAlign - Return the minimum alignment of a global variable,
    /// unless its alignment is explicitly reduced via attributes. If \param
@@ -53,7 +70,7 @@ index a7b9463..1bbaa51 100644
  def mfix_and_continue : Flag<["-"], "mfix-and-continue">, Group<clang_ignored_m_Group>;
  def mieee_fp : Flag<["-"], "mieee-fp">, Group<clang_ignored_m_Group>;
 diff --git a/clang/lib/AST/RecordLayoutBuilder.cpp b/clang/lib/AST/RecordLayoutBuilder.cpp
-index 854f88f..7a32ba4 100644
+index 854f88f..5735fc4 100644
 --- a/clang/lib/AST/RecordLayoutBuilder.cpp
 +++ b/clang/lib/AST/RecordLayoutBuilder.cpp
 @@ -1313,6 +1313,11 @@ void ItaniumRecordLayoutBuilder::InitializeLayout(const Decl *D) {
@@ -68,6 +85,34 @@ index 854f88f..7a32ba4 100644
    // Honor the default struct packing maximum alignment flag.
    if (unsigned DefaultMaxFieldAlignment = Context.getLangOpts().PackStruct) {
      MaxFieldAlignment = CharUnits::fromQuantity(DefaultMaxFieldAlignment);
+@@ -1666,6 +1671,9 @@ void ItaniumRecordLayoutBuilder::LayoutBitField(const FieldDecl *D) {
+             Context.getTargetInfo().getZeroLengthBitfieldBoundary();
+         FieldAlign = std::max(FieldAlign, ZeroLengthBitfieldBoundary);
+       }
++    } else if (FieldSize == 0 &&
++               Context.getTargetInfo().getZeroLengthBitfieldNextAlign()) {
++      FieldAlign = Context.getTargetInfo().getZeroLengthBitfieldNextAlign();
+     // If that doesn't apply, just ignore the field alignment.
+     } else {
+       FieldAlign = 1;
+@@ -1840,6 +1848,17 @@ void ItaniumRecordLayoutBuilder::LayoutBitField(const FieldDecl *D) {
+   // Update the size.
+   setSize(std::max(getSizeInBits(), getDataSizeInBits()));
+ 
++  // Some targets lay out a bit-field with the width of an integer that falls
++  // on that integer's boundary as an ordinary field.
++  if (Context.getTargetInfo().alignedModeBitfieldsAreFields() &&
++      !FieldPacked &&
++      (FieldSize == 8 || FieldSize == 16 || FieldSize == 32 ||
++       FieldSize == 64) &&
++      FieldOffset % FieldSize == 0) {
++    FieldAlign = std::max<unsigned>(FieldAlign, FieldSize);
++    UnpackedFieldAlign = std::max<unsigned>(UnpackedFieldAlign, FieldSize);
++  }
++
+   // Remember max struct/class alignment.
+   UnadjustedAlignment =
+       std::max(UnadjustedAlignment, Context.toCharUnitsFromBits(FieldAlign));
 diff --git a/clang/lib/Basic/CMakeLists.txt b/clang/lib/Basic/CMakeLists.txt
 index 21851e7..1d798d1 100644
 --- a/clang/lib/Basic/CMakeLists.txt

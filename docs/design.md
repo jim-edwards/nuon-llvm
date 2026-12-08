@@ -52,6 +52,7 @@ The core patch is kept to what a new target cannot do on its own:
 | The NUON data layout, and a runtime library entry in `RuntimeLibcalls.td` | Both are tables in LLVM's own sources. |
 | clang: register the target, its ABI and its driver, and add `mgcc`'s `-m` options | clang has no way to add a target from outside either. |
 | clang: `TargetInfo::MinRecordAlign` | `mgcc` aligns every structure and union to at least 4 bytes (see below), which no existing clang setting expresses. |
+| clang: `TargetInfo::ZeroLengthBitfieldNextAlign` and `AlignedModeBitfieldsAreFields` | `mgcc`'s bit-field layout (see below): a zero-width bit-field moves the next field to a word without aligning the structure, and a bit-field as wide as an integer type, on that type's boundary, is an ordinary field. Clang's settings for zero-width bit-fields also align to the type and align the structure. |
 | `.eh_frame` addresses are absolute for NUON (`MCObjectFileInfo`) | The choice of pointer encoding is a table in LLVM's own sources, and NUON has no PC-relative data relocation. |
 | libunwind: the NUON registers, and saving and restoring them | Like lld, libunwind has a list of architectures and no way to add one from outside. |
 | libc++: `__padding` in `<string>` is packed | With every structure padded to 4 bytes, the short string's layout check fails otherwise. |
@@ -341,6 +342,18 @@ built by both compilers. C++ is described in its own section below.
 - `long long` and `double` are 8-byte aligned.
 - Every structure and union is at least 4-byte aligned, whatever its members,
   so `struct { char c; }` has size 4. This is `MinRecordAlign`.
+- Bit-fields are packed one after another from the most significant bit,
+  across the boundaries of their types, and their types do not align the
+  structure (GCC without `PCC_BITFIELD_TYPE_MATTERS`; clang's
+  `UseBitFieldTypeAlignment` off): `struct { int a:30; int b:5; long long
+  q:40; }` has size 12, with `b` in bits 30 to 34. A zero-width bit-field
+  moves the next field to a 4-byte boundary whatever its type, and does not
+  align the structure. A bit-field 8, 16, 32 or 64 bits wide that falls on a
+  boundary of its width is laid out as an ordinary field, so a 64-bit one at
+  an 8-byte offset makes the structure 8-byte aligned. These rules were
+  checked on 2000 generated structures. One difference remains: a structure
+  of nothing but zero-width bit-fields (size 0) takes their type's alignment
+  in `mgcc` and 4 in clang.
 - `size_t` is `unsigned int`; `wchar_t` is `unsigned short`.
 - C names get a leading underscore. In the data layout this is the Mach-O
   mangling mode (`m:o`), which also gives private labels an `L` prefix.

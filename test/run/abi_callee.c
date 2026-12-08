@@ -17,6 +17,15 @@ struct T f_rett(int a, int b) { struct T t; t.a = a; t.b = b; return t; }
 int f_argp(struct P p, struct T t, int z) { return p.x * 1000 + p.y * 100 + t.a * 10 + t.b + z; }
 int f_big(int a, struct Big w, int b) { return a + w.a[0] * 3 + w.a[11] * 5 + b * 7; }
 int f_mid(int a, int b, struct Mid m, int c) { return a + b * 2 + m.a[0] + m.a[8] * 3 + c * 11; }
+int f_bf(struct BF b, int z) {
+  return b.c + b.g * 10 + b.h * 100 + b.s * 1000 + (int)(b.q >> 20) + b.d * 7 + z;
+}
+struct BF f_retbf(int x) {
+  struct BF b;
+  b.c = x; b.g = x + 1; b.h = x * 3; b.s = -x * 5; b.q = (long long)x << 30; b.d = -x;
+  return b;
+}
+int f_bfsize(void) { return sizeof(struct BF); }
 int f_chars(signed char a, unsigned char b, short c, unsigned short d) { return a * 1000000 + b * 10000 + c * 3 + d; }
 signed char f_retc(int x) { return (signed char)(x * 3); }
 unsigned short f_retus(int x) { return (unsigned short)(x * 7); }

@@ -17,6 +17,13 @@ int main(void) {
   kprintf("retp %d %d rett %d %d\n", p.x, p.y, t.a, t.b);
   kprintf("argp %d\n", f_argp(p, t, 4));
   kprintf("big %d mid %d\n", f_big(1, w, 2), f_mid(1, 2, m, 3));
+  {
+    struct BF b = f_retbf(9);
+    kprintf("retbf %d %d %d %d\n", b.c, b.g, b.h, b.s);
+    kprintf("retbf %d %d\n", (int)(b.q >> 20), b.d);
+    b.g = 1; b.h = 100; b.s = -200; b.q = 0x123456789aLL;
+    kprintf("bf %d size %d %d\n", f_bf(b, 3), f_bfsize(), (int)sizeof(struct BF));
+  }
   kprintf("chars %d %d %d\n", f_chars(-5, 200, -1000, 60000), f_retc(50), f_retus(10000));
   p.x = 2; p.y = 5;
   r = f_var(1, 2, 0x100000003LL, p, 1.25, 6);

@@ -8,6 +8,9 @@ struct P { int x, y; };
 struct T { short a; char b; };
 struct Big { int a[12]; };
 struct Mid { int a[9]; };
+/* Bit-fields packed across their types' boundaries, as mgcc packs them. */
+struct BF { char c; unsigned g:2; unsigned char h:7; int s:9; int :0;
+            long long q:40; char d; };
 
 int f_many(int a, int b, int c, int d, int e, int f, int g, int h, int i,
            int j, int k, int l);
@@ -20,6 +23,9 @@ struct T f_rett(int a, int b);
 int f_argp(struct P p, struct T t, int z);
 int f_big(int a, struct Big w, int b);
 int f_mid(int a, int b, struct Mid m, int c);
+int f_bf(struct BF b, int z);
+struct BF f_retbf(int x);
+int f_bfsize(void);
 int f_chars(signed char a, unsigned char b, short c, unsigned short d);
 signed char f_retc(int x);
 unsigned short f_retus(int x);

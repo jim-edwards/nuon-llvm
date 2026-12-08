@@ -66,6 +66,7 @@ with the originals.
 | libgcc, soft float | `float` and `double` addition, subtraction, multiplication and division, and `double` to `float`, truncate where IEEE 754 rounds to nearest: about half of all `double` results are one unit in the last place off. | Opt-in fix: link with `-lieeefp` for compiler-rt's correctly rounded versions. They are two to three times slower, so by default clang still uses the SDK's (and its results match `mgcc`'s). |
 | libm | Uses `signgam` but never defines it, so `lgamma` does not link. | Fixed: `libc99` defines it. |
 | `mg++` runtime | A failing `dynamic_cast` to a reference aborts the program instead of throwing `std::bad_cast`. | Fixed: clang++ uses libc++abi. |
+| `mgcc` | In an initializer, the value after an unnamed zero-width bit-field goes astray: `struct { char c; int :0; char d; char e; } s = { 1, 2, 3 };` leaves `d` 0. | Fixed: clang skips unnamed bit-fields, as C requires. |
 | `mg++` | A member already built when a constructor throws is not destroyed, and the program crashes afterwards. | Fixed: clang++ destroys it. |
 | `vmld` | The 48-bit branch relocation writes the absolute target address into the branch; the addr/mvr immediate relocation is not supported ("Unknown relocation mvr48"); 8- and 16-bit data relocations come out wrong. | Fixed: `nuon-ld` (`ld.lld`) applies all of them. |
 | `MBMPOS` | In a file from `MERGEMBM` or `TFN2MBM` whose texture table is padded, it writes the load addresses to the wrong places, corrupting the file. | Fixed: `nuon-mbmpos` finds the bitmaps. |
