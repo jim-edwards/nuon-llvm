@@ -233,10 +233,10 @@ def _sym_table(coff):
 def _pad_only(a, b):
     """True if two equal-sized sections differ only in alignment padding.
 
-    The VM Labs tools pad with whatever is in memory, so either side can
-    hold junk where the other has zeros: at the end of a section, or in a
-    data section between a string's terminating zero and the next 4-byte
-    boundary."""
+    The VM Labs tools pad with whatever is in memory: at the end of a
+    section one side can hold junk where the other has zeros, and in a data
+    section, between a string's terminating zero and the next 4-byte
+    boundary, both can."""
     if a.size != b.size or a.data is None or b.data is None:
         return False
     diffs = [i for i in range(a.size) if a.data[i] != b.data[i]]
@@ -249,10 +249,9 @@ def _pad_only(a, b):
         else:
             runs.append([i, i + 1])
     for start, end in runs:
-        if not (all(x == 0 for x in a.data[start:end])
-                or all(x == 0 for x in b.data[start:end])):
-            return False
-        if start >= a.size - 16:
+        zeros = (all(x == 0 for x in a.data[start:end])
+                 or all(x == 0 for x in b.data[start:end]))
+        if start >= a.size - 16 and zeros:
             continue
         # A gap after a string: zeros (or junk) from just after a zero byte
         # up to the next 4-byte boundary.
@@ -324,7 +323,11 @@ class Sdk:
     The repackaged SDK has two builds of the tools: "linux" (cc1 of
     28 Mar 2001, llama of 5 Jun 2001, from VM Labs' Linux SDK) and "win32"
     (cc1 of 13 Aug 2001, llama of 20 Sep 2001, from SDK release 2), which is
-    run with Wine."""
+    run with Wine.
+
+    Wine runs without a display, in $NUON_WINEPREFIX if set (else Wine's
+    default prefix), and its server is kept running for a minute after each
+    tool: starting a prefix takes seconds, a tool run a fraction of one."""
 
     def __init__(self, tools_sdk, ref):
         self.tools_vmlabs = os.path.join(tools_sdk, "vmlabs")
@@ -339,6 +342,7 @@ class Sdk:
         with open(specs) as f:
             self._specs = f.read()
         self._wine_specs = None
+        self._wine_running = False
 
     def _env(self, toolchain):
         env = dict(os.environ)
@@ -346,6 +350,11 @@ class Sdk:
             env["VMLABS"] = win_path(self.ref)
             env["WINEPATH"] = win_path(self.bindir(toolchain))
             env["WINEDEBUG"] = "-all"
+            if os.environ.get("NUON_WINEPREFIX"):
+                env["WINEPREFIX"] = os.environ["NUON_WINEPREFIX"]
+            env["WINEDLLOVERRIDES"] = "mscoree,mshtml=;winemenubuilder.exe=d"
+            env.pop("DISPLAY", None)
+            env.pop("WAYLAND_DISPLAY", None)
         else:
             env["VMLABS"] = self.ref
             env["PATH"] = self.bindir(toolchain) + os.pathsep + env["PATH"]
@@ -360,7 +369,20 @@ class Sdk:
                                          name + ".exe")]
         return [os.path.join(self.bindir(toolchain), name)]
 
+    def _start_wine(self):
+        if not self._wine_running:
+            env = self._env("win32")
+            # The services wineboot starts outlive it: they must not
+            # inherit pipes that anyone waits on.
+            quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+            subprocess.run(["wineserver", "-p60"], env=env, **quiet)
+            subprocess.run(["wine", "wineboot", "-i"], env=env, **quiet)
+            self._wine_running = True
+
     def run(self, args, cwd, toolchain="linux"):
+        if toolchain == "win32":
+            self._start_wine()
         r = subprocess.run(args, cwd=cwd, env=self._env(toolchain),
                            capture_output=True, text=True, errors="replace")
         return r.returncode, r.stdout + r.stderr
@@ -375,8 +397,6 @@ class Sdk:
                     f.write("*vmlabsdir:\n%s\n\n%s" % (
                         win_path(self.ref).replace("\\", "/"),
                         self._specs))
-                subprocess.run(["wineserver", "-p30"], env=self._env(
-                    toolchain))
             flags = [win_flag(f) for f in flags]
             return self.run(self._tool(toolchain, "mg++-real" if cxx
                                        else "mgcc-real")

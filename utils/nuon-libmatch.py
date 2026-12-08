@@ -8,8 +8,10 @@ Each library is described by a TOML file:
                                         # "tools:lib/..." in the tools SDK)
     source = "sdk:lib/src/mutil"        # "sdk:" = in the reference tree,
                                         # "tools:" = in the tools SDK's
-                                        # vmlabs, otherwise relative to this
-                                        # file; may be a list of directories
+                                        # vmlabs, "upstream:" = in the
+                                        # --upstream directory, otherwise
+                                        # relative to this file; may be a
+                                        # list of directories
     cflags = ["-Os", "-fomit-frame-pointer"]
     asflags = ["-fcoff", "-nologo", "-c", "-g"]
     include = ["sdk:include/nuon"]      # optional extra -I directories
@@ -18,14 +20,24 @@ Each library is described by a TOML file:
     [dirs."sdk:lib/src/MML2D/src/mrplib"]   # optional settings for the
     cflags = ["-O3", "-mreopt"]             # sources under a directory
 
+    [[groups]]                          # optional: members built from one
+    source = "upstream:gcc-2.95.3/gcc/libgcc2.c"    # source, each with its
+    members = ["_muldi3.o", "_divdi3.o"]            # own define ({stem} is
+    define = "-DL{stem}"                            # the member's name
+    cflags = ["-O2"]                                # without .o)
+
     [members."vidset.o"]                # optional per-member settings
-    source = "vidset.c"                 # relative to the source directory
+    source = "vidset.c"                 # relative to the first source
+                                        # directory, or with a prefix
     cflags = ["-O2"]
+    include = ["../src/libiberty"]      # extra -I directories, first
     toolchain = "linux"
     note = "why it differs"
 
-A member's source is the file in the source directory (searched recursively)
-with the member's name and a .c, .cpp, .cc or .s extension, in any case.
+A member's source is the file in the source directories (searched
+recursively) with the member's name and a .c, .cpp, .cc or .s extension, in
+any case. When several directories have one, the first listed wins, so
+source written for the project can replace an upstream file.
 
 Every member gets one status:
     match   identical sections, relocations and symbols
@@ -50,14 +62,16 @@ DIR/<library>/<member>.rebuilt.o and .orig.o. With --show MEMBER, only that
 member is rebuilt and the difference between the two disassemblies is
 printed (needs --tools, the nuon-llvm bin directory).
 
-usage: nuon-libmatch.py --sdk SDK --ref REF [--search] [--json OUT]
+usage: nuon-libmatch.py --sdk SDK --ref REF [--upstream DIR] [--search]
+                        [--json OUT]
                         [--markdown OUT] [--keep DIR]
                         [--show MEMBER --tools DIR] library.toml...
 
 SDK is a nuon-sdk checkout with Linux tools (cubanismo/nuon-sdk); REF is the
 reference SDK tree whose libraries and headers are matched (the vmlabs
 directory of the original SDK2 install, with SDK/vmlabs/lib/specs copied into
-its lib directory).
+its lib directory). DIR holds unpacked upstream sources (newlib-1.7.0,
+gcc-2.95.3) that "upstream:" paths refer to.
 """
 import argparse
 import difflib
@@ -81,6 +95,10 @@ def resolve(path, sdk, base):
         return os.path.join(sdk.ref, path[4:])
     if path.startswith("tools:"):
         return os.path.join(sdk.tools_vmlabs, path[6:])
+    if path.startswith("upstream:"):
+        if not getattr(sdk, "upstream", None):
+            raise SystemExit("%s needs --upstream" % path)
+        return os.path.join(sdk.upstream, path[9:])
     return os.path.normpath(os.path.join(base, path))
 
 
@@ -140,26 +158,31 @@ def match_library(sdk, cfg_path, search, tmp, keep=None, only=None,
     sources = {}
     for r in roots:
         for stem, paths in find_sources(r).items():
-            sources.setdefault(stem, []).extend(paths)
+            sources.setdefault(stem, paths)
     incs = [resolve(d, sdk, base) for d in cfg.get("include", [])]
     dirs = sorted(((resolve(d, sdk, base), v)
                    for d, v in cfg.get("dirs", {}).items()),
                   key=lambda dv: -len(dv[0]))
     overrides = cfg.get("members", {})
+    grouped = {}
+    for g in cfg.get("groups", []):
+        for m in g["members"]:
+            grouped[m] = g
     results = []
     with open(archive, "rb") as f:
         members = nd.read_archive(f.read())
     for name, data in members:
         if only and name != only:
             continue
-        over = overrides.get(name, {})
+        over = dict(grouped.get(name, {}))
+        over.update(overrides.get(name, {}))
         res = dict(member=name, status=None, source=None, notes=[],
                    functions={}, flags=None, note=over.get("note"))
         results.append(res)
         orig = nd.Coff(name, data)
         stem = os.path.splitext(name)[0].lower()
         if "source" in over:
-            cands = [os.path.join(srcroot, over["source"])]
+            cands = [resolve(over["source"], sdk, srcroot)]
         else:
             cands = sources.get(stem, [])
         if not cands:
@@ -172,7 +195,7 @@ def match_library(sdk, cfg_path, search, tmp, keep=None, only=None,
                 os.path.relpath(c, srcroot) for c in cands))
             continue
         src = cands[0]
-        res["source"] = os.path.relpath(src, os.path.dirname(srcroot))
+        res["source"] = src
         group = next((v for d, v in dirs
                       if src.startswith(d.rstrip("/") + "/")), {})
         cflags = over.get("cflags", group.get("cflags", cfg.get("cflags", [])))
@@ -180,7 +203,12 @@ def match_library(sdk, cfg_path, search, tmp, keep=None, only=None,
                            group.get("asflags", cfg.get("asflags", [])))
         tc = over.get("toolchain", group.get("toolchain",
                                              cfg.get("toolchain", toolchain)))
-        idirs = [os.path.dirname(src)] + roots + incs
+        if "define" in over:
+            cflags = cflags + [over["define"].format(
+                stem=os.path.splitext(name)[0])]
+        idirs = ([os.path.dirname(src)]
+                 + [resolve(d, sdk, base) for d in over.get("include", [])]
+                 + roots + incs)
         out = os.path.join(tmp, "rebuilt.o")
         if os.path.exists(out):
             os.unlink(out)
@@ -283,6 +311,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--sdk", required=True)
     ap.add_argument("--ref", required=True)
+    ap.add_argument("--upstream")
     ap.add_argument("--search", action="store_true")
     ap.add_argument("--json")
     ap.add_argument("--markdown")
@@ -296,6 +325,7 @@ def main():
     if args.show and not args.tools:
         ap.error("--show needs --tools")
     sdk = nd.Sdk(os.path.abspath(args.sdk), os.path.abspath(args.ref))
+    sdk.upstream = args.upstream and os.path.abspath(args.upstream)
     libs = []
     with tempfile.TemporaryDirectory(prefix="libmatch-") as tmp:
         for cfg in args.configs:

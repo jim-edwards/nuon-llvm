@@ -89,7 +89,12 @@ class Signatures:
                 if contents in seen:
                     continue
                 seen.add(contents)
-                for name, data in nd.read_archive(contents):
+                try:
+                    archive = nd.read_archive(contents)
+                except ValueError as e:
+                    print("%s: %s, skipped" % (ar, e), file=sys.stderr)
+                    continue
+                for name, data in archive:
                     try:
                         obj = nd.Coff(name, data)
                     except ValueError:
