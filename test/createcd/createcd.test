@@ -1,0 +1,47 @@
+# nuon-createcd writes NUON.CD as CreateNuonCD 1.08 does: a directory of
+# nuon.run (the loader, here a stand-in given with --nuon-run) and
+# cd_app.cof (the program), each padded with 0xFF bytes to a multiple of 4.
+# Checked against CreateNuonCD with the SDK's loader.
+
+# RUN: rm -rf %t && mkdir %t && cd %t
+# RUN: %python -c "open('loader','wb').write(b'LOAD' * 3)"
+# RUN: %python -c "open('prog.cof','wb').write(bytes(range(1, 8)))"
+# RUN: nuon-createcd --nuon-run=loader prog.cof | FileCheck --check-prefix=MSG %s
+# RUN: %python -c "import sys; d=open('NUON.CD','rb').read(); [print('%%04x %%s' %% (o, d[o:o+16].hex())) for o in range(0, len(d), 16)]" | FileCheck --check-prefix=IMAGE %s
+
+# MSG: {{^$}}
+# MSG-NEXT: This is CreateNuonCD v1.08
+# MSG-EMPTY:
+# MSG-NEXT: NUON.CD size 276
+# MSG-NEXT:  -- Loading prog.cof
+# MSG-NEXT:       Start 0x10c
+# MSG-NEXT:       7 read
+# MSG-EMPTY:
+
+# IMAGE:      0000 4e554f4e524f4d2d4449534b00000000
+# IMAGE-NEXT: 0010 00000008000000020000000000000000
+# IMAGE-NEXT: 0020 6e756f6e2e72756e0000000000000000
+# IMAGE-NEXT: 0030 000001000000000c0000000200000000
+# IMAGE-NEXT: 0040 63645f6170702e636f66000000000000
+# IMAGE-NEXT: 0050 0000010c000000080000000200000000
+# IMAGE-NEXT: 0060 00000000000000000000000000000000
+# IMAGE:      0100 4c4f41444c4f41444c4f414401020304
+# IMAGE-NEXT: 0110 050607ff
+
+# An existing NUON.CD is overwritten only if the answer starts with y.
+# RUN: echo n | nuon-createcd --nuon-run=loader prog.cof | FileCheck --check-prefix=ASK %s
+# RUN: %python -c "import os; print(os.path.getsize('NUON.CD'))" | FileCheck --check-prefix=KEPT %s
+# ASK: WARNING:  NUON.CD already exists. Overwrite? (y/n)
+# ASK-NOT: NUON.CD size
+# KEPT: 276
+# RUN: %python -c "open('prog.cof','wb').write(b'x' * 9)"
+# RUN: echo yes | nuon-createcd --nuon-run=loader prog.cof | FileCheck --check-prefix=YES %s
+# YES: Overwrite? (y/n)
+# YES-NEXT: NUON.CD size 280
+
+# The input defaults to ./cd_app.cof. More than one argument shows the usage.
+# RUN: rm NUON.CD
+# RUN: not nuon-createcd --nuon-run=loader | FileCheck --check-prefix=MISSING %s
+# MISSING: Couldn't open ./cd_app.cof
+# RUN: nuon-createcd a b | FileCheck --check-prefix=USAGE %s
+# USAGE: Usage: CreateNuonCD FILENAME

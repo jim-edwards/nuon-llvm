@@ -555,6 +555,54 @@ layout check assumed otherwise, and its padding type is packed instead.
 - `new` of a type aligned to more than 8 bytes fails: the SDK's `malloc`
   cannot align further.
 
+## Disc tools
+
+The SDK prepares a program for a disc with `coffpack`, which merges its
+sections, and `CreateNuonCD`, which wraps it in the image a NUON player runs
+from a CD-R. `nuon-coffpack` and `nuon-createcd` replace them. They take the
+same arguments and write the same bytes and messages, so SDK makefiles can use
+them unchanged; the differences are listed in each tool's header comment.
+Everything below was learned by running the SDK tools on test files.
+
+### coffpack
+
+`coffpack` keeps only the contents of the text and data sections (flags 0x20
+or 0x40) and drops relocations, line numbers and symbols:
+
+- The sections are sorted by load address (their physical address); two at
+  the same address come in reverse table order.
+- Consecutive text and data sections merge while the gap from the end of one
+  to the start of the next is at most the padding, 32 bytes unless `-p` says
+  otherwise. Any other section between them in that order, even an empty
+  one, keeps them apart.
+- A merged section starts at its first section's load address, has a
+  run-time address of 0 and that section's flags, and ends where its last
+  section ends. Gaps are filled with zeros, and where sections overlap the
+  later one wins.
+- The sections are named `sect000`, `sect001` and so on. The file header is
+  kept, with no symbols but the same symbol table pointer, and so is the
+  optional header.
+- The contents are read in table order from the end of the section table on,
+  not from each section's file position. Linkers write them in that order.
+
+With three or more sections at the same load address `coffpack` orders them
+in a way not worked out yet; linked programs have none.
+
+### NUON.CD
+
+`CreateNuonCD` writes a "ROM disk": a 256-byte directory followed by the
+files, numbers big-endian. The directory starts with `NUONROM-DISK`, the
+maximum number of entries (8) and the number of entries; each entry, from
+offset 0x20, holds a 16-byte name, the file's offset and length, its type (2)
+and a zero word. Each file is padded with 0xFF bytes to a multiple of 4, and
+the length includes the padding. There are two files: `nuon.run`, a signed
+loader that the player starts, and `cd_app.cof`, the program given on the
+command line. The loader is VM Labs code and is not in this repository:
+`nuon-createcd` takes it from the SDK's `CreateNuonCD.exe`, which holds it
+unchanged, and checks it against its MD5. `CreateNuonCD` also contains a
+parser for a configuration file describing other layouts, but version 1.08
+always uses its built-in one.
+
 ## Verification
 
 Four independent checks were used, all against the VM Labs tools. They are run
@@ -603,6 +651,10 @@ by hand because those tools are proprietary.
    Writing these found that `mg++` does not destroy a constructed member when
    a constructor throws, and crashes afterwards; that case is only in
    `cxx_lib.cpp`.
+8. **Disc tools.** `nuon-coffpack` and `nuon-createcd` were run next to
+   `coffpack` and `CreateNuonCD` (under Wine) on every program of the SDK
+   samples and on test files built for each rule and error case, comparing
+   the output files, the messages and the exit status.
 
 The lit suite in `test` keeps the results: about 800 llama-verified
 encodings, layout tests whose expected bytes came from llama, COFF headers,

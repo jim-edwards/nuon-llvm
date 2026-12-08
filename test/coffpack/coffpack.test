@@ -1,0 +1,149 @@
+# nuon-coffpack against cases whose expected output came from the SDK's coffpack
+# 1.0.2: Inputs/mkcoff.py describes each case.
+
+# RUN: %python %S/../Inputs/mkcoff.py gap32 %t.gap32.cof
+# RUN: nuon-coffpack -o %t.gap32.out %t.gap32.cof
+# RUN: %coffdump %t.gap32.out | FileCheck --check-prefix=GAP32 %s
+# GAP32: magic 0120 flags 4006 sections 1 symbols 0
+# GAP32-NEXT: section 1 sect000 paddr 00001000 vaddr 00000000 size 40 flags 00200060 relocs 0
+# GAP32-NEXT:   data 0000 010103030505070709090b0b0d0d0f0f
+# GAP32-NEXT:   data 0010 00000000000000000000000000000000
+# GAP32-NEXT:   data 0020 00000000000000000000000000000000
+# GAP32-NEXT:   data 0030 111113131515171719191b1b1d1d1f1f
+# GAP32-NOT: {{.}}
+
+# RUN: %python %S/../Inputs/mkcoff.py gap33 %t.gap33.cof
+# RUN: nuon-coffpack -o %t.gap33.out %t.gap33.cof
+# RUN: %coffdump %t.gap33.out | FileCheck --check-prefix=GAP33 %s
+# GAP33: magic 0120 flags 4006 sections 2 symbols 0
+# GAP33-NEXT: section 1 sect000 paddr 00001000 vaddr 00000000 size 10 flags 00200060 relocs 0
+# GAP33-NEXT:   data 0000 010103030505070709090b0b0d0d0f0f
+# GAP33-NEXT: section 2 sect001 paddr 00001031 vaddr 00000000 size 10 flags 00100040 relocs 0
+# GAP33-NEXT:   data 0000 111113131515171719191b1b1d1d1f1f
+# GAP33-NOT: {{.}}
+
+# RUN: %python %S/../Inputs/mkcoff.py unsorted %t.unsorted.cof
+# RUN: nuon-coffpack -o %t.unsorted.out %t.unsorted.cof
+# RUN: %coffdump %t.unsorted.out | FileCheck --check-prefix=UNSORTED %s
+# UNSORTED: magic 0120 flags 4006 sections 1 symbols 0
+# UNSORTED-NEXT: section 1 sect000 paddr 00001000 vaddr 00000000 size 44 flags 00100040 relocs 0
+# UNSORTED-NEXT:   data 0000 11111313000000000000000000000000
+# UNSORTED-NEXT:   data 0010 00000000000000000000000000000000
+# UNSORTED-NEXT:   data 0020 21212323000000000000000000000000
+# UNSORTED-NEXT:   data 0030 00000000000000000000000000000000
+# UNSORTED-NEXT:   data 0040 01010303
+# UNSORTED-NOT: {{.}}
+
+# RUN: %python %S/../Inputs/mkcoff.py bss-between %t.bss-between.cof
+# RUN: nuon-coffpack -o %t.bss-between.out %t.bss-between.cof
+# RUN: %coffdump %t.bss-between.out | FileCheck --check-prefix=BSS_BETWEEN %s
+# BSS_BETWEEN: magic 0120 flags 4006 sections 2 symbols 0
+# BSS_BETWEEN-NEXT: section 1 sect000 paddr 00001000 vaddr 00000000 size 10 flags 00200060 relocs 0
+# BSS_BETWEEN-NEXT:   data 0000 010103030505070709090b0b0d0d0f0f
+# BSS_BETWEEN-NEXT: section 2 sect001 paddr 00001030 vaddr 00000000 size 10 flags 00100040 relocs 0
+# BSS_BETWEEN-NEXT:   data 0000 212123232525272729292b2b2d2d2f2f
+# BSS_BETWEEN-NOT: {{.}}
+
+# RUN: %python %S/../Inputs/mkcoff.py empty-between %t.empty-between.cof
+# RUN: nuon-coffpack -o %t.empty-between.out %t.empty-between.cof
+# RUN: %coffdump %t.empty-between.out | FileCheck --check-prefix=EMPTY_BETWEEN %s
+# EMPTY_BETWEEN: magic 0120 flags 4006 sections 2 symbols 0
+# EMPTY_BETWEEN-NEXT: section 1 sect000 paddr 00001000 vaddr 00000000 size 10 flags 00200060 relocs 0
+# EMPTY_BETWEEN-NEXT:   data 0000 010103030505070709090b0b0d0d0f0f
+# EMPTY_BETWEEN-NEXT: section 2 sect001 paddr 00001020 vaddr 00000000 size 10 flags 00100040 relocs 0
+# EMPTY_BETWEEN-NEXT:   data 0000 212123232525272729292b2b2d2d2f2f
+# EMPTY_BETWEEN-NOT: {{.}}
+
+# RUN: %python %S/../Inputs/mkcoff.py empty-tie-before %t.empty-tie-before.cof
+# RUN: nuon-coffpack -o %t.empty-tie-before.out %t.empty-tie-before.cof
+# RUN: %coffdump %t.empty-tie-before.out | FileCheck --check-prefix=EMPTY_TIE_BEFORE %s
+# EMPTY_TIE_BEFORE: magic 0120 flags 4006 sections 1 symbols 0
+# EMPTY_TIE_BEFORE-NEXT: section 1 sect000 paddr 00001000 vaddr 00000000 size 30 flags 00200060 relocs 0
+# EMPTY_TIE_BEFORE-NEXT:   data 0000 010103030505070709090b0b0d0d0f0f
+# EMPTY_TIE_BEFORE-NEXT:   data 0010 00000000000000000000000000000000
+# EMPTY_TIE_BEFORE-NEXT:   data 0020 212123232525272729292b2b2d2d2f2f
+# EMPTY_TIE_BEFORE-NOT: {{.}}
+
+# RUN: %python %S/../Inputs/mkcoff.py empty-tie-after %t.empty-tie-after.cof
+# RUN: nuon-coffpack -o %t.empty-tie-after.out %t.empty-tie-after.cof
+# RUN: %coffdump %t.empty-tie-after.out | FileCheck --check-prefix=EMPTY_TIE_AFTER %s
+# EMPTY_TIE_AFTER: magic 0120 flags 4006 sections 2 symbols 0
+# EMPTY_TIE_AFTER-NEXT: section 1 sect000 paddr 00001000 vaddr 00000000 size 10 flags 00200060 relocs 0
+# EMPTY_TIE_AFTER-NEXT:   data 0000 010103030505070709090b0b0d0d0f0f
+# EMPTY_TIE_AFTER-NEXT: section 2 sect001 paddr 00001020 vaddr 00000000 size 10 flags 00100040 relocs 0
+# EMPTY_TIE_AFTER-NEXT:   data 0000 111113131515171719191b1b1d1d1f1f
+# EMPTY_TIE_AFTER-NOT: {{.}}
+
+# RUN: %python %S/../Inputs/mkcoff.py flags %t.flags.cof
+# RUN: nuon-coffpack -o %t.flags.out %t.flags.cof
+# RUN: %coffdump %t.flags.out | FileCheck --check-prefix=FLAGS %s
+# FLAGS: magic 0120 flags 4006 sections 2 symbols 0
+# FLAGS-NEXT: section 1 sect000 paddr 00001000 vaddr 00000000 size 10 flags 00200060 relocs 0
+# FLAGS-NEXT:   data 0000 010103030505070709090b0b0d0d0f0f
+# FLAGS-NEXT: section 2 sect001 paddr 00001020 vaddr 00000000 size 10 flags 00100040 relocs 0
+# FLAGS-NEXT:   data 0000 111113131515171719191b1b1d1d1f1f
+# FLAGS-NOT: {{.}}
+
+# RUN: %python %S/../Inputs/mkcoff.py overlap %t.overlap.cof
+# RUN: nuon-coffpack -o %t.overlap.out %t.overlap.cof
+# RUN: %coffdump %t.overlap.out | FileCheck --check-prefix=OVERLAP %s
+# OVERLAP: magic 0120 flags 4006 sections 1 symbols 0
+# OVERLAP-NEXT: section 1 sect000 paddr 00001000 vaddr 00000000 size 18 flags 00200060 relocs 0
+# OVERLAP-NEXT:   data 0000 01010303050507071111131315151717
+# OVERLAP-NEXT:   data 0010 19191b1b1d1d1f1f
+# OVERLAP-NOT: {{.}}
+
+# RUN: %python %S/../Inputs/mkcoff.py contained %t.contained.cof
+# RUN: nuon-coffpack -o %t.contained.out %t.contained.cof
+# RUN: %coffdump %t.contained.out | FileCheck --check-prefix=CONTAINED %s
+# CONTAINED: magic 0120 flags 4006 sections 1 symbols 0
+# CONTAINED-NEXT: section 1 sect000 paddr 00001000 vaddr 00000000 size 10 flags 00200060 relocs 0
+# CONTAINED-NEXT:   data 0000 01010303050507071111131315151717
+# CONTAINED-NOT: {{.}}
+
+# RUN: %python %S/../Inputs/mkcoff.py tie %t.tie.cof
+# RUN: nuon-coffpack -o %t.tie.out %t.tie.cof
+# RUN: %coffdump %t.tie.out | FileCheck --check-prefix=TIE %s
+# TIE: magic 0120 flags 4006 sections 1 symbols 0
+# TIE-NEXT: section 1 sect000 paddr 00001000 vaddr 00000000 size 4 flags 00100040 relocs 0
+# TIE-NEXT:   data 0000 01010303
+# TIE-NOT: {{.}}
+
+# RUN: %python %S/../Inputs/mkcoff.py reversed-data %t.reversed-data.cof
+# RUN: nuon-coffpack -o %t.reversed-data.out %t.reversed-data.cof
+# RUN: %coffdump %t.reversed-data.out | FileCheck --check-prefix=REVERSED_DATA %s
+# REVERSED_DATA: magic 0120 flags 4006 sections 1 symbols 0
+# REVERSED_DATA-NEXT: section 1 sect000 paddr 00001000 vaddr 00000000 size 40 flags 00200060 relocs 0
+# REVERSED_DATA-NEXT:   data 0000 111113131515171719191b1b1d1d1f1f
+# REVERSED_DATA-NEXT:   data 0010 00000000000000000000000000000000
+# REVERSED_DATA-NEXT:   data 0020 00000000000000000000000000000000
+# REVERSED_DATA-NEXT:   data 0030 010103030505070709090b0b0d0d0f0f
+# REVERSED_DATA-NOT: {{.}}
+
+# -p sets the largest gap that is merged.
+# RUN: nuon-coffpack -p 16 -o %t.p.out %t.gap32.cof
+# RUN: %coffdump %t.p.out | FileCheck --check-prefix=PAD %s
+# PAD: magic 0120 flags 4006 sections 2 symbols 0
+
+# -v lists the sections read and written.
+# RUN: nuon-coffpack -v -o %t.v.out %t.gap33.cof | FileCheck --check-prefix=VERBOSE %s
+# VERBOSE: reading section 0
+# VERBOSE-NEXT: reading section 1
+# VERBOSE-NEXT: writing section 0
+# VERBOSE-NEXT: writing section 1
+
+# Failures leave an empty output file.
+# RUN: %python %S/../Inputs/mkcoff.py no-contents %t.nc.cof
+# RUN: not nuon-coffpack -o %t.nc.out %t.nc.cof 2>&1 | FileCheck --check-prefix=NOCONT %s
+# RUN: count 0 < %t.nc.out
+# NOCONT: Failed to read section data
+# RUN: %python %S/../Inputs/mkcoff.py empty-data %t.ed.cof
+# RUN: not nuon-coffpack -o %t.ed.out %t.ed.cof 2>&1 | FileCheck --check-prefix=EMPTY %s
+# EMPTY: Failed to read section data
+# RUN: not nuon-coffpack -v -o %t.ed.out %t.ed.cof 2>&1 | FileCheck --check-prefix=EMPTYV %s
+# EMPTYV: errno says: Success
+# EMPTYV-NEXT: Failed to read section data
+# RUN: not nuon-coffpack -o %t.x.out %t.missing.cof 2>&1 | FileCheck --check-prefix=MISSING %s
+# MISSING: Can't open input file {{.*}}missing.cof
+# RUN: not nuon-coffpack -q 2>&1 | FileCheck --check-prefix=SWITCH %s
+# SWITCH: Unknown command switch -q
