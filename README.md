@@ -23,6 +23,15 @@ of `~/sand/joypad-os`): `make nuonlink_rp2040zero` (Waveshare RP2040-Zero),
 | GND | GND |
 | VCC | not connected (the board runs from USB) |
 
+Cable wire colours are not standard. To find the wires: with the cable
+plugged into the player and the player off, the wire with continuity to a
+video or audio jack's outer shell is GND. With the player on, measure each
+other wire against GND: the one at a steady 3.3 V (or 5 V) is VCC; tape it
+off. If a signal wire idles near 5 V, do not connect it to the RP2040
+without a level shifter. Connect the remaining two to GP2 and GP3 either
+way round, open the bus log and press `p`: it says whether the clock is on
+GP3 or whether to swap the two wires.
+
 ## Build
 
 ```sh
