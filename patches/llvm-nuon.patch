@@ -753,6 +753,104 @@ index 50f0cd8..5e394d5 100644
  void setMipsTargetInfo(Ctx &);
  void setPPC64TargetInfo(Ctx &);
  void setPPCTargetInfo(Ctx &);
+diff --git a/lldb/include/lldb/Utility/ArchSpec.h b/lldb/include/lldb/Utility/ArchSpec.h
+index d38a61e..48578d5 100644
+--- a/lldb/include/lldb/Utility/ArchSpec.h
++++ b/lldb/include/lldb/Utility/ArchSpec.h
+@@ -188,6 +188,8 @@ public:
+ 
+     eCore_msp430,
+ 
++    eCore_nuon,
++
+     eCore_ppc_generic,
+     eCore_ppc_ppc601,
+     eCore_ppc_ppc602,
+diff --git a/lldb/source/Plugins/ABI/CMakeLists.txt b/lldb/source/Plugins/ABI/CMakeLists.txt
+index 97a2036..bd160a2 100644
+--- a/lldb/source/Plugins/ABI/CMakeLists.txt
++++ b/lldb/source/Plugins/ABI/CMakeLists.txt
+@@ -4,7 +4,7 @@ set_property(DIRECTORY PROPERTY LLDB_TOLERATED_PLUGIN_DEPENDENCIES
+   TypeSystem
+ )
+ 
+-foreach(target AArch64 ARM ARC Hexagon LoongArch Mips MSP430 PowerPC RISCV SystemZ X86)
++foreach(target AArch64 ARM ARC Hexagon LoongArch Mips MSP430 NUON PowerPC RISCV SystemZ X86)
+   if (${target} IN_LIST LLVM_TARGETS_TO_BUILD)
+     add_subdirectory(${target})
+   endif()
+diff --git a/lldb/source/Plugins/Disassembler/LLVMC/DisassemblerLLVMC.cpp b/lldb/source/Plugins/Disassembler/LLVMC/DisassemblerLLVMC.cpp
+index 6129967..0739fee 100644
+--- a/lldb/source/Plugins/Disassembler/LLVMC/DisassemblerLLVMC.cpp
++++ b/lldb/source/Plugins/Disassembler/LLVMC/DisassemblerLLVMC.cpp
+@@ -1379,6 +1379,27 @@ void DisassemblerLLVMC::MCDisasmInstance::PrintMCInst(
+                                 *m_subtarget_info_up, inst_stream);
+   m_instr_printer_up->setCommentStream(llvm::nulls());
+ 
++  // Some targets print an instruction bundle on several lines (a NUON
++  // packet: "{\tadd\tr1,r2\n\tld_s\t(r5),r6\n}"). Join them into one line,
++  // "{ add r1,r2; ld_s (r5),r6 }".
++  if (inst_string.find('\n') != std::string::npos) {
++    llvm::SmallVector<llvm::StringRef, 8> lines;
++    llvm::StringRef(inst_string).split(lines, '\n', -1, false);
++    std::string joined;
++    llvm::StringRef prev;
++    for (llvm::StringRef line : lines) {
++      line = line.trim();
++      if (line.empty())
++        continue;
++      if (!joined.empty())
++        joined += (prev == "{" || line == "}") ? " " : "; ";
++      for (char c : line)
++        joined += c == '\t' ? ' ' : c;
++      prev = line;
++    }
++    inst_string = std::move(joined);
++  }
++
+   static std::string g_newlines("\r\n");
+ 
+   for (size_t newline_pos = 0;
+diff --git a/lldb/source/Target/Platform.cpp b/lldb/source/Target/Platform.cpp
+index 70a7d2f..8545487 100644
+--- a/lldb/source/Target/Platform.cpp
++++ b/lldb/source/Target/Platform.cpp
+@@ -2099,6 +2099,12 @@ llvm::ArrayRef<uint8_t> Platform::SoftwareTrapOpcodeBytes(const ArchSpec &arch,
+         llvm::ArrayRef<uint8_t>(g_msp430_opcode, sizeof(g_msp430_opcode));
+   } break;
+ 
++  case llvm::Triple::nuon: {
++    // breakpoint, alone in its packet
++    static const uint8_t g_nuon_opcode[] = {0x83, 0x00};
++    trap_opcode = llvm::ArrayRef<uint8_t>(g_nuon_opcode, sizeof(g_nuon_opcode));
++  } break;
++
+   case llvm::Triple::systemz: {
+     static const uint8_t g_hex_opcode[] = {0x00, 0x01};
+     trap_opcode = llvm::ArrayRef<uint8_t>(g_hex_opcode, sizeof(g_hex_opcode));
+diff --git a/lldb/source/Utility/ArchSpec.cpp b/lldb/source/Utility/ArchSpec.cpp
+index bd3660f..d7df887 100644
+--- a/lldb/source/Utility/ArchSpec.cpp
++++ b/lldb/source/Utility/ArchSpec.cpp
+@@ -186,6 +186,10 @@ static constexpr const CoreDefinition g_core_definitions[] = {
+     {eByteOrderLittle, 2, 2, 4, llvm::Triple::msp430, ArchSpec::eCore_msp430,
+      "msp430"},
+ 
++    // NUON media processor (MPE): instructions of 2 to 8 bytes
++    {eByteOrderBig, 4, 2, 8, llvm::Triple::nuon, ArchSpec::eCore_nuon,
++     "nuon"},
++
+     {eByteOrderBig, 4, 4, 4, llvm::Triple::ppc, ArchSpec::eCore_ppc_generic,
+      "powerpc"},
+     {eByteOrderBig, 4, 4, 4, llvm::Triple::ppc, ArchSpec::eCore_ppc_ppc601,
+@@ -516,6 +520,7 @@ static const ArchDefinitionEntry g_elf_arch_entries[] = {
+     {ArchSpec::eCore_mips64r2el,      llvm::ELF::EM_MIPS,       ArchSpec::eMIPSSubType_mips64r2el}, // mips64r2el
+     {ArchSpec::eCore_mips64r6el,      llvm::ELF::EM_MIPS,       ArchSpec::eMIPSSubType_mips64r6el}, // mips64r6el
+     {ArchSpec::eCore_msp430,          llvm::ELF::EM_MSP430      }, // MSP430
++    {ArchSpec::eCore_nuon,            llvm::ELF::EM_NUON        }, // NUON
+     {ArchSpec::eCore_hexagon_generic, llvm::ELF::EM_HEXAGON     }, // HEXAGON
+     {ArchSpec::eCore_arc,             llvm::ELF::EM_ARC_COMPACT2}, // ARC
+     {ArchSpec::eCore_avr,             llvm::ELF::EM_AVR         }, // AVR
 diff --git a/llvm/include/llvm/BinaryFormat/ELF.h b/llvm/include/llvm/BinaryFormat/ELF.h
 index 3f1889f..349a77c 100644
 --- a/llvm/include/llvm/BinaryFormat/ELF.h

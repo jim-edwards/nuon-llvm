@@ -6,8 +6,8 @@ which are closed-source 1990s binaries.
 
 So far there is a **C and C++ compiler** (clang, with LLVM's C++ runtime),
 an **assembler and disassembler**,
-a **linker**, and converters between ELF and the COFF format used by the NUON
-SDK, the NUON BIOS and the
+a **linker**, a **debugger** (LLDB), and converters between ELF and the COFF
+format used by the NUON SDK, the NUON BIOS and the
 [Nuance](https://github.com/andkrau/NuanceResurrection) emulator.
 
 ## Status
@@ -18,6 +18,7 @@ SDK, the NUON BIOS and the
 | C++ (`clang++ --target=nuon`) | C++ with clang's usual (Itanium) C++ ABI and LLVM's libc++, libc++abi and libunwind: exceptions, RTTI, static constructors, and the standard library without iostreams, threads, files or clocks. It is not the ABI of the VM Labs C++ compiler (`mg++`, GCC 2.95), so it cannot link with `mg++`'s C++ objects or the SDK's C++ libraries (AGL, Impulse); C functions can be called both ways. |
 | Assembler (`llvm-mc -triple=nuon`) | Accepts the syntax of the VM Labs assembler, llama: packets, local labels, equates, macros, `.origin` and the llama data directives. Picks the same encodings as llama. |
 | Disassembler (`llvm-objdump`, `llvm-mc --disassemble`) | Decodes every encoding llama produces and prints llama syntax that reassembles to the same bytes. |
+| Debugger (`lldb`) | LLDB knows the NUON: it reads programs built with `-g`, disassembles, and debugs them over the GDB remote protocol with source lines, variables, breakpoints, stepping and backtraces (from the DWARF call frame information, or from the frame layout both compilers use). The four MPEs are its threads. The debug server so far is Nuance's `nuance-cli --gdb`. |
 | `nuon-elf2cof` | Writes relocatable COFF that the VM Labs linker (`vmld`) links, and executable COFF that Nuance loads. |
 | Linker (`ld.lld`, `nuon-ld`) | `ld.lld` applies every NUON relocation. `nuon-ld` takes `vmld`'s options and lays programs out as `vmld` does, linking ELF objects and the SDK's COFF objects and libraries. |
 | `nuon-cof2elf` | Converts the SDK's COFF objects and libraries to ELF (`nuon-ld` does this itself). |
@@ -134,7 +135,7 @@ These have nothing yet; any of them could be added later.
 | `zcoff` | Compresses a COFF file |
 | `genhooks`, `vmexpr` | VM Labs' internal build helpers |
 | `mload` | Loads and runs programs on development hardware (Nuance runs them on a PC; a CD-R made with `nuon-createcd` runs them on a player) |
-| `puffin`, `puffin2k`, `puffin5`, `xlisp`, `xlisptk`, `mtrace` | Debugging and tracing on development hardware (Nuance has a debugger) |
+| `puffin`, `puffin2k`, `puffin5`, `xlisp`, `xlisptk`, `mtrace` | Debugging and tracing on development hardware (LLDB debugs programs in Nuance) |
 | `gcov`, `gprof` | GCC coverage and profiling |
 | `vmupdate` | Updates the SDK (not needed) |
 
@@ -245,6 +246,35 @@ Packets are printed and written as llama writes them:
 }
 ```
 
+### Debugging
+
+Build with `-g`, and link the program a second time as ELF for the debugger
+(`-Wl,--elf`; the layout is the same):
+
+```sh
+clang --target=nuon -g -O0 -c game.c -o game.o
+clang --target=nuon -g -o game.cof game.o
+clang --target=nuon -g -o game.elf game.o -Wl,--elf
+```
+
+Run the COFF program in Nuance's headless runner with its debug server, which
+stops before the first instruction and waits for a debugger, then attach
+LLDB with the ELF file:
+
+```sh
+nuance-cli --gdb 5555 game.cof &
+lldb game.elf -o "gdb-remote 5555"
+(lldb) breakpoint set -n main
+(lldb) continue
+(lldb) bt
+(lldb) frame variable
+```
+
+Programs built by `mgcc` can be debugged at the instruction level: link
+their objects again with `clang --target=nuon ... -Wl,--elf`, which lays them
+out as `vmld` does, for an ELF file with their symbols. LLDB does not read
+`mgcc`'s own (stabs) debugging information.
+
 By default the assembler chooses encodings the way llama does, so llama
 source produces llama's bytes. With `-nuon-exact-encoding` it keeps each
 instruction in the form written, which lets disassembled code that llama
@@ -257,14 +287,15 @@ cross a cache line), which the SDK makefiles and `mgcc` use.
 You need CMake, Ninja, Python 3.12 or later, git and a C++17 compiler.
 
 ```sh
-python3 utils/setup-llvm.py            # fetch LLVM 23.1.7 (with clang and lld), patch it, add the NUON sources
+python3 utils/setup-llvm.py            # fetch LLVM 23.1.7 (with clang, lld and LLDB), patch it, add the NUON sources
 cmake -G Ninja -S build/llvm-project/llvm -B build/llvm \
-  -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_PROJECTS="clang;lld" \
+  -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_PROJECTS="clang;lld;lldb" \
   -DLLVM_TARGETS_TO_BUILD="" -DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=NUON \
   -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF \
   -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF \
-  -DCLANG_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_DOCS=OFF
-cmake --build build/llvm --target clang clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-authinfo nuon-h2i nuon-datatool nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo nuon-mergemf nuon-splitmf lld FileCheck not count
+  -DCLANG_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_DOCS=OFF \
+  -DLLDB_INCLUDE_TESTS=OFF -DLLDB_ENABLE_PYTHON=OFF -DLLDB_ENABLE_LUA=OFF
+cmake --build build/llvm --target clang lldb clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-authinfo nuon-h2i nuon-datatool nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo nuon-mergemf nuon-splitmf lld FileCheck not count
 python3 utils/build-runtime.py --tools build/llvm/bin --llvm-src build/llvm-project --sdk path/to/nuon-sdk/vmlabs
 python3 build/llvm-project/llvm/utils/lit/lit.py -v test --param llvm_tools_dir=build/llvm/bin
 ```
@@ -308,7 +339,8 @@ splitting programs into assembly and data, matching decompiled C) live in
 - `llvm/tools/nuon-coffpack`, `llvm/tools/nuon-createcd`, `llvm/tools/nuon-vmstrip`, `llvm/tools/nuon-makeapp`, `llvm/tools/nuon-blessdriver`, `llvm/tools/nuon-blessdisk`, `llvm/tools/nuon-hash-image`: replacements for the SDK's program tools.
 - `llvm/tools/nuon-gfx`: the graphics converters and MBM tools, and the tools that convert back to BMP.
 - `lld/ELF/Arch/NUON.cpp`: the NUON port of `ld.lld`.
-- `patches/llvm-nuon.patch`: the changes to LLVM, clang, lld and the C++ runtime themselves (a new architecture in `Triple` and its data layout, the ELF machine and relocation numbers, three assembler-parser options for llama syntax, registering the clang target and lld port, and the NUON port of libunwind).
+- `lldb/source/Plugins/ABI/NUON`: LLDB's NUON calling convention and unwinding rules.
+- `patches/llvm-nuon.patch`: the changes to LLVM, clang, lld and the C++ runtime themselves (a new architecture in `Triple` and its data layout, the ELF machine and relocation numbers, three assembler-parser options for llama syntax, registering the clang target and lld port, the NUON port of libunwind, and LLDB's `nuon` architecture, breakpoint instruction and one-line packets in disassembly).
 - `runtime/c99`: C99 additions to the SDK's C library, for libc++. `runtime/builtins`: compiler helpers of our own.
 - `utils/build-runtime.py`: builds compiler-rt's builtins into `libclang_rt.builtins.a`, and the C++ runtime.
 - `test`: the lit test suite; `test/run`: C and C++ programs run in Nuance by `utils/nuon-run-tests.py`.

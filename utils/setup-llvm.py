@@ -3,7 +3,7 @@
 
 Downloads the LLVM release named in llvm-version.txt (once; it is cached),
 checks its SHA-256, extracts the parts needed to build the tools and the
-runtime libraries (LLVM, clang, lld, compiler-rt's builtins, libunwind,
+runtime libraries (LLVM, clang, lld, LLDB, compiler-rt's builtins, libunwind,
 libc++abi and libc++), applies patches/llvm-nuon.patch and installs this
 repository's NUON sources into the tree, by symbolic link (--link, for
 development) or by copy.
@@ -29,20 +29,22 @@ OVERLAY = ["llvm/lib/Target/NUON", "llvm/tools/nuon-elf2cof",
            "llvm/tools/nuon-hash-image", "llvm/tools/nuon-authinfo",
            "llvm/tools/nuon-h2i", "llvm/tools/nuon-datatool",
            "llvm/tools/nuon-gfx", "llvm/tools/nuon-midi",
-           "lld/ELF/Arch/NUON.cpp",
+           "lld/ELF/Arch/NUON.cpp", "lldb/source/Plugins/ABI/NUON",
            "clang/lib/Basic/Targets/NUON.h", "clang/lib/Basic/Targets/NUON.cpp",
            "clang/lib/CodeGen/Targets/NUON.cpp",
            "clang/lib/Driver/ToolChains/NUON.h",
            "clang/lib/Driver/ToolChains/NUON.cpp"]
-# Parts of the release archive the build needs (LLVM, clang and lld, and for
-# the runtime libraries compiler-rt's builtins and the C++ runtimes). lld's
-# build also wants its docs directory, and the runtimes' builds theirs.
-KEEP = ("llvm/", "cmake/", "third-party/", "libc/", "lld/", "clang/",
+# Parts of the release archive the build needs (LLVM, clang, lld and LLDB,
+# and for the runtime libraries compiler-rt's builtins and the C++ runtimes).
+# lld's and LLDB's builds also want their docs directories, and the
+# runtimes' builds theirs.
+KEEP = ("llvm/", "cmake/", "third-party/", "libc/", "lld/", "lldb/", "clang/",
         "compiler-rt/lib/builtins/", "compiler-rt/LICENSE.TXT",
         "libunwind/", "libcxxabi/", "libcxx/", "runtimes/")
 SKIP = ("llvm/test/", "llvm/unittests/", "llvm/docs/", "llvm/benchmarks/",
         "llvm/examples/", "libc/test/", "libc/docs/", "libc/utils/",
-        "libc/benchmarks/", "lld/test/", "lld/unittests/", "clang/test/",
+        "libc/benchmarks/", "lld/test/", "lld/unittests/", "lldb/test/",
+        "lldb/unittests/", "clang/test/",
         "clang/unittests/", "clang/docs/", "clang/www/", "libunwind/test/",
         "libcxxabi/test/", "libcxx/test/", "libcxx/benchmarks/")
 

@@ -60,12 +60,15 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=$launcher \
             -DCMAKE_CXX_COMPILER_LAUNCHER=$launcher \
-            -DLLVM_ENABLE_PROJECTS="clang;lld" \
+            -DLLVM_ENABLE_PROJECTS="clang;lld;lldb" \
             -DCLANG_ENABLE_STATIC_ANALYZER=OFF \
             -DCLANG_ENABLE_OBJC_REWRITER=OFF \
             -DCLANG_PLUGIN_SUPPORT=OFF \
             -DCLANG_INCLUDE_TESTS=OFF \
             -DCLANG_INCLUDE_DOCS=OFF \
+            -DLLDB_INCLUDE_TESTS=OFF \
+            -DLLDB_ENABLE_PYTHON=OFF \
+            -DLLDB_ENABLE_LUA=OFF \
             -DLLVM_TARGETS_TO_BUILD="" \
             -DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=NUON \
             -DLLVM_ENABLE_ASSERTIONS=ON \
@@ -78,7 +81,7 @@ jobs:
             -DLLVM_ENABLE_LIBXML2=OFF
 
       - name: Build
-        run: cmake --build build/llvm --target clang clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-authinfo nuon-h2i nuon-datatool nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo nuon-mergemf nuon-splitmf lld FileCheck not count
+        run: cmake --build build/llvm --target clang lldb clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-authinfo nuon-h2i nuon-datatool nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo nuon-mergemf nuon-splitmf lld FileCheck not count
 
       # The C++ runtime is built against the C library headers of the VM Labs
       # SDK, which is public on GitHub. Only its headers are fetched.
@@ -103,9 +106,16 @@ jobs:
           mkdir -p $dist/bin
           ext=""
           if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
-          for t in clang clang++ llc llvm-ar llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-authinfo nuon-h2i nuon-datatool nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo nuon-mergemf nuon-splitmf ld.lld; do
+          for t in clang clang++ lldb llc llvm-ar llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-authinfo nuon-h2i nuon-datatool nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo nuon-mergemf nuon-splitmf ld.lld; do
             cp build/llvm/bin/$t$ext $dist/bin/
           done
+          mkdir -p $dist/lib
+          # lldb's own code is in a shared library
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp build/llvm/bin/liblldb.dll $dist/bin/
+          else
+            cp -P build/llvm/lib/liblldb.so* $dist/lib/
+          fi
           mkdir -p $dist/lib/clang $dist/include
           cp -r build/llvm/lib/clang/* $dist/lib/clang/
           cp -r build/llvm/lib/nuon $dist/lib/

@@ -29,8 +29,8 @@ optimizer (`-O`).
 The repository is not an LLVM fork. It holds:
 
 - the NUON target (`llvm/lib/Target/NUON`), clang's NUON files, the lld
-  port and the tools (`llvm/tools/nuon-*`), as files and directories to drop
-  into an LLVM tree;
+  port, LLDB's NUON ABI and the tools (`llvm/tools/nuon-*`), as files and
+  directories to drop into an LLVM tree;
 - `patches/llvm-nuon.patch`, the changes to LLVM's own files;
 - `llvm-version.txt`, the LLVM release they apply to and its checksum.
 
@@ -56,6 +56,7 @@ The core patch is kept to what a new target cannot do on its own:
 | `.eh_frame` addresses are absolute for NUON (`MCObjectFileInfo`) | The choice of pointer encoding is a table in LLVM's own sources, and NUON has no PC-relative data relocation. |
 | libunwind: the NUON registers, and saving and restoring them | Like lld, libunwind has a list of architectures and no way to add one from outside. |
 | libc++: `__padding` in `<string>` is packed | With every structure padded to 4 bytes, the short string's layout check fails otherwise. |
+| LLDB: the `nuon` architecture (`ArchSpec`), its breakpoint instruction (`Platform`), the ABI plugin in the list of plugin directories, and instructions printed on several lines joined into one (`DisassemblerLLVMC`) | LLDB keeps its architectures in a table and lists its ABI plugins by name. Its disassembly listing has one line per instruction, and the NUON printer puts each instruction of a packet on a line of its own. The NUON ABI plugin itself (`lldb/source/Plugins/ABI/NUON`: calling convention, unwinding without call frame information, and a DWARF number for the pc, which the unwinder needs to fall back on `rz`) is added like the other NUON directories. |
 
 All of these are off unless a target asks for them, so the patch is a
 candidate for upstreaming along with the target.

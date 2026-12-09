@@ -41,6 +41,10 @@ for name in ("clang", "llc", "llvm-mc", "llvm-objdump", "llvm-readobj", "nuon-el
     if not os.path.exists(os.path.join(tools_dir, exe)):
         lit_config.fatal("missing tool: " + os.path.join(tools_dir, exe))
 
+# LLDB is optional in a local build.
+if os.path.exists(os.path.join(tools_dir, "lldb" + (".exe" if sys.platform == "win32" else ""))):
+    config.available_features.add("lldb")
+
 config.substitutions.append(("%python", '"%s"' % sys.executable))
 config.substitutions.append(
     ("%coffdump", '"%s" "%s"' % (sys.executable,
