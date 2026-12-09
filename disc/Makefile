@@ -1,8 +1,10 @@
 # Copyright (c) 2026 Jim Edwards. BSD-3-Clause, see LICENSE.
 #
-#   make          build/linktest/NUON.CD with the VM Labs SDK
-#   make iso      build/linktest.iso, padded for the N501 (burn at 8x)
+#   make          build/linkboot/NUON.CD with the VM Labs SDK
+#   make iso      build/linkboot.iso, padded for the N501 (burn at 8x)
 #   make smoke    run the disc in Nuance and keep a screenshot
+#
+# PROG=linktest builds the serial port test disc instead.
 
 SDK ?= $(HOME)/nuance-playtest/sdk/nuon-sdk
 NUANCE_DIR ?= $(HOME)/NuanceResurrection
@@ -16,13 +18,14 @@ export PATH := $(PATH):$(SDK)/bin/linux:$(VMLABS)/bin/linux
 
 include $(VMLABS)/util/nuon_build_tools.mk
 
-B ?= ../build/linktest
+PROG ?= linkboot
+B ?= ../build/$(PROG)
 O := $(B)/obj
 
 CFLAGS = -O2 -g -mreopt -Wall
 LIBS = -lmml2d -lmutil
 
-OBJ := $(O)/linktest.o $(O)/console.o
+OBJ := $(O)/$(PROG).o $(O)/console.o
 
 .PHONY: all iso smoke clean
 all: $(B)/NUON.CD
@@ -30,11 +33,11 @@ all: $(B)/NUON.CD
 $(B)/NUON.CD: $(B)/cd_app.cof
 	cd $(B) && rm -f NUON.CD && CreateNuonCD
 
-$(B)/cd_app.cof: $(B)/linktest.cof
-	vmstrip -F -o $(B)/linktest.stripped.cof $<
-	coffpack -o $@ $(B)/linktest.stripped.cof
+$(B)/cd_app.cof: $(B)/$(PROG).cof
+	vmstrip -F -o $(B)/$(PROG).stripped.cof $<
+	coffpack -o $@ $(B)/$(PROG).stripped.cof
 
-$(B)/linktest.cof: $(OBJ)
+$(B)/$(PROG).cof: $(OBJ)
 	$(CC) -o $@ $(OBJ) $(LIBS)
 
 $(O)/%.o: src/%.c src/*.h | $(O)
@@ -49,7 +52,7 @@ iso: $(B)/NUON.CD
 	rm -rf $(B)/iso && mkdir -p $(B)/iso
 	cp $(B)/NUON.CD $(B)/iso/
 	for n in AAPAD1 AAPAD2 AAPAD3 ZZPAD1; do head -c 104857600 /dev/urandom > $(B)/iso/$$n.DAT; done
-	genisoimage -quiet -o ../build/linktest.iso -V NUON_LINKTEST -iso-level 1 $(B)/iso
+	genisoimage -quiet -o ../build/$(PROG).iso -V NUON_$(shell echo $(PROG) | tr a-z A-Z) -iso-level 1 $(B)/iso
 	rm -rf $(B)/iso
 
 smoke: $(B)/NUON.CD

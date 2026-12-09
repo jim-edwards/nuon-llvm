@@ -8,9 +8,18 @@ adapter is the BIOS serial port and a gamepad at once; `linktest` opens
 `/dev/tty0`, sends a greeting and a tick every second, and echoes what the
 PC types. Notes from the bring-up are in `docs/bios-tty.md`.
 
-- `disc/` — `linktest`, a disc that checks the BIOS serial port
-  (`/dev/tty0`) on controller port 1.
-- `host/` — PC tools (`nuonlink_ports.py` finds the adapter's USB ports).
+Next is `linkboot`, the disc that stays in the drive: a boot monitor on the
+tty that loads and calls code sent from the PC, so the debug stub and
+everything after it load over the link instead of from a new disc. It works
+in Nuance; it has not run on hardware yet. See `docs/linkboot.md`.
+
+- `disc/` — `linkboot`, the boot monitor disc, and `linktest`
+  (`PROG=linktest`), which checks the BIOS serial port (`/dev/tty0`) on
+  controller port 1.
+- `host/` — PC tools: `linkboot.py` loads and calls code through the
+  monitor; `nuonlink_ports.py` finds the adapter's USB ports.
+- `payload/` — code for the monitor to load (`hello.c`).
+- `docs/linkboot.md` — the monitor and its protocol.
 - `docs/bios-tty.md` — how the BIOS serial port works (from the N501
   firmware).
 - `docs/debugger.md` — the debugger design and plan.
@@ -40,13 +49,29 @@ GP3 or whether to swap the two wires.
 ## Build
 
 ```sh
-make -C disc          # build/linktest/NUON.CD (VM Labs SDK, WINE for CreateNuonCD)
-make -C disc smoke    # run it in Nuance: the tty is not emulated, so it
-                      # reports "no tty yet"
-make -C disc iso      # build/linktest.iso with padding for the N501
+make -C disc          # build/linkboot/NUON.CD (VM Labs SDK, WINE for CreateNuonCD)
+make -C disc iso      # build/linkboot.iso with padding for the N501 (burn at 8x)
+make -C disc PROG=linktest iso   # the serial port test disc instead
 ```
 
-## First hardware run
+## Running linkboot
+
+Burn `build/linkboot.iso` at 8x and boot it the way linktest worked: the
+adapter silent (`ESC i` until "none") while the disc loads, then at the
+uncertified-disc warning `ESC i` (serial port and gamepad) and `ESC A`.
+The screen shows the load area and `waiting for the host`. Then, on the PC:
+
+```sh
+python3 host/linkboot.py version
+VMLABS=path/to/nuon-sdk/vmlabs python3 host/linkboot.py --clang path/to/nuon-llvm/clang \
+    run payload/hello.o 41      # prints "hello from a payload", returns 2a
+```
+
+Build payloads with `clang --target=nuon -O2 -c`; `linkboot.py` links them
+at the monitor's load area. Loading runs at about 40 bytes a second, so a
+payload should be a small loader for a faster transport.
+
+## First hardware run (linktest)
 
 1. Flash `joypad_os_<commit>_nuonlink_<board>.uf2` from joypad-os
    `releases/` onto the RP2040 (hold BOOTSEL, copy the file).
@@ -63,7 +88,7 @@ make -C disc iso      # build/linktest.iso with padding for the N501
 
    The adapter keeps the first 512 log entries until the log port is
    opened, so the boot sequence is not lost.
-4. Burn `build/linktest.iso` at 8x, boot it.
+4. Burn `build/linktest.iso` (`make -C disc PROG=linktest iso`) at 8x, boot it.
 
 What worked on the N501: keep the adapter silent (console `ESC i` until it
 says "none") while the disc loads, then, at the uncertified-disc warning,
