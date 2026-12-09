@@ -11,7 +11,17 @@ start of a debugger that runs from a "Debug CD".
 - `docs/debugger.md` — the debugger design and plan.
 
 The adapter firmware is the `nuonlink` app in joypad-os (branch `nuonlink`
-of `~/sand/joypad-os`): `make nuonlink_kb2040` or `make nuonlink_pico`.
+of `~/sand/joypad-os`): `make nuonlink_rp2040zero` (Waveshare RP2040-Zero),
+`make nuonlink_kb2040` or `make nuonlink_pico`.
+
+## Wiring (RP2040-Zero)
+
+| NUON controller plug | RP2040-Zero |
+|---|---|
+| DATA | GP2 |
+| CLOCK | GP3 (fixed: the Polyface PIO program waits on GPIO 3) |
+| GND | GND |
+| VCC | not connected (the board runs from USB) |
 
 ## Build
 
