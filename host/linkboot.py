@@ -11,10 +11,13 @@
 PORT is the adapter's "Nuon tty0" serial port (the default: found by its
 name), or tcp:N for nuance-cli --tty N.
 
-The monitor reserves memory for loaded code from the BIOS and says where
-(`version` shows it; --area overrides it). An object file (.o) is linked
-there with nuon-llvm's clang (on PATH, or --clang), entry point `lb_entry`;
-an ELF file must already be linked inside it.
+The monitor asks the BIOS for memory for loaded code and says where
+(`version` shows it; --area overrides it). The VM Labs BIOS gives programs
+no system RAM, only main bus DRAM, so on a player the answer is 0 and the
+default area below is used: system RAM that the C library's heap could
+reach but linkboot does not use. An object file (.o) is linked there with
+nuon-llvm's clang (on PATH, or --clang), entry point `lb_entry`; an ELF
+file must already be linked inside it.
 
 The area is used as eight slots of 64 KB, a different one for each call
 the monitor has made, so that new code is not run from stale instruction
@@ -46,6 +49,7 @@ import nuonlink_ports  # noqa: E402
 PROTOCOL = "LB1"
 BLOCK = 256          # bytes per W command; the monitor takes up to 288
 SLOT = 0x10000       # the load area is used in slots of this size
+DEFAULT_AREA = (0x80600000, 0x80000)   # when the BIOS gave the monitor none
 TIMEOUT = 60.0       # the tty receives about 60 bytes a second
 
 
@@ -224,6 +228,10 @@ def main():
     if args.area:
         a, n = args.area.split(":")
         area = (int(a, 16), int(n, 16))
+    elif not area[0]:
+        area = DEFAULT_AREA
+        print("the BIOS gave the monitor no memory; using %08x-%08x" % (
+            area[0], area[0] + area[1]), file=sys.stderr)
     if args.cmd == "version":
         return 0
     if args.cmd == "cache":
@@ -239,8 +247,6 @@ def main():
         elf = args.file
         lo, hi = area[0], area[0] + area[1]
         if elf.endswith(".o"):
-            if not area[0]:
-                raise SystemExit("the monitor has no load area; give --area")
             slots = max(1, area[1] // SLOT)
             lo = area[0] + (calls % slots) * SLOT
             hi = min(lo + SLOT, area[0] + area[1])

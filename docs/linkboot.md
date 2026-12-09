@@ -18,11 +18,15 @@ can change without a new disc: a faster transport, the debug stub, programs.
 
 ## Memory
 
-At startup, before anything else, the monitor reserves 512 KB of system RAM
-from the BIOS (`_MemAlloc(0x80000, 16, kMemSysRam)`) for loaded code, and
-reports where it is. The host tool links code there. Nuance's allocator does
-not know where the running program is and can return its memory, so the
-monitor skips blocks that overlap its own image.
+At startup, before anything else, the monitor asks the BIOS for 512 KB of
+system RAM (`_MemAlloc(0x80000, 16, kMemSysRam)`) for loaded code and
+reports the answer. The N501 BIOS gives programs no system RAM: its
+`_MemInit` empties the pools and its own setup adds only main bus DRAM
+(`_MemAdd(0x40000000, size, kMemSDRAM)`) and a kernel pool, and `_MemAlloc`
+takes system RAM only from what a program has added with `_MemAdd`. So on
+a player the answer is 0, and the host tool uses `0x80600000`, 512 KB: system
+RAM that the C library's heap could grow into (`sbrk` stops at `0x80750000`)
+but that linkboot does not use. `--area` picks another.
 
 The host uses the area as eight 64 KB slots, a different one for each call
 the monitor has made, so new code is never run from stale instruction-cache
