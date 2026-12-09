@@ -1,7 +1,9 @@
 # The BIOS serial port (`/dev/tty0`)
 
 Read from the disassembly of the Samsung DVD-N501 flash (BIOS 1.3.52, HAL
-1.3.52). Not yet confirmed on hardware. Addresses are for that firmware.
+1.3.52), and confirmed on an N501 on 2026-12-09 with the `nuonlink`
+adapter: a disc opened `/dev/tty0`, wrote to it and read from it. Addresses
+are for that firmware.
 
 ## Where things are
 
@@ -86,3 +88,35 @@ BIOS calls `_serial_read`, `_serial_write`, `_serial_write_direct` (84 to
 87) and `_serial_write_cmd` (130) go straight to the HAL read and write.
 They are not in the SDK headers. A program can use them for its own
 protocol on top of the HAL's queue, without the tty driver.
+
+## Confirmed on hardware (N501, 2026-12-09)
+
+- **Bus clock** 964 kHz (STAT1 half-period `0x1B`), not the 100-200 kHz
+  quoted for other players.
+- **Frames** are a start bit and 33 bits. The player's commands carry the
+  33rd bit set; data words of a multi-byte write carry it clear; device
+  answers use clear.
+- **Device ID formula** as above: ANALOG `0x5A`, SW1 0, CONFIG `0x41` gives
+  `0x3041` and the BIOS runs the ST16C650 init: LCR 80, DLL 0C, DLM 00
+  (9600 baud), LCR 03, FCR 57, IER 03, MCR AB, LCR BF, EFR D0, LCR 03,
+  MCR AB.
+- **After a CHANNEL write** the HAL waits (about a second) for the device's
+  bit in REQUEST (B) before it reads `0x27` and ANALOG. The REQUEST poll
+  only runs while some device is registered, which is why a device that
+  appears while nothing else is on the bus can stall.
+- **Multi-byte writes**: command frame (bit 26 clear, bit 8 set, S = byte
+  count), then `ceil(S / 4)` data frames of 4 bytes, MSB first, zero padded.
+  The device must answer the last data frame with the CRC-16 (poly
+  `0x8005`, initial 0) of **all** bytes of the data frames, padding
+  included, in the top 16 bits of the answer word. Without the right
+  answer the serial driver sends one byte and stops.
+- **Several devices per port**: the adapter can be the serial port and a
+  gamepad at once; the BIOS enumerates them one after the other and
+  addresses each by its branded ID in bits 31:27 of a frame.
+- **The BIOS does not re-scan** a port while it believes a device is
+  there, and gives up on the port after a broken enumeration until the
+  player is power-cycled. An adapter active while a disc loads can also
+  block the tray and front panel.
+- **Electrical**: on a cut IEEE-1394 cable DATA and CLOCK are a twisted
+  pair; each DATA edge puts a spike on CLOCK. A device must ignore CLOCK
+  for a moment after changing DATA (the adapter waits about 250 ns).

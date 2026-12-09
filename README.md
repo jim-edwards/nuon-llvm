@@ -3,6 +3,11 @@
 A link between a PC and a NUON player through controller port 1, and the
 start of a debugger that runs from a "Debug CD".
 
+**Status (2026-12-09):** working on a Samsung N501. The `nuonlink`
+adapter is the BIOS serial port and a gamepad at once; `linktest` opens
+`/dev/tty0`, sends a greeting and a tick every second, and echoes what the
+PC types. Notes from the bring-up are in `docs/bios-tty.md`.
+
 - `disc/` — `linktest`, a disc that checks the BIOS serial port
   (`/dev/tty0`) on controller port 1.
 - `host/` — PC tools (`nuonlink_ports.py` finds the adapter's USB ports).
@@ -59,6 +64,11 @@ make -C disc iso      # build/linktest.iso with padding for the N501
    The adapter keeps the first 512 log entries until the log port is
    opened, so the boot sequence is not lost.
 4. Burn `build/linktest.iso` at 8x, boot it.
+
+What worked on the N501: keep the adapter silent (console `ESC i` until it
+says "none") while the disc loads, then, at the uncertified-disc warning,
+switch it to "serial port and gamepad" (`ESC i`) and press A through it
+(`ESC A`). Console commands are ESC followed by the key.
 
 What should happen, and what it tells us:
 
