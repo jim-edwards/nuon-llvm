@@ -84,59 +84,6 @@ static long hl_read(int reg, unsigned char *buf, int count)
     return rc;
 }
 
-/* Pipelined peeks: all of them go into the HAL queue at once. */
-static volatile long hl_peek_status[16];
-static volatile int hl_peek_done;
-
-static void hl_on_peek(long status, long ctx)
-{
-    hl_peek_status[ctx] = status;
-    hl_peek_done++;
-}
-
-/* Reads 2 * pairs bytes (pairs <= 16) into buf, without consuming them. */
-static long hl_peek(unsigned char *buf, int pairs)
-{
-    static unsigned char tmp[16][4] __attribute__((aligned(16)));
-    int k, want, t;
-    long rc, start;
-
-    for (k = 0; k < pairs; k++)
-        hl_peek_status[k] = -2;
-    for (t = 0; t < HL_TRIES; t++) {
-        want = 0;
-        hl_peek_done = 0;
-        for (k = 0; k < pairs; k++) {
-            if (hl_peek_status[k] != -2)
-                continue;
-            if (t > 0)
-                hl_retries++;
-            hl_peek_status[k] = 1;
-            rc = HAL_READ(HL_PEEK + k, tmp[k], 2, 0, 0, hl_id, hl_port, hl_on_peek, k);
-            if (rc != 1)
-                return -200 + rc;
-            want++;
-        }
-        if (!want)
-            break;
-        start = _VidSync(-1);
-        while (hl_peek_done < want)
-            if (_VidSync(-1) - start > 30)
-                return -100;
-        hl_ops += want;
-        for (k = 0; k < pairs; k++)
-            if (hl_peek_status[k] != 0 && hl_peek_status[k] != -2)
-                return hl_peek_status[k];
-    }
-    for (k = 0; k < pairs; k++) {
-        if (hl_peek_status[k] != 0)
-            return hl_peek_status[k];
-        buf[2 * k] = tmp[k][0];
-        buf[2 * k + 1] = tmp[k][1];
-    }
-    return 0;
-}
-
 static long hl_write_byte(int reg, int byte)
 {
     long rc = 0;
@@ -238,23 +185,104 @@ static long hl_attach(long id, long port)
     return hl_status(&waiting, &hl_cseq);
 }
 
+/* Transfers queued at once, in order: reads of 2 bytes from reg[k] into
+   in[k], or (out[k] >= 0) an immediate write of out[k]. If any fails, all
+   are done again, as a read may have come before a change it depends on. */
+#define HL_BATCH 17
+static volatile long hl_bstatus[HL_BATCH];
+static volatile int hl_bdone;
+
+static void hl_on_batch(long status, long ctx)
+{
+    hl_bstatus[ctx] = status;
+    hl_bdone++;
+}
+
+static long hl_batch(const unsigned char *reg, const int *out, int n,
+                     unsigned char (*in)[4])
+{
+    long rc = 0, start;
+    int k, t;
+
+    for (t = 0; t < HL_TRIES; t++) {
+        hl_bdone = 0;
+        for (k = 0; k < n; k++) {
+            hl_bstatus[k] = 1;
+            rc = out[k] >= 0
+                ? HAL_WRITE(out[k], reg[k], 1, 0, 0, hl_id, hl_port, hl_on_batch, k)
+                : HAL_READ(reg[k], in[k], 2, 0, 0, hl_id, hl_port, hl_on_batch, k);
+            if (rc != 1)
+                return -200 + rc;
+        }
+        start = _VidSync(-1);
+        while (hl_bdone < n)
+            if (_VidSync(-1) - start > 30)
+                return -100;
+        hl_ops += n;
+        rc = 0;
+        for (k = 0; k < n; k++)
+            if (hl_bstatus[k] != 0)
+                rc = hl_bstatus[k];
+        if (rc != -2)
+            return rc;
+        hl_retries++;
+    }
+    return rc;
+}
+
 /* Receives up to 32 bytes (an even number) from the PC into buf: the
    count, 0 if none are waiting, or a negative status. An odd last byte
-   waits for its partner. */
+   waits for its partner. Idle, it reads the status alone; while bytes keep
+   coming, the status and all 16 peeks go in one batch, and the commit
+   with the status read that checks it in another. */
 static long hl_recv(unsigned char *buf)
 {
-    int waiting, seq, pairs;
+    static unsigned char reg[HL_BATCH];
+    static int out[HL_BATCH];
+    static unsigned char in[HL_BATCH][4] __attribute__((aligned(16)));
+    static int streaming;
+    int waiting, pairs, k, t;
     long rc;
 
-    if ((rc = hl_status(&waiting, &seq)) != 0)
+    if (!streaming) {
+        if ((rc = hl_status(&waiting, &k)) != 0)
+            return rc;
+        if (waiting < 2)
+            return 0;
+    }
+    reg[0] = HL_STATUS;
+    out[0] = -1;
+    for (k = 0; k < 16; k++) {
+        reg[k + 1] = HL_PEEK + k;
+        out[k + 1] = -1;
+    }
+    if ((rc = hl_batch(reg, out, HL_BATCH, in)) != 0)
         return rc;
-    if (waiting < 2)
+    waiting = in[0][0];
+    if (waiting < 2) {
+        streaming = 0;
         return 0;
+    }
     pairs = waiting / 2 > 16 ? 16 : waiting / 2;
-    if ((rc = hl_peek(buf, pairs)) != 0)
-        return rc;
-    if ((rc = hl_commit(pairs)) != 0)
-        return rc;
+    for (k = 0; k < pairs; k++) {
+        buf[2 * k] = in[k + 1][0];
+        buf[2 * k + 1] = in[k + 1][1];
+    }
+    hl_cseq = (hl_cseq + 1) & 7;
+    reg[0] = HL_COMMIT;
+    out[0] = hl_cseq << 5 | pairs;
+    reg[1] = HL_STATUS;
+    out[1] = -1;
+    for (t = 0; t < HL_TRIES; t++) {
+        if ((rc = hl_batch(reg, out, 2, in)) != 0)
+            return rc;
+        if (in[1][1] == hl_cseq)
+            break;
+        hl_retries++;
+    }
+    if (t == HL_TRIES)
+        return -300;
+    streaming = 1;
     return 2 * pairs;
 }
 

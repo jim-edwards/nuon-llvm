@@ -33,6 +33,9 @@
  *   W [mode]      -> T or R hits            raise the exception interrupt in the stub (a test)
  *   B [mode]      -> T or R hits            execute a breakpoint in the stub (a test)
  *   X [mode]      -> T or R hits            cause a mem-write port conflict (a test)
+ *   P             -> P entry n ranges       load the disc's program (debug monitor)
+ *   H addr len k  -> H crcs                 CRC-32s of the blocks of 2^k bytes
+ *   Q reg count   -> Q status bytes         one HAL read of the serial device (a test)
  *   L             -> T, then after c: R     run into a loop trap in the stub (a test)
  *
  * Registers, as 32-bit words: r0-r31, pc, cc, rc0, rc1, rx, ry, ru, rv,
@@ -48,7 +51,7 @@
 #include "hallink.h"
 #include "monitor.h"
 
-#define STUB_VERSION "nuonstub 4"
+#define STUB_VERSION "nuonstub 6"
 #define NREGS   49
 #define REG_PC  32
 #define MAX_MSG 600     /* longest message from the PC */
@@ -601,13 +604,24 @@ static void tty_puts(const char *s)
     _FileWrite(tty_fd, (char *)s, n, &err);
 }
 
-/* The reason for the last stop: 5 (SIGTRAP), or 0 before the program ran,
-   then excepsrc. */
+/* Faults that stop the program instead of halting MPE3 while it runs:
+   the halt instruction (bit 0) and the errors (bits 4-12). excephalten is
+   as the BIOS had it while the stub runs. */
+#define FAULT_BITS 0x1FF1UL
+static unsigned long halt_enable;
+
+/* The reason for the last stop as a signal, 0 before the program ran:
+   SIGILL for a register file port conflict or coprocessor error, SIGSEGV
+   for an address or DMA error, SIGABRT for halt, else SIGTRAP; then
+   excepsrc. */
 static void send_stop(void)
 {
     unsigned char t[5];
 
-    t[0] = started ? 5 : 0;
+    t[0] = !started ? 0
+         : stub_excep & 0x1030 ? 4
+         : stub_excep & 0x0FC0 ? 11
+         : stub_excep & 0x0001 ? 6 : 5;
     put32(t + 1, stub_excep);
     send_msg('T', t, 5);
 }
@@ -673,6 +687,8 @@ static void trap_failed(const char *what)
     stub_resuming = 0;
     stub_armed = 0;
     poll_stop();
+    if (started)
+        ST_CTRL(excephalten, halt_enable);
     __asm__ volatile ("st_s #$1fff,excepclr\n\tst_s #1,intclr");
     send_msg('E', what, 0);
     tty_puts("nuonstub: ");
@@ -686,6 +702,7 @@ static void resume(void)
     caches_sync();
     started = 1;
     poll_start();
+    ST_CTRL(excephalten, halt_enable & ~FAULT_BITS);
     stub_armed = 1;
     stub_resuming = 1;
     __asm__ volatile ("st_s #1,intsrc\n\tnop\n\tnop\n\tnop");
@@ -964,6 +981,27 @@ static void command(int cmd, const unsigned char *p, int n)
         send_msg('P', reply, 5 + 8 * n_ranges);
         break;
     }
+    case 'Q': {
+        /* a test: one HAL read of p[1] bytes (up to 64) from register p[0]
+           of the serial device: the HAL's status, then the bytes */
+        static unsigned char q[80] __attribute__((aligned(16)));
+        long rc;
+        if (n < 2 || p[1] == 0 || p[1] > 64)
+            break;
+        for (i = 0; i < 80; i++)
+            q[i] = 0xEE;
+        hl_done_flag = 0;
+        rc = HAL_READ(p[0], q, p[1], 0, 0, hl_id, hl_port, hl_on_done, 0);
+        if (rc == 1)
+            rc = hl_wait_done();
+        else
+            rc = -200 + rc;
+        put32(reply, (unsigned long)rc);
+        for (i = 0; i < p[1] + 4; i++)
+            reply[4 + i] = q[i];
+        send_msg('Q', reply, 8 + p[1]);
+        break;
+    }
     case 'H':
         /* CRCs of the blocks of 2^p[8] bytes from addr, at most 128 */
         if (n < 9 || p[8] < 6 || p[8] > 20)
@@ -1047,6 +1085,8 @@ static void serve(void)
 /* The vector returns here when the program stops, on the stub's stack. */
 void stub_stopped(void)
 {
+    if (started)
+        ST_CTRL(excephalten, halt_enable);
     stub_armed = 0;
     poll_stop();
     send_stop();
@@ -1062,12 +1102,12 @@ static int install(void)
     unsigned long v;
     int i, k;
 
-    /* The BIOS's store, or an earlier stub's (the address, in bytes 2, 3
-       and 7, differs): a new stub can take over from a running one. */
+    /* The BIOS's store, or an earlier stub's: the address is in bytes 0-3
+       and 7 (an SDRAM one changes the prefix too), the store to intvec1
+       in bytes 4-6. A new stub can take over from a running one. */
     for (i = 0; i < 2; i++)
-        for (k = 0; k < 8; k++)
-            if (k != 2 && k != 3 && k != 7 &&
-                ((volatile unsigned char *)bios_restores[i])[k] != bios_restore_insn[k])
+        for (k = 4; k < 7; k++)
+            if (((volatile unsigned char *)bios_restores[i])[k] != bios_restore_insn[k])
                 return 0;
     __asm__ volatile ("st_s #8,intctl");         /* imaskSw1 while they change */
     /* intvec1 may hold an earlier stub's vector: go to the BIOS directly */
@@ -1085,6 +1125,7 @@ static int install(void)
     LD_CTRL(excephalten, v);
     v &= ~4UL;
     ST_CTRL(excephalten, v);
+    halt_enable = v | FAULT_BITS;  /* the BIOS halts on faults (an earlier stub may have cleared them) */
     __asm__ volatile ("st_s #4,intctl");
     return 1;
 }
