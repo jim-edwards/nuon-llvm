@@ -21,7 +21,8 @@ the adapter's own. On the N501 it echoes 4000 bytes exactly at about
 second.
 
 The debugger works on top of it (2026-12-10): `nuonstub`, loaded by
-linkboot, stops, steps and resumes a program on the player, and
+linkboot, stops (at breakpoints, or on Ctrl-C), steps and resumes a
+program on the player, and
 `host/nuondbg.py` serves it to LLDB from nuon-llvm, which debugs at source
 level there. See `docs/debugger.md`.
 
@@ -41,9 +42,10 @@ level there. See `docs/debugger.md`.
 - `docs/debugger.md` — the debugger: how to run it, how it works, what
   is left.
 
-The adapter firmware is the `nuonlink` app in joypad-os (branch `nuonlink`
-of `~/sand/joypad-os`): `make nuonlink_rp2040zero` (Waveshare RP2040-Zero),
-`make nuonlink_kb2040` or `make nuonlink_pico`.
+The adapter firmware is the `nuonlink` app in joypad-os, on the
+[`nuonlink` branch](https://github.com/jim-edwards/joypad-os/tree/nuonlink)
+of a fork until it is merged upstream: `make nuonlink_rp2040zero`
+(Waveshare RP2040-Zero), `make nuonlink_kb2040` or `make nuonlink_pico`.
 
 ## Wiring (RP2040-Zero)
 

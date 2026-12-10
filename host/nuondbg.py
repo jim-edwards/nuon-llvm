@@ -15,8 +15,8 @@ Start the stub first: with linkboot on the player,
     lldb PROGRAM.elf -o 'gdb-remote 5555'
 
 `--load` writes the program's loadable segments and sets the pc to its
-entry point first. The stub has no break-in yet: a running program stops
-only at a breakpoint.
+entry point first. Ctrl-C in LLDB stops a running program (nuonstub 3):
+at the next interrupt that finds it in its own code, not in the BIOS.
 
 Breakpoints replace the whole instruction packet with a trap and `nop`s,
 so nothing of the old packet runs. The default trap (`--trap loop`) is a
@@ -154,6 +154,11 @@ class Stub:
 
     def cont(self):
         self.call("c")
+
+    def interrupt(self):
+        """Asks nuonstub 3 to stop the running program: any bytes do, and
+        two zeros are padding it then drops."""
+        os.write(self.fd, b"\0\0")
 
     def wait_stop(self, timeout=None):
         """(signal, excepsrc) when the program stops, or None."""
@@ -539,15 +544,18 @@ class RspServer:
                 if t.signal != 5 or t.regs[REG_PC] in t.breakpoints:
                     return self.stop_reply()
             t.resume()
+            interrupted = False
             while not t.wait(0.2):
                 r = select.select([self.conn], [], [], 0)[0]
                 if r:
                     data = self.conn.recv(65536)
                     if not data:
                         raise ConnectionError("debugger went away")
-                    if b"\x03" in data:
-                        print("nuondbg: the stub cannot interrupt a running program yet",
-                              file=sys.stderr)
+                    if b"\x03" in data and not interrupted:
+                        t.stub.interrupt()
+                        interrupted = True
+            if interrupted and t.signal == 5 and t.regs[REG_PC] not in t.breakpoints:
+                t.signal = 2        # SIGINT: stopped on request
         return self.stop_reply()
 
 

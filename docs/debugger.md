@@ -8,9 +8,10 @@ program at source level.
 **Status (2026-12-10, Samsung N501):** working. LLDB set a breakpoint by
 function name, stopped there with the source line, showed the backtrace and
 registers, stepped an instruction, continued to the next hit and read
-memory, all on the player. Breakpoints are loop traps (below): the program
-stops exactly at the breakpoint, and stepping goes packet by packet, through
-returns and 4-byte packets. The `breakpoint` instruction does not work.
+memory, all on the player; Ctrl-C stopped the running program. Breakpoints
+are loop traps (below): the program stops exactly at the breakpoint, and
+stepping goes packet by packet, through returns and 4-byte packets. The
+`breakpoint` instruction does not work.
 
 ## Running it
 
@@ -67,6 +68,17 @@ controller port, and the HAL link to the PC with it.
     cleared) kills MPE3 on the N501.
 - **Resuming.** The stub raises the exception interrupt itself; the vector
   sees `stub_resuming`, loads the program's registers and returns into it.
+- **Break-in.** Before resuming, the stub starts a read of the adapter's
+  status through the HAL, and each read's callback starts the next, so
+  the status is polled in the background while the program runs. When the
+  PC has sent anything (`nuondbg.py` sends two zero bytes on Ctrl-C, or
+  any command), the callback sets `stub_break`, and the vector stops the
+  program at the first interrupt that finds it in its own code: main
+  memory from `0x80010000` up to the HAL and BIOS at `0x80760000`, outside
+  the stub. Never inside a BIOS call, whose locks the stub may need. On
+  the N501 the stop comes about 0.11 s after the request. So a program
+  left running (`continue`, `detach`) stops again as soon as the PC talks
+  to the stub.
 - **Stepping.** The PC decodes the packet at the pc with `llvm-mc`, plants
   temporary traps on every way out of it (both delay slots of a branch),
   resumes, and removes them at the stop.
@@ -107,12 +119,9 @@ controller port, and the HAL link to the PC with it.
   is this instruction alone. Loop traps make it unnecessary.
 - **Catching faults.** Clear more `excephalten` bits while the program
   runs, so a crash stops in the debugger instead of halting MPE3.
-- **Break-in.** Nothing stops a running program from the PC yet; after
-  `continue` or `detach` the stub answers again only when the program hits
-  a trap. The vector already sees every interrupt while the program runs,
-  so it could also stop it when the PC asks. End an LLDB session with
-  `kill` rather than `detach` to keep the program stopped and the stub
-  reachable.
+- **Break-in in BIOS code.** A program that spends a long time inside one
+  BIOS call is stopped only when it returns to its own code.
+- **Code in local memory.** Break-in stops only programs in main memory.
 - **Replacing the stub.** A new stub, linked elsewhere (`0x80610000`),
   can be written through the running one over the HAL link (13 KB in
   22 s) and started as if it were the program; its `install()` accepts

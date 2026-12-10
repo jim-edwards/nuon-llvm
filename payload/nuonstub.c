@@ -12,7 +12,9 @@
  * plants `breakpoint`, that store, or a loop trap as a breakpoint: a branch
  * to itself, which the vector recognises at rzi1 on the next interrupt
  * while the program runs. The store lets one more packet run before the
- * interrupt; the loop stops exactly at the trap.
+ * interrupt; the loop stops exactly at the trap. While the program runs,
+ * the HAL polls the adapter in the background, and anything from the PC
+ * makes the vector stop the program at the next interrupt (break-in).
  *
  * The PC side (host/nuondbg.py) talks to it over the HAL link in messages:
  * a command byte, a 16-bit length (big-endian) and the payload. A 0 byte
@@ -45,7 +47,7 @@
 #include <nuon/cache.h>
 #include "hallink.h"
 
-#define STUB_VERSION "nuonstub 2"
+#define STUB_VERSION "nuonstub 3"
 #define NREGS   49
 #define REG_PC  32
 #define MAX_MSG 600     /* longest message from the PC */
@@ -56,6 +58,8 @@ unsigned long stub_ctx[NREGS + 3] __attribute__((aligned(16)));
 unsigned long stub_excep;       /* excepsrc when the program stopped */
 unsigned long stub_resuming;    /* set: the next exception is the stub resuming */
 unsigned long stub_armed;       /* set: the program runs, loop traps stop it */
+unsigned long stub_break;       /* set: the PC asked to stop the running program */
+unsigned long stub_lo;          /* the stub's own 64 KB, where a break never stops */
 unsigned long stub_orig_vec;    /* the BIOS's level-1 handler */
 unsigned long stub_test;        /* tests: go back after 1 nothing, 2 saving r1-r31,
                                    3 and reading control registers, 4 a full
@@ -119,18 +123,43 @@ __asm__(
 "	ld_w	(r4),r5\n"
 "	nop\n"
 "	nop\n"
-"	add	#2,r4\n"
-"	ld_w	(r4),r6\n"
+"	copy	r4,r7\n"
+"	add	#2,r7\n"
+"	ld_w	(r7),r6\n"
 "	nop\n"
 "	nop\n"
 "	cmp	#$92200000,r5\n"
 "	bra	ne,`notloop,nop\n"
 "	cmp	#$b8000000,r6\n"
 "	bra	ne,`notloop,nop\n"
+"`brk:\n"
 "	pop	v1\n"
 "	nop\n"
 "	bra	`stop,nop\n"
+/* Break-in: when the PC has asked (stub_break), stop the program at
+   the first interrupt that finds it in its own code: main memory from
+   0x80010000 below the HAL and BIOS at 0x80760000, outside the stub. Not
+   in a BIOS call, whose locks the stub may need. (cmp a,b; bra cs: b < a,
+   unsigned) */
 "`notloop:\n"
+"	mv_s	#_stub_break,r5\n"
+"	ld_s	(r5),r5\n"
+"	nop\n"
+"	cmp	#0,r5\n"
+"	bra	eq,`pass,nop\n"
+"	cmp	#$80010000,r4\n"
+"	bra	cs,`pass,nop\n"
+"	cmp	#$80760000,r4\n"
+"	bra	cc,`pass,nop\n"
+"	mv_s	#_stub_lo,r5\n"
+"	ld_s	(r5),r5\n"
+"	nop\n"
+"	cmp	r5,r4\n"
+"	bra	cs,`brk,nop\n"
+"	add	#$10000,r5\n"
+"	cmp	r5,r4\n"
+"	bra	cc,`brk,nop\n"
+"`pass:\n"
 "	pop	v1\n"
 "	nop\n"
 /* on to the BIOS, everything as it was */
@@ -591,6 +620,43 @@ static void caches_sync(void)
         tag[i] = 0;
 }
 
+/* Break-in. While the program runs, the HAL reads the adapter's status
+   over and over in the background, each read started from the last one's
+   callback. The first bytes from the PC set stub_break, and the vector
+   stops the program. */
+static volatile int poll_on, poll_busy;
+static unsigned char poll_st[4] __attribute__((aligned(16)));
+
+static void poll_done(long status, long ctx)
+{
+    (void)ctx;
+    if (status == 0 && poll_st[0] >= 2)
+        stub_break = 1;
+    if (poll_on && !stub_break &&
+        HAL_READ(HL_STATUS, poll_st, 2, 0, 0, hl_id, hl_port, poll_done, 0) == 1)
+        return;
+    poll_busy = 0;
+}
+
+static void poll_start(void)
+{
+    stub_break = 0;
+    poll_on = 1;
+    poll_busy = 1;
+    if (HAL_READ(HL_STATUS, poll_st, 2, 0, 0, hl_id, hl_port, poll_done, 0) != 1)
+        poll_busy = 0;
+}
+
+/* Before the stub uses the link itself: the read under way finishes. */
+static void poll_stop(void)
+{
+    long start = _VidSync(-1);
+
+    poll_on = 0;
+    while (poll_busy && _VidSync(-1) - start < 30)
+        ;
+}
+
 /* After a trap that should have left this code for good: a second, and
    if we are still here, the trap went wrong. Clears what it left. */
 static void trap_failed(const char *what)
@@ -601,6 +667,7 @@ static void trap_failed(const char *what)
         ;
     stub_resuming = 0;
     stub_armed = 0;
+    poll_stop();
     __asm__ volatile ("st_s #$1fff,excepclr\n\tst_s #1,intclr");
     send_msg('E', what, 0);
     tty_puts("nuonstub: ");
@@ -612,6 +679,7 @@ static void resume(void)
 {
     caches_sync();
     started = 1;
+    poll_start();
     stub_armed = 1;
     stub_resuming = 1;
     __asm__ volatile ("st_s #1,intsrc\n\tnop\n\tnop\n\tnop");
@@ -807,6 +875,7 @@ static void serve(void)
 void stub_stopped(void)
 {
     stub_armed = 0;
+    poll_stop();
     send_stop();
     serve();
 }
@@ -856,6 +925,9 @@ long lb_entry(long tty, long arg)
     started = 0;
     stub_resuming = 0;
     stub_armed = 0;
+    stub_break = 0;
+    poll_on = poll_busy = 0;
+    stub_lo = (unsigned long)stub_vec;
     stub_excep = 0;
     stub_skips = 0;
     stub_test = 0;
