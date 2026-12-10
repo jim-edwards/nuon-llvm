@@ -11,7 +11,8 @@ PC types. Notes from the bring-up are in `docs/bios-tty.md`.
 Next is `linkboot`, the disc that stays in the drive: a boot monitor on the
 tty that loads and calls code sent from the PC, so the debug stub and
 everything after it load over the link instead of from a new disc. It works
-in Nuance; it has not run on hardware yet. See `docs/linkboot.md`.
+on the N501: a payload sent from the PC was loaded, read back, called, and
+printed over the tty (105 bytes in 3 s). See `docs/linkboot.md`.
 
 - `disc/` — `linkboot`, the boot monitor disc, and `linktest`
   (`PROG=linktest`), which checks the BIOS serial port (`/dev/tty0`) on
@@ -59,6 +60,10 @@ make -C disc PROG=linktest iso   # the serial port test disc instead
 Burn `build/linkboot.iso` at 8x and boot it the way linktest worked: the
 adapter silent (`ESC i` until "none") while the disc loads, then at the
 uncertified-disc warning `ESC i` (serial port and gamepad) and `ESC A`.
+Check the identity in the bus log before switching: `ESC i` cycles serial
+and gamepad → serial → gamepad → none. An adapter left active during the
+load is only polled, never enumerated; serial alone, without the gamepad,
+stalls the enumeration; either needs a player power cycle.
 The screen shows the load area and `waiting for the host`. Then, on the PC:
 
 ```sh

@@ -34,6 +34,14 @@ lines of earlier code at the same address. The `I` command resets the
 caches as crt0 does at startup (`_CacheConfig` with the current settings,
 interrupts masked); it is not used by default and is untested on hardware.
 
+## On the N501 (2026-12-09)
+
+The first boot worked: `version` answered `LB1 linkboot 1 tty 2048 area
+00000000 0 calls 0` (no memory from the BIOS, as expected), and `run
+payload/hello.o` loaded 105 bytes in 3.0 s (about 35 bytes a second),
+read them back, called the code, which printed on the tty and returned its
+argument + 1. A second run in the next slot worked the same way.
+
 ## Protocol (LB1)
 
 Lines end with CR or LF; replies end with CR LF. Numbers are hex. Data is
