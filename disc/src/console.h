@@ -10,6 +10,10 @@
 
 void console_init(void);
 
+/* Give the screen's memory back (console_init sets it up again, with the
+   text it had). */
+void console_close(void);
+
 /* Set a fixed row (rows 0..n stay put; the log scrolls below them). */
 void console_fix(int row, const char *line);
 

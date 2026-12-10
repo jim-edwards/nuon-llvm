@@ -40,6 +40,7 @@ import subprocess
 import sys
 import termios
 import time
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import nuonlink_ports  # noqa: E402
@@ -60,7 +61,8 @@ TRAPS = {"breakpoint": b"\x83\x00", "intsrc": b"\x95\xa1\xbe\x00", "loop": b"\x9
 NOP = b"\x81\x00"
 STUB_AREA = (0x80740000, 0x80750000)
 READ_MAX = 512
-WRITE_MAX = 256
+WRITE_MAX = 512
+WRITE_WINDOW = 4    # writes in flight
 
 
 class Stub:
@@ -146,11 +148,63 @@ class Stub:
         return out
 
     def write(self, addr, data):
+        """Writes in pieces, a few in flight at once: the adapter holds what
+        the stub has not taken yet, so the link never waits for an answer."""
+        pending = 0
         for off in range(0, len(data), WRITE_MAX):
-            self.call("M", struct.pack(">I", addr + off) + data[off:off + WRITE_MAX])
+            self.send("M", struct.pack(">I", addr + off) + data[off:off + WRITE_MAX])
+            pending += 1
+            while pending >= WRITE_WINDOW:
+                self.expect("M")
+                pending -= 1
+        while pending:
+            self.expect("M")
+            pending -= 1
+
+    def expect(self, answer, timeout=10.0):
+        """The next answer, which must be answer (stop reports are skipped)."""
+        while True:
+            msg = self.recv(timeout)
+            if msg is None:
+                raise SystemExit("no answer from nuonstub (is it running?)")
+            if msg[0] == "T":
+                continue
+            if msg[0] != answer:
+                raise SystemExit("nuonstub answered %r, not %r" % (msg[0], answer))
+            return msg[1]
 
     def sync_caches(self):
         self.call("I")
+
+    def prepare(self):
+        """nuonstub 4 on the debug monitor disc: loads the disc's program,
+        stopped at its entry point. (entry, [(addr, size), ...])"""
+        self.send("P")
+        while True:
+            msg = self.recv(60.0)
+            if msg is None:
+                raise SystemExit("no answer from nuonstub to 'P' (is it the debug monitor?)")
+            if msg[0] == "E":
+                raise SystemExit("the monitor cannot load the disc's program: " +
+                                 msg[1].decode(errors="replace"))
+            if msg[0] == "P":
+                break
+        payload = msg[1]
+        entry, n = struct.unpack(">I", payload[:4])[0], payload[4]
+        ranges = [struct.unpack_from(">II", payload, 5 + 8 * i) for i in range(n)]
+        return entry, ranges
+
+    def crcs(self, addr, length, shift):
+        """CRC-32s of the blocks of 2**shift bytes from addr (nuonstub 4)."""
+        out = []
+        block = 1 << shift
+        while length > 0:
+            n = min(length, 128 * block)
+            payload = self.call("H", struct.pack(">IIB", addr, n, shift), timeout=60.0)
+            out += struct.unpack(">%dI" % (len(payload) // 4), payload)
+            addr += n
+            length -= n
+        return out
 
     def cont(self):
         self.call("c")
@@ -595,6 +649,40 @@ def load(target, path, sp):
     target.stub.sync_caches()
 
 
+def from_disc(target, update):
+    """The debug monitor loads the program on its disc; with update (an
+    ELF file of a newer build), the blocks that differ are sent over."""
+    entry, ranges = target.stub.prepare()
+    print("nuondbg: the monitor loaded the disc's program: entry %08x, %s" % (
+        entry, ", ".join("%08x+%x" % r for r in ranges)), file=sys.stderr)
+    if update:
+        segs, new_entry = elf_segments(update)
+        shift = 10
+        block = 1 << shift
+        sent = same = 0
+        start = time.time()
+        for addr, data, _memsz in segs:
+            if not data:
+                continue
+            first = addr & ~(block - 1)
+            padded = target.stub.read(first, addr - first) + data if addr != first else data
+            remote = target.stub.crcs(first, len(padded), shift)
+            for i, crc in enumerate(remote):
+                chunk = padded[i * block:(i + 1) * block]
+                if zlib.crc32(chunk) == crc:
+                    same += len(chunk)
+                    continue
+                target.stub.write(first + i * block, chunk)
+                sent += len(chunk)
+        print("nuondbg: %s: sent %d bytes that differ, %d the same (%.1f s)" % (
+            update, sent, same, time.time() - start), file=sys.stderr)
+        entry = new_entry
+    target.regs = target.stub.regs()
+    target.regs[REG_PC] = entry
+    target.stub.set_regs(target.regs)
+    target.stub.sync_caches()
+
+
 def find_llvm_mc(given):
     for c in [given, shutil.which("llvm-mc")]:
         if c and os.path.exists(c):
@@ -614,6 +702,10 @@ def main():
                     help="what a breakpoint plants (default: loop)")
     p = sub.add_parser("serve")
     p.add_argument("--load", help="an ELF program to load first")
+    p.add_argument("--disc", action="store_true",
+                   help="start the program on the debug monitor's disc (nuonstub 4)")
+    p.add_argument("--update", help="with --disc: an ELF file of a newer build; "
+                   "the blocks that differ from the disc's are sent")
     p.add_argument("--sp", help="initial r31 (hex), for code without crt0")
     p.add_argument("--listen", type=int, default=5555)
     args = ap.parse_args()
@@ -648,6 +740,8 @@ def main():
     target.refresh()
     if args.load:
         load(target, args.load, int(args.sp, 16) if args.sp else 0)
+    elif args.disc:
+        from_disc(target, args.update)
     RspServer(target, args.listen).serve()
     return 0
 

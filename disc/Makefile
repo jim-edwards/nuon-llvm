@@ -4,9 +4,11 @@
 #   make iso      build/linkboot.iso, padded for the N501 (burn at 8x)
 #   make smoke    run the disc in Nuance and keep a screenshot
 #
-# PROG=linktest builds the serial port test disc instead.
+# PROG=linktest builds the serial port test disc instead, and PROG=nuonmon
+# the debug monitor (host/mkdebugdisc.py puts a program on it).
 
 SDK ?= $(HOME)/nuance-playtest/sdk/nuon-sdk
+NUON_LLVM ?= $(HOME)/nuance-playtest/opensdk-work/build/bin
 NUANCE_DIR ?= $(HOME)/NuanceResurrection
 
 export NUONSDK := $(SDK)
@@ -26,6 +28,9 @@ CFLAGS = -O2 -g -mreopt -Wall
 LIBS = -lmml2d -lmutil
 
 OBJ := $(O)/$(PROG).o $(O)/console.o
+ifeq ($(PROG),nuonmon)
+OBJ += $(O)/resident.o
+endif
 
 .PHONY: all iso smoke clean
 all: $(B)/NUON.CD
@@ -42,6 +47,17 @@ $(B)/$(PROG).cof: $(OBJ)
 
 $(O)/%.o: src/%.c src/*.h | $(O)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+# The monitor's resident part: nuonstub, built with nuon-llvm's clang and
+# linked at the top of SDRAM, as a C array for the boot part to copy.
+$(O)/nuonmon.o: ../payload/monitor.h
+$(O)/resident.c: ../payload/nuonstub.c ../payload/hallink.h ../payload/monitor.h ../host/elf2c.py | $(O)
+	$(NUON_LLVM)/clang --target=nuon -O2 -Wall -I$(VMLABS)/include -c ../payload/nuonstub.c -o $(O)/resident-stub.o
+	$(NUON_LLVM)/clang --target=nuon -nostartfiles -Wl,--elf -Wl,-B,0x407F0000 -Wl,-e,_mon_entry \
+		$(O)/resident-stub.o -o $(O)/resident.elf
+	python3 ../host/elf2c.py $(O)/resident.elf 0x407F0000 0x10000 > $@
+$(O)/resident.o: $(O)/resident.c
+	$(CC) -O0 -c $< -o $@
 
 $(O):
 	mkdir -p $@

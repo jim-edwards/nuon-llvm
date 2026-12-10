@@ -224,6 +224,20 @@ static long hl_init(long id, long port)
     }
 }
 
+/* Sets up the link like hl_init, but keeps what the PC has already sent:
+   for a program that found the PC waiting. */
+static long hl_attach(long id, long port)
+{
+    int waiting;
+
+    hl_id = id;
+    hl_port = port;
+    hl_ops = hl_retries = 0;
+    hl_done_flag = 0;
+    hl_wseq = -1;
+    return hl_status(&waiting, &hl_cseq);
+}
+
 /* Receives up to 32 bytes (an even number) from the PC into buf: the
    count, 0 if none are waiting, or a negative status. An odd last byte
    waits for its partner. */

@@ -46,8 +46,9 @@
 #include <nuon/bios.h>
 #include <nuon/cache.h>
 #include "hallink.h"
+#include "monitor.h"
 
-#define STUB_VERSION "nuonstub 3"
+#define STUB_VERSION "nuonstub 4"
 #define NREGS   49
 #define REG_PC  32
 #define MAX_MSG 600     /* longest message from the PC */
@@ -560,6 +561,10 @@ static unsigned char reply[MAX_READ + 8] __attribute__((aligned(16)));
 static long tty_fd;
 static int started;     /* the program has run */
 static int vector_ok;   /* the stub has the exception interrupt */
+static const unsigned char *prog_coff;  /* the program from the disc, in SDRAM */
+static unsigned long prog_size;
+static int prog_free;                   /* free prog_coff once the program runs */
+static void free_program_file(void);
 
 static unsigned long get32(const unsigned char *p)
 {
@@ -677,6 +682,7 @@ static void trap_failed(const char *what)
 
 static void resume(void)
 {
+    free_program_file();
     caches_sync();
     started = 1;
     poll_start();
@@ -735,6 +741,130 @@ static void self_stop(int how, int mode)
         return;
     }
     trap_failed("the stop did not happen");
+}
+
+/*
+ * The program's COFF file, taken as the BIOS's loader takes it: the entry
+ * point is the first word of the optional header, and each 44-byte section
+ * header has the load address at 8, the size at 16, the file offset at 20
+ * and the flags at 40. Every section but NOLOAD and INFO ones goes to its
+ * load address, .bss (0x80) cleared. Main memory only, outside the stub and
+ * the file itself: sections for MPE local memory are not supported yet.
+ * With copy 0 it only checks. Returns 0, or what is wrong.
+ */
+#define STYP_NOLOAD 0x02
+#define STYP_BSS    0x80
+#define STYP_INFO   0x200
+#define MAX_RANGES  16
+
+static unsigned long ranges[MAX_RANGES][2];
+static int n_ranges;
+
+static int overlaps(unsigned long a, unsigned long n, unsigned long b, unsigned long m)
+{
+    return a < b + m && b < a + n;
+}
+
+static const char *load_coff(const unsigned char *c, unsigned long size, unsigned long *entry,
+                             int copy)
+{
+    unsigned long nsec, sh, addr, len, off, flags, i, k;
+    const unsigned char *h;
+
+    if (size < 24 || c[0] != 0x01 || c[1] != 0x20)
+        return "not a NUON COFF file";
+    nsec = (unsigned long)c[2] << 8 | c[3];
+    sh = 20 + ((unsigned long)c[16] << 8 | c[17]);
+    if (sh < 24 || sh + nsec * 44 > size)
+        return "bad headers";
+    *entry = get32(c + 20);
+    n_ranges = 0;
+    for (i = 0; i < nsec; i++) {
+        h = c + sh + 44 * i;
+        addr = get32(h + 8);
+        len = get32(h + 16);
+        off = get32(h + 20);
+        flags = get32(h + 40);
+        if ((flags & (STYP_NOLOAD | STYP_INFO)) || len == 0)
+            continue;
+        if ((addr >> 24) == 0x20)
+            return "a section in MPE local memory (not supported yet)";
+        if (!(addr >= 0x80010000 && addr + len <= 0x80760000) &&
+            !(addr >= 0x40000000 && addr + len <= 0x40800000))
+            return "a section outside main memory";
+        if (overlaps(addr, len, stub_lo, MON_SIZE) ||
+            overlaps(addr, len, (unsigned long)c, size))
+            return "a section over the monitor or the program's file";
+        if (!(flags & STYP_BSS) && off + len > size)
+            return "section data outside the file";
+        if (copy) {
+            volatile unsigned char *d = (volatile unsigned char *)addr;
+            if (flags & STYP_BSS)
+                for (k = 0; k < len; k++)
+                    d[k] = 0;
+            else if (((addr | off | (unsigned long)c) & 3) == 0) {
+                volatile unsigned long *dw = (volatile unsigned long *)addr;
+                const unsigned long *sw = (const unsigned long *)(c + off);
+                for (k = 0; k < len / 4; k++)
+                    dw[k] = sw[k];
+                for (k = len & ~3UL; k < len; k++)
+                    d[k] = c[off + k];
+            } else
+                for (k = 0; k < len; k++)
+                    d[k] = c[off + k];
+        }
+        if (n_ranges < MAX_RANGES) {
+            ranges[n_ranges][0] = addr;
+            ranges[n_ranges][1] = len;
+            n_ranges++;
+        }
+    }
+    return 0;
+}
+
+/* CRC-32 (IEEE), for the PC to see which blocks differ from its build */
+static unsigned long crc_table[256];
+
+static void crc_init(void)
+{
+    unsigned long c;
+    int i, k;
+
+    for (i = 0; i < 256; i++) {
+        c = (unsigned long)i;
+        for (k = 0; k < 8; k++)
+            c = c & 1 ? 0xEDB88320UL ^ (c >> 1) : c >> 1;
+        crc_table[i] = c;
+    }
+}
+
+static unsigned long crc32(const volatile unsigned char *p, unsigned long n)
+{
+    unsigned long c = 0xFFFFFFFFUL;
+
+    while (n--)
+        c = crc_table[(c ^ *p++) & 0xFF] ^ (c >> 8);
+    return c ^ 0xFFFFFFFFUL;
+}
+
+/* The program's file is not needed once it has run, and the program may
+   want the SDRAM it takes. */
+static void free_program_file(void)
+{
+    if (prog_coff && prog_free)
+        _MemFree((void *)prog_coff);
+    prog_coff = 0;
+}
+
+/* Runs the program without the debugger, as if the BIOS had started it. */
+static void run_program(unsigned long entry) __attribute__((noreturn));
+static void run_program(unsigned long entry)
+{
+    free_program_file();
+    caches_sync();
+    __asm__ volatile ("jmp (%0)\n\tnop\n\tnop" : : "r" (entry));
+    for (;;)
+        ;
 }
 
 static void diag(void)
@@ -806,6 +936,49 @@ static void command(int cmd, const unsigned char *p, int n)
         break;
     case 'D':
         diag();
+        break;
+    case 'P': {
+        /* the program from the disc: loaded, stopped at its entry point */
+        unsigned long entry = 0;
+        const char *why = prog_coff ? load_coff(prog_coff, prog_size, &entry, 0)
+                        : "no program file (none on the disc, or it has run)";
+        if (!why)
+            load_coff(prog_coff, prog_size, &entry, 1);
+        if (why) {
+            for (i = 0; why[i]; i++)
+                ;
+            send_msg('E', why, i);
+            break;
+        }
+        for (i = 0; i < NREGS + 3; i++)
+            stub_ctx[i] = 0;
+        stub_ctx[REG_PC] = entry;
+        caches_sync();
+        started = 0;
+        put32(reply, entry);
+        reply[4] = (unsigned char)n_ranges;
+        for (i = 0; i < n_ranges; i++) {
+            put32(reply + 5 + 8 * i, ranges[i][0]);
+            put32(reply + 9 + 8 * i, ranges[i][1]);
+        }
+        send_msg('P', reply, 5 + 8 * n_ranges);
+        break;
+    }
+    case 'H':
+        /* CRCs of the blocks of 2^p[8] bytes from addr, at most 128 */
+        if (n < 9 || p[8] < 6 || p[8] > 20)
+            break;
+        addr = get32(p);
+        len = get32(p + 4);
+        for (i = 0; i < 128 && len > 0; i++) {
+            unsigned long b = 1UL << p[8];
+            if (b > len)
+                b = len;
+            put32(reply + 4 * i, crc32((const volatile unsigned char *)addr, b));
+            addr += b;
+            len -= b;
+        }
+        send_msg('H', reply, 4 * i);
         break;
     case 'W':
     case 'B':
@@ -916,9 +1089,8 @@ static int install(void)
     return 1;
 }
 
-long lb_entry(long tty, long arg)
+static void reset_state(long tty)
 {
-    long rc;
     int i;
 
     tty_fd = tty;
@@ -933,6 +1105,17 @@ long lb_entry(long tty, long arg)
     stub_test = 0;
     for (i = 0; i < NREGS + 3; i++)
         stub_ctx[i] = 0;
+    crc_init();
+}
+
+/* Started by linkboot: arg is the serial device's ID (bits 7:0, default
+   1) and port (bits 15:8). */
+long lb_entry(long tty, long arg)
+{
+    long rc;
+
+    reset_state(tty);
+    prog_coff = 0;
     if ((rc = hl_init((arg & 0xff) ? (arg & 0xff) : 1, (arg >> 8) & 0xff)) != 0) {
         tty_puts("nuonstub: no HAL link\r\n");
         return rc;
@@ -944,3 +1127,65 @@ long lb_entry(long tty, long arg)
     tty_puts("nuonstub: waiting for the debugger on the HAL link\r\n");
     stub_stopped();
 }
+
+/* Started by the debug monitor disc's boot part (monitor.h), through
+   mon_entry, on the stub's own stack: the boot part's memory is about to
+   be the program's. */
+long mon_main(const struct mon_boot *b)
+{
+    unsigned long entry;
+    const char *why;
+
+    if (b->magic != MON_MAGIC)
+        return -1;
+    reset_state(b->tty);
+    prog_coff = b->coff;
+    prog_size = b->coff_size;
+    prog_free = b->free_coff != 0;
+    if (b->mode == MON_RUN) {
+        if (!prog_coff)
+            return -2;
+        why = load_coff(prog_coff, prog_size, &entry, 0);
+        if (why) {
+            tty_puts("nuonmon: ");
+            tty_puts(why);
+            tty_puts("\r\n");
+            return -3;
+        }
+        load_coff(prog_coff, prog_size, &entry, 1);
+        run_program(entry);
+    }
+    if (hl_attach(b->hl_id, b->hl_port) != 0)
+        return -4;
+    vector_ok = install();
+    if (!vector_ok)
+        tty_puts("nuonmon: not the N501 BIOS 1.3.52; no breakpoints\r\n");
+    tty_puts("nuonmon: the debugger is connected\r\n");
+    stub_stopped();
+}
+
+/* The boot part calls this, with r0 the struct mon_boot. mon_main runs on
+   the stub's stack; if it returns (an error, before anything was loaded),
+   the caller's stack and return address are put back. */
+unsigned long mon_saved[2];
+
+__asm__(
+"	.text\n"
+"_mon_entry::\n"
+"	mv_s	#_mon_saved,r1\n"
+"	st_s	r31,(r1)\n"
+"	ld_s	rz,r2\n"
+"	nop\n"
+"	add	#4,r1\n"
+"	st_s	r2,(r1)\n"
+"	mv_s	#_stub_stack+8192,r31\n"
+"	jsr	_mon_main,nop\n"
+"	mv_s	#_mon_saved,r1\n"
+"	ld_s	(r1),r31\n"
+"	nop\n"
+"	add	#4,r1\n"
+"	ld_s	(r1),r2\n"
+"	nop\n"
+"	st_s	r2,rz\n"
+"	rts	nop\n"
+);

@@ -56,6 +56,14 @@ void console_init(void)
         for (x = 0; x < SCREEN_W; x += 8)
             fill(x, y, 8, 8);
     mmlSimpleVideoSetup(&screen, &sys_res, eTwoTapVideoFilter);
+    for (x = 0; x < CONSOLE_ROWS; x++)
+        if (text[x][0])
+            draw_row(x);
+}
+
+void console_close(void)
+{
+    mmlReleasePixmaps((mmlPixmap *)&screen, &sys_res, 1);
 }
 
 void console_fix(int row, const char *line)
