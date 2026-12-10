@@ -7,9 +7,10 @@ program at source level.
 
 **Status (2026-12-10, Samsung N501):** working. LLDB set a breakpoint by
 function name, stopped there with the source line, showed the backtrace and
-registers, stepped an instruction, continued to the next hit, read memory
-and detached, all on the player. Breakpoints use the software trap
-(`--trap intsrc`, below); the `breakpoint` instruction does not work yet.
+registers, stepped an instruction, continued to the next hit and read
+memory, all on the player. Breakpoints are loop traps (below): the program
+stops exactly at the breakpoint, and stepping goes packet by packet, through
+returns and 4-byte packets. The `breakpoint` instruction does not work.
 
 ## Running it
 
@@ -26,7 +27,7 @@ Then serve a program to LLDB (build it with `-g` and link it with
 `-Wl,--elf`, outside `0x80740000`-`0x8074ffff`):
 
 ```sh
-python3 host/nuondbg.py --trap intsrc --llvm-mc path/to/llvm-mc \
+python3 host/nuondbg.py --llvm-mc path/to/llvm-mc \
     serve --load prog.elf --sp 80720000 --listen 5555
 lldb prog.elf -o 'gdb-remote 5555'
 ```
@@ -49,11 +50,21 @@ controller port, and the HAL link to the PC with it.
   the stub patches those two stores (`0x8078a6d2`, `0x807917c0`, BIOS
   1.3.52) to store its own vector instead.
 - **Breakpoints.** The PC plants a trap over the packet and keeps the
-  original. `st_s #1,intsrc` (4 bytes, `--trap intsrc`) raises the
-  exception interrupt directly and works. The `breakpoint` instruction
-  (2 bytes, with its `excephalten` bit cleared) kills MPE3 on the N501; it
-  is the default only because it is the smaller patch, so pass
-  `--trap intsrc`.
+  original. The trap (`--trap loop`, the default) is a branch to itself,
+  `bra .,nop` (`92 20 b8 00`): the program waits there, and the next
+  interrupt (video, timer) finds `rzi1` at a branch to itself while the
+  program runs, so the vector stops it there instead of passing the
+  interrupt on. The interrupt stays pending and reaches the BIOS as soon
+  as the stub runs. The stop is a few milliseconds late and exactly at the
+  trap. A program's own `for (;;);` is the same branch, so a program idling
+  in one stops there too.
+  - `st_s #1,intsrc` (`--trap intsrc`, nuonstub 1) raises the exception
+    interrupt directly, but the packet after it runs before the interrupt
+    is taken: harmless when the trap's packet is 6 bytes or more (the
+    `nop` filler runs), wrong on a 4-byte packet, where the program's next
+    packet runs first.
+  - The `breakpoint` instruction (2 bytes, with its `excephalten` bit
+    cleared) kills MPE3 on the N501.
 - **Resuming.** The stub raises the exception interrupt itself; the vector
   sees `stub_resuming`, loads the program's registers and returns into it.
 - **Stepping.** The PC decodes the packet at the pc with `llvm-mc`, plants
@@ -80,22 +91,35 @@ controller port, and the HAL link to the PC with it.
   not diagnose this yet.
 - `push r0,cc,rzi1,rz` stores the four words in operand order: after a
   further `push v1`, the pushed `rzi1` is at `sp+24`.
-- The exception interrupt arrives with `rzi1` at the packet after
-  `st_s #1,intsrc`.
+- A store to `intsrc` takes effect a packet late: the packet after
+  `st_s #1,intsrc` runs, and the interrupt arrives with `rzi1` at the one
+  after that.
+- A real fault with its `excephalten` bit cleared (the port conflict
+  above, `excepsrc` 0x10) reaches the vector as the exception interrupt,
+  with `rzi1` at the packet after the fault, and resumes normally. The
+  BIOS sets every halt bit but the breakpoint's, so faults halt MPE3
+  unless a bit is cleared.
 
 ## Not done yet
 
 - **`breakpoint`.** Find out whether it halts MPE3 whatever `excephalten`
-  says, or loops. The stub's `X` test (a real port-conflict exception with
-  its halt bit cleared) tells whether any hardware exception reaches the
-  vector; so far only `st_s #1,intsrc` has.
+  says, or loops. Other exceptions reach the vector (the `X` test), so it
+  is this instruction alone. Loop traps make it unnecessary.
+- **Catching faults.** Clear more `excephalten` bits while the program
+  runs, so a crash stops in the debugger instead of halting MPE3.
 - **Break-in.** Nothing stops a running program from the PC yet; after
   `continue` or `detach` the stub answers again only when the program hits
-  a trap.
+  a trap. The vector already sees every interrupt while the program runs,
+  so it could also stop it when the PC asks. End an LLDB session with
+  `kill` rather than `detach` to keep the program stopped and the stub
+  reachable.
+- **Replacing the stub.** A new stub, linked elsewhere (`0x80610000`),
+  can be written through the running one over the HAL link (13 KB in
+  22 s) and started as if it were the program; its `install()` accepts
+  the BIOS stores the old stub patched. That has been done by hand; a
+  `nuondbg.py` command for it would save the 5-minute tty load and a
+  reboot each time the stub changes.
 - Breakpoints in delay slots, and stepping through `rti`.
-- After a run of steps, the first continue once stopped at the packet
-  after the program's own (disabled) trap point: a temporary trap left
-  behind, to be checked.
 - Programs loaded from COFF (SDK) files: relink their objects with clang
   `-Wl,--elf` for now.
 

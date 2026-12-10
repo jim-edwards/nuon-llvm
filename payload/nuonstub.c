@@ -9,7 +9,10 @@
  * Every other interrupt goes on to the BIOS's own handler. To resume, the
  * stub raises the exception interrupt itself (st_s #1,intsrc), and the
  * handler loads the program's registers and returns into it. The PC side
- * plants either `breakpoint` or that store as a breakpoint.
+ * plants `breakpoint`, that store, or a loop trap as a breakpoint: a branch
+ * to itself, which the vector recognises at rzi1 on the next interrupt
+ * while the program runs. The store lets one more packet run before the
+ * interrupt; the loop stops exactly at the trap.
  *
  * The PC side (host/nuondbg.py) talks to it over the HAL link in messages:
  * a command byte, a 16-bit length (big-endian) and the payload. A 0 byte
@@ -28,6 +31,7 @@
  *   W [mode]      -> T or R hits            raise the exception interrupt in the stub (a test)
  *   B [mode]      -> T or R hits            execute a breakpoint in the stub (a test)
  *   X [mode]      -> T or R hits            cause a mem-write port conflict (a test)
+ *   L             -> T, then after c: R     run into a loop trap in the stub (a test)
  *
  * Registers, as 32-bit words: r0-r31, pc, cc, rc0, rc1, rx, ry, ru, rv,
  * rz, rzi1, rzi2, xyctl, uvctl, xyrange, uvrange, acshift, svshift (the
@@ -41,7 +45,7 @@
 #include <nuon/cache.h>
 #include "hallink.h"
 
-#define STUB_VERSION "nuonstub 1"
+#define STUB_VERSION "nuonstub 2"
 #define NREGS   49
 #define REG_PC  32
 #define MAX_MSG 600     /* longest message from the PC */
@@ -51,6 +55,7 @@
 unsigned long stub_ctx[NREGS + 3] __attribute__((aligned(16)));
 unsigned long stub_excep;       /* excepsrc when the program stopped */
 unsigned long stub_resuming;    /* set: the next exception is the stub resuming */
+unsigned long stub_armed;       /* set: the program runs, loop traps stop it */
 unsigned long stub_orig_vec;    /* the BIOS's level-1 handler */
 unsigned long stub_test;        /* tests: go back after 1 nothing, 2 saving r1-r31,
                                    3 and reading control registers, 4 a full
@@ -95,7 +100,41 @@ __asm__(
 "	nop\n"
 "	btst	#0,r0\n"
 "	bra	ne,`exception,nop\n"
-/* not an exception: on to the BIOS, everything as it was */
+/* Not an exception. While the program runs, a loop trap (a branch to
+   itself, 92 20 b8 00) stops it here: the next interrupt finds rzi1 at
+   the trap. The interrupt itself stays pending, and reaches the BIOS as
+   soon as the stub runs. */
+"	mv_s	#_stub_armed,r0\n"
+"	ld_s	(r0),r0\n"
+"	nop\n"
+"	cmp	#0,r0\n"
+"	bra	eq,`tobios,nop\n"
+"	push	v1\n"
+"	ld_s	rzi1,r4\n"
+"	nop\n"
+"	copy	r4,r5\n"
+"	bits	#7,>>#24,r5\n"
+"	cmp	#$80,r5\n"
+"	bra	ne,`notloop,nop\n"
+"	ld_w	(r4),r5\n"
+"	nop\n"
+"	nop\n"
+"	add	#2,r4\n"
+"	ld_w	(r4),r6\n"
+"	nop\n"
+"	nop\n"
+"	cmp	#$92200000,r5\n"
+"	bra	ne,`notloop,nop\n"
+"	cmp	#$b8000000,r6\n"
+"	bra	ne,`notloop,nop\n"
+"	pop	v1\n"
+"	nop\n"
+"	bra	`stop,nop\n"
+"`notloop:\n"
+"	pop	v1\n"
+"	nop\n"
+/* on to the BIOS, everything as it was */
+"`tobios:\n"
 "	mv_s	#_stub_orig_vec,r0\n"
 "	ld_s	(r0),r0\n"
 "	nop\n"
@@ -180,6 +219,7 @@ __asm__(
 "	bra	eq,`quick,nop\n"
 /* The program stopped. As the BIOS's handlers do, wait until no cached
    write or main bus DMA is under way before touching cached memory. */
+"`stop:\n"
 "`cwait:\n"
 "	ld_s	dcachectl,r0\n"
 "	nop\n"
@@ -560,6 +600,7 @@ static void trap_failed(const char *what)
     while (_VidSync(-1) - start < 60)
         ;
     stub_resuming = 0;
+    stub_armed = 0;
     __asm__ volatile ("st_s #$1fff,excepclr\n\tst_s #1,intclr");
     send_msg('E', what, 0);
     tty_puts("nuonstub: ");
@@ -571,6 +612,7 @@ static void resume(void)
 {
     caches_sync();
     started = 1;
+    stub_armed = 1;
     stub_resuming = 1;
     __asm__ volatile ("st_s #1,intsrc\n\tnop\n\tnop\n\tnop");
     trap_failed("resume did not happen");
@@ -592,6 +634,14 @@ static void self_stop(int how, int mode)
     stub_test = mode;
     if (how == 'B') {
         __asm__ volatile ("breakpoint\n\tnop\n\tnop");
+    } else if (how == 'L') {
+        /* a loop trap: the next interrupt stops here (T, always a full
+           stop); the PC moves the pc past the branch and continues */
+        stub_test = 0;
+        stub_armed = 1;
+        __asm__ volatile ("bra .,nop\n\tnop" : : : "memory");
+        stub_armed = 0;
+        mode = 1;
     } else if (how == 'X') {
         /* a real exception: a load, then a move into the register file in
            the next packet (a mem-write port conflict), with its halt bit
@@ -692,6 +742,7 @@ static void command(int cmd, const unsigned char *p, int n)
     case 'W':
     case 'B':
     case 'X':
+    case 'L':
         if (vector_ok)
             self_stop(cmd, n > 0 ? p[0] : 0);
         else
@@ -755,6 +806,7 @@ static void serve(void)
 /* The vector returns here when the program stops, on the stub's stack. */
 void stub_stopped(void)
 {
+    stub_armed = 0;
     send_stop();
     serve();
 }
@@ -768,13 +820,16 @@ static int install(void)
     unsigned long v;
     int i, k;
 
+    /* The BIOS's store, or an earlier stub's (the address, in bytes 2, 3
+       and 7, differs): a new stub can take over from a running one. */
     for (i = 0; i < 2; i++)
         for (k = 0; k < 8; k++)
-            if (((volatile unsigned char *)bios_restores[i])[k] != bios_restore_insn[k])
+            if (k != 2 && k != 3 && k != 7 &&
+                ((volatile unsigned char *)bios_restores[i])[k] != bios_restore_insn[k])
                 return 0;
     __asm__ volatile ("st_s #8,intctl");         /* imaskSw1 while they change */
-    LD_CTRL(intvec1, v);
-    stub_orig_vec = v == (unsigned long)stub_vec ? BIOS_DISPATCHER : v;
+    /* intvec1 may hold an earlier stub's vector: go to the BIOS directly */
+    stub_orig_vec = BIOS_DISPATCHER;
     for (i = 0; i < 2; i++) {
         insn = (volatile unsigned char *)bios_restores[i];
         for (k = 0; k < 8; k++)
@@ -800,6 +855,7 @@ long lb_entry(long tty, long arg)
     tty_fd = tty;
     started = 0;
     stub_resuming = 0;
+    stub_armed = 0;
     stub_excep = 0;
     stub_skips = 0;
     stub_test = 0;

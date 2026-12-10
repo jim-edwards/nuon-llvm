@@ -51,6 +51,8 @@ BLOCK = 256          # bytes per W command; the monitor takes up to 288
 SLOT = 0x10000       # the load area is used in slots of this size
 DEFAULT_AREA = (0x80600000, 0x80000)   # when the BIOS gave the monitor none
 TIMEOUT = 60.0       # the tty receives about 60 bytes a second
+WRITE_TIMEOUT = 30.0 # a W block takes about 7 s
+WRITE_TRIES = 3
 
 
 def crc16(data):
@@ -153,8 +155,20 @@ def write(link, addr, data):
         block = data[off:off + BLOCK]
         a = addr + off
         b64 = base64.b64encode(block).decode().rstrip("=")
-        link.send("W %08x %s %04x" % (a, b64, crc16(block)))
-        reply = link.expect("OK ")
+        # A byte lost on the tty loses the block or its answer, now and
+        # then; writing a block twice does no harm, so send it again.
+        for attempt in range(WRITE_TRIES):
+            link.send("\x18W %08x %s %04x" % (a, b64, crc16(block)))
+            try:
+                reply = link.expect("OK ", timeout=WRITE_TIMEOUT)
+                # a late answer to an earlier try of the block before
+                while int(reply.split()[1], 16) < a:
+                    reply = link.expect("OK ", timeout=WRITE_TIMEOUT)
+                break
+            except SystemExit as e:
+                if attempt == WRITE_TRIES - 1:
+                    raise
+                print("\n  %08x: %s; sending it again" % (a, e), file=sys.stderr, flush=True)
         if int(reply.split()[1], 16) != a:
             raise SystemExit("monitor acknowledged the wrong block: " + reply)
         print("\r  %08x  %d of %d bytes" % (a, off + len(block), len(data)), end="",

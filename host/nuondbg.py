@@ -18,8 +18,11 @@ Start the stub first: with linkboot on the player,
 entry point first. The stub has no break-in yet: a running program stops
 only at a breakpoint.
 
-Breakpoints replace the whole instruction packet with `breakpoint` and
-`nop`s, so nothing of the old packet runs. The stub has no single step:
+Breakpoints replace the whole instruction packet with a trap and `nop`s,
+so nothing of the old packet runs. The default trap (`--trap loop`) is a
+branch to itself, which the stub finds at the next interrupt: the program
+stops exactly at the breakpoint. It needs nuonstub 2; `--trap intsrc`
+works with nuonstub 1 but lets the next packet run first. The stub has no single step:
 the bridge decodes the packet at the pc with nuon-llvm's llvm-mc and puts
 temporary breakpoints where it can go next. A branch steps together with
 its two delay slots.
@@ -46,11 +49,14 @@ REG_PC, REG_CC, REG_RZ, REG_SP = 32, 33, 40, 31
 REG_NAMES = (["r%d" % i for i in range(32)] +
              ["pc", "cc", "rc0", "rc1", "rx", "ry", "ru", "rv", "rz", "rzi1", "rzi2",
               "xyctl", "uvctl", "xyrange", "uvrange", "acshift", "svshift"])
-# What a breakpoint plants: the breakpoint instruction, or a store that
+# What a breakpoint plants: the breakpoint instruction; a store that
 # raises the exception interrupt (st_s #1,intsrc), which also works if
-# breakpoint halts the MPE whatever excephalten says. The store is 4 bytes,
-# so on a 2-byte packet it covers the start of the next one too.
-TRAPS = {"breakpoint": b"\x83\x00", "intsrc": b"\x95\xa1\xbe\x00"}
+# breakpoint halts the MPE whatever excephalten says, but lets the next
+# packet run first; or a branch to itself (bra .,nop), which the stub (2 and
+# later) finds at the next interrupt, stopped exactly at the trap. The
+# store and the branch are 4 bytes, so on a 2-byte packet they cover the
+# start of the next one too.
+TRAPS = {"breakpoint": b"\x83\x00", "intsrc": b"\x95\xa1\xbe\x00", "loop": b"\x92\x20\xb8\x00"}
 NOP = b"\x81\x00"
 STUB_AREA = (0x80740000, 0x80750000)
 READ_MAX = 512
@@ -239,6 +245,7 @@ class Target:
         self.stub = stub
         self.disasm = disasm
         self.trap = TRAPS[trap]
+        self.exact = trap == "loop"     # the stop is at the trap itself
         self.breakpoints = {}     # address -> original bytes under the patch
         self.regs = None
         self.signal = 0
@@ -288,7 +295,10 @@ class Target:
 
     def fix_pc(self):
         """At a breakpoint the stub reports the address after its first
-        halfword (or later in the packet): report the breakpoint's."""
+        halfword (or later in the packet): report the breakpoint's. A loop
+        trap stops at its own address already."""
+        if self.exact:
+            return
         pc = self.regs[REG_PC]
         for bp, orig in self.breakpoints.items():
             if bp < pc <= bp + len(orig):
@@ -592,8 +602,8 @@ def main():
     sub.add_parser("version")
     sub.add_parser("regs")
     p = sub.add_parser("read"); p.add_argument("addr"); p.add_argument("len")
-    ap.add_argument("--trap", choices=sorted(TRAPS), default="breakpoint",
-                    help="what a breakpoint plants (default: breakpoint)")
+    ap.add_argument("--trap", choices=sorted(TRAPS), default="loop",
+                    help="what a breakpoint plants (default: loop)")
     p = sub.add_parser("serve")
     p.add_argument("--load", help="an ELF program to load first")
     p.add_argument("--sp", help="initial r31 (hex), for code without crt0")
@@ -607,7 +617,8 @@ def main():
     # quiet for longer than the stub waits before it drops a message cut
     # short (half a second), so the first command starts afresh
     stub.drain(0.7)
-    print(stub.version(), file=sys.stderr)
+    version = stub.version()
+    print(version, file=sys.stderr)
     if args.cmd == "version":
         return 0
     if args.cmd == "regs":
@@ -623,6 +634,8 @@ def main():
         for off in range(0, len(data), 16):
             print("%08x  %s" % (addr + off, data[off:off + 16].hex(" ")))
         return 0
+    if args.trap == "loop" and version == "nuonstub 1":
+        raise SystemExit("nuonstub 1 has no loop traps: load a newer stub, or give --trap intsrc")
     target = Target(stub, Disassembler(find_llvm_mc(args.llvm_mc)), args.trap)
     target.refresh()
     if args.load:
