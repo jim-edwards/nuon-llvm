@@ -1,22 +1,70 @@
 # A debugger over the controller port
 
-`nuonstub` is a debug stub for programs on a real NUON player, loaded over
-the controller-port link by `linkboot`. `host/nuondbg.py` talks to it and
-serves the GDB Remote Serial Protocol, so LLDB from nuon-llvm debugs the
-program at source level.
+`nuonstub` is a debug stub for programs on a real NUON player.
+`host/nuondbg.py` talks to it over the controller-port link and serves the
+GDB Remote Serial Protocol, so LLDB from nuon-llvm debugs the program at
+source level.
 
-**Status (2026-12-10, Samsung N501):** working. LLDB set a breakpoint by
-function name, stopped there with the source line, showed the backtrace and
-registers, stepped an instruction, continued to the next hit and read
-memory, all on the player; Ctrl-C stopped the running program. Breakpoints
-are loop traps (below): the program stops exactly at the breakpoint, and
-stepping goes packet by packet, through returns and 4-byte packets. The
-`breakpoint` instruction does not work.
+**Status (2026-12-10, Samsung N501):** working. LLDB set breakpoints,
+stopped with the source line, showed backtraces and registers, stepped,
+continued and read memory, all on the player; Ctrl-C stops the running
+program, and a fault (a bad address, a register file conflict) stops it in
+the debugger instead of halting MPE3. Breakpoints are loop traps (below):
+exact, and stepping goes packet by packet. The `breakpoint` instruction
+does not work. An SDK program (the mml2d `life` sample) ran and was
+debugged under the monitor; the debug monitor disc itself has run in
+Nuance, not yet from a CD-R.
 
-## Running it
+## The debug monitor disc
 
-Boot `linkboot` (see the README), then load the stub into the 64 KB at
-`0x80740000` (about 13 KB, 5 minutes over the tty):
+The usual way in: a CD-R that carries the program to debug.
+
+```sh
+make -C disc PROG=nuonmon                     # the monitor (VM Labs SDK and nuon-llvm)
+VMLABS=path/to/nuon-sdk/vmlabs python3 host/mkdebugdisc.py prog.cof \
+    --data path/to/the/program/disc --iso debug.iso
+```
+
+`prog.cof` is the program as linked (or its `cd_app.cof`, or the
+`NUON.CD` it came in); `--data` copies the files that go next to
+`NUON.CD` on its own disc. Burn `debug.iso` at 8x. On the player the
+monitor shows the program's name and waits:
+
+- **A or START** on a controller runs the program as it is, as if it were
+  on its own disc.
+- **The debugger:** with the nuonlink adapter in controller port 1,
+
+  ```sh
+  python3 host/nuondbg.py --llvm-mc path/to/llvm-mc serve --disc
+  lldb prog.elf -o 'gdb-remote 5555'
+  ```
+
+  The monitor loads the program from its copy (half a second for a
+  330 KB program) and stops at its entry point. `--update newer.elf`
+  then sends only the 1 KB blocks of a newer build that differ, so a
+  small change does not need a new disc. Build with `-g` and link a
+  second time with `-Wl,--elf` for LLDB (same layout); for a program built
+  by `mgcc`, link its objects with clang `-Wl,--elf` for its symbols (LLDB
+  then sets breakpoints by address: `mgcc`'s labels are not typed as
+  functions).
+
+What the monitor is (`payload/monitor.h`): the disc's `cd_app.cof` is the
+boot part (`disc/src/nuonmon.c`, VM Labs SDK), with the program added by
+`mkdebugdisc.py` as a section at `0x80200000` (up to 5.25 MB). The boot
+part copies the resident part (`nuonstub`, built with clang and embedded
+by `host/elf2c.py`) to the top 64 KB of SDRAM, which it reserves from the
+BIOS's allocator so the program never gets it (MPE3 runs code from SDRAM),
+and the program's file to SDRAM; then it gives back its own screen memory
+and calls the resident part. That loads the COFF file as the BIOS does
+(checked before anything is overwritten: main memory only, no MPE local
+memory sections yet) and either jumps to the entry point or installs the
+stub with the program stopped there.
+
+## Loading the stub with linkboot
+
+For working on the stub itself: boot `linkboot` (see the README), then load
+the stub into the 64 KB at `0x80740000` (about 13 KB, 5 minutes over the
+tty):
 
 ```sh
 VMLABS=path/to/nuon-sdk/vmlabs python3 host/linkboot.py --clang path/to/clang \
@@ -35,6 +83,12 @@ lldb prog.elf -o 'gdb-remote 5555'
 
 `--sp` sets r31 for code without a `crt0`. `nuondbg.py version`, `regs`
 and `read ADDR LEN` are quick checks without LLDB.
+
+A running stub can be replaced without a reboot: link the new one at a
+free address (`0x407B0000` and below in SDRAM have been used), write it
+through the running stub, and resume into its `lb_entry` (`r0` the old
+stub's `tty_fd`, `r1` 1); its `install()` accepts the stores the old stub
+patched. About 30 s for 20 KB.
 
 ## How it works
 

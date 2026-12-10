@@ -51,7 +51,7 @@
 #include "hallink.h"
 #include "monitor.h"
 
-#define STUB_VERSION "nuonstub 6"
+#define STUB_VERSION "nuonstub 11"
 #define NREGS   49
 #define REG_PC  32
 #define MAX_MSG 600     /* longest message from the PC */
@@ -644,11 +644,12 @@ static void caches_sync(void)
    callback. The first bytes from the PC set stub_break, and the vector
    stops the program. */
 static volatile int poll_on, poll_busy;
-static unsigned char poll_st[4] __attribute__((aligned(16)));
+static unsigned char poll_st[HL_LINE] HL_BUF;
 
 static void poll_done(long status, long ctx)
 {
     (void)ctx;
+    hl_in_sync(poll_st, 2);
     if (status == 0 && poll_st[0] >= 2)
         stub_break = 1;
     if (poll_on && !stub_break &&
@@ -662,6 +663,7 @@ static void poll_start(void)
     stub_break = 0;
     poll_on = 1;
     poll_busy = 1;
+    hl_in_sync(poll_st, 2);
     if (HAL_READ(HL_STATUS, poll_st, 2, 0, 0, hl_id, hl_port, poll_done, 0) != 1)
         poll_busy = 0;
 }
@@ -984,18 +986,21 @@ static void command(int cmd, const unsigned char *p, int n)
     case 'Q': {
         /* a test: one HAL read of p[1] bytes (up to 64) from register p[0]
            of the serial device: the HAL's status, then the bytes */
-        static unsigned char q[80] __attribute__((aligned(16)));
+        static unsigned char q[128] HL_BUF;
         long rc;
         if (n < 2 || p[1] == 0 || p[1] > 64)
             break;
         for (i = 0; i < 80; i++)
             q[i] = 0xEE;
         hl_done_flag = 0;
+        hl_out_sync(q, sizeof q);
+        hl_in_sync(q, sizeof q);
         rc = HAL_READ(p[0], q, p[1], 0, 0, hl_id, hl_port, hl_on_done, 0);
         if (rc == 1)
             rc = hl_wait_done();
         else
             rc = -200 + rc;
+        hl_in_sync(q, sizeof q);
         put32(reply, (unsigned long)rc);
         for (i = 0; i < p[1] + 4; i++)
             reply[4 + i] = q[i];
