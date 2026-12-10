@@ -42,6 +42,49 @@ payload/hello.o` loaded 105 bytes in 3.0 s (about 35 bytes a second),
 read them back, called the code, which printed on the tty and returned its
 argument + 1. A second run in the next slot worked the same way.
 
+Loading speed: 7348 bytes in 14.2 s, about 500 bytes a second (the
+105-byte payload above took 3 s because of the per-command overhead).
+
+## The HAL link (2026-12-09)
+
+`payload/hlecho.c` is the first transport faster than the tty. It calls the
+BIOS HAL's controller port routines directly (N501 HAL 1.3.52, through the
+HAL call table):
+
+| Routine | Address | Arguments |
+|---|---|---|
+| read | `0x80006248` | `reg, buf, count, 0, 0, id, port, done, ctx` |
+| write_multi | `0x80006250` | `buf, reg, count, 0, 0, id, port, done, ctx` |
+| write | `0x80006258` | `byte, reg, 1, 0, 0, id, port, done, ctx` |
+
+Each returns 1 when the transfer is queued and calls `done(status, ctx)`
+when it is over: 0 is success, -2 a CRC error. The HAL does not retry, so
+every transfer is made safe to repeat. The adapter (joypad-os `nuonlink`)
+answers these registers of the serial device:
+
+| Register | | |
+|---|---|---|
+| `0x40` | read 2 | bytes waiting from the PC (up to 255), sequence of the last commit |
+| `0x42` | write | a sequence byte, then bytes for the PC; a repeated sequence is dropped (0 always passes: a new start) |
+| `0x43` | write 1 | `seq << 5 \| pairs`: consume `2 * pairs` bytes, once per sequence |
+| `0x50`-`0x5F` | read 2 | the waiting bytes at `2 * (reg - 0x50)`, without consuming them |
+
+The payload peeks up to 32 bytes (all peeks queued at once), commits them,
+checks the commit through the status register, and writes them back. The
+PC side is the adapter's "Nuon debug link" port.
+
+```sh
+python3 host/linkboot.py --clang path/to/clang run hlecho.o 1 &
+python3 host/hltest.py --bytes 4000
+```
+
+On the N501: 4000 bytes echoed exactly in 1.6-1.7 s, about 2.4 KB/s each
+way, 2508 HAL transfers and no retries, three runs in a row. The adapter
+must not take its own answers for commands: the reader hears them on DATA,
+and before the adapter restarted its reader after each answer, such frames
+were taken for UART and link writes (a stray tty byte, link bytes lost, and
+tty loading at 40 bytes a second).
+
 ## Protocol (LB1)
 
 Lines end with CR or LF; replies end with CR LF. Numbers are hex. Data is

@@ -14,12 +14,20 @@ everything after it load over the link instead of from a new disc. It works
 on the N501: a payload sent from the PC was loaded, read back, called, and
 printed over the tty (105 bytes in 3 s). See `docs/linkboot.md`.
 
+The HAL link is the faster transport: a payload (`payload/hlecho.c`) calls
+the BIOS HAL's controller port routines directly and talks to registers of
+the adapter's own. On the N501 it echoes 4000 bytes exactly at about
+2.4 KB/s each way, with no retries; the tty manages about 500 bytes a
+second. The debug stub comes next, on top of it.
+
 - `disc/` — `linkboot`, the boot monitor disc, and `linktest`
   (`PROG=linktest`), which checks the BIOS serial port (`/dev/tty0`) on
   controller port 1.
 - `host/` — PC tools: `linkboot.py` loads and calls code through the
-  monitor; `nuonlink_ports.py` finds the adapter's USB ports.
-- `payload/` — code for the monitor to load (`hello.c`).
+  monitor; `hltest.py` tests the HAL link; `nuonlink_ports.py` finds the
+  adapter's USB ports.
+- `payload/` — code for the monitor to load (`hello.c`, and `hlecho.c`,
+  the HAL link echo).
 - `docs/linkboot.md` — the monitor and its protocol.
 - `docs/bios-tty.md` — how the BIOS serial port works (from the N501
   firmware).
@@ -73,8 +81,9 @@ VMLABS=path/to/nuon-sdk/vmlabs python3 host/linkboot.py --clang path/to/nuon-llv
 ```
 
 Build payloads with `clang --target=nuon -O2 -c`; `linkboot.py` links them
-at the monitor's load area. Loading runs at about 40 bytes a second, so a
-payload should be a small loader for a faster transport.
+at the monitor's load area. Loading runs at about 500 bytes a second (a
+7 KB payload in 14 s), so a payload should be a small loader for a faster
+transport.
 
 ## First hardware run (linktest)
 
