@@ -1,109 +1,109 @@
 # A debugger over the controller port
 
-Can a "Debug CD" give us a gdb-style debugger for programs on a real NUON,
-over the controller-port link? Yes. This is the design and the plan.
+`nuonstub` is a debug stub for programs on a real NUON player, loaded over
+the controller-port link by `linkboot`. `host/nuondbg.py` talks to it and
+serves the GDB Remote Serial Protocol, so LLDB from nuon-llvm debugs the
+program at source level.
 
-## What the hardware gives us
+**Status (2026-12-10, Samsung N501):** working. LLDB set a breakpoint by
+function name, stopped there with the source line, showed the backtrace and
+registers, stepped an instruction, continued to the next hit, read memory
+and detached, all on the player. Breakpoints use the software trap
+(`--trap intsrc`, below); the `breakpoint` instruction does not work yet.
 
-Every MPE can be controlled from another MPE:
+## Running it
 
-- `mpectl` has go/stop and single-step bits, and enables for data-address
-  read and write breakpoints.
-- There is a 16-bit `breakpoint` instruction, and `excephalten` picks which
-  exceptions halt the MPE instead of trapping.
-- An MPE's control registers and register file are memory-mapped in its
-  control space (`0x20500000`): `pcexec`, `rz`, `rc0`, `cc` and so on, and
-  r0 to r31 at `+0x300` in steps of 16. Another MPE reaches them, and the
-  local RAMs, with Other Bus DMA. The nuon-probe monitor already reads
-  memory, starts code and stops MPEs this way.
+Boot `linkboot` (see the README), then load the stub into the 64 KB at
+`0x80740000` (about 13 KB, 5 minutes over the tty):
 
-VM Labs' own debug stub did the same from a PowerPC debug card: "it may
-download a small piece of code to an MPE to facilitate some debugging
-function" (SDK `DebugStubInfo.html`).
-
-## Shape
-
-```
- PC                                   NUON player
- ┌────────────┐  USB   ┌─────────┐ port 1  ┌──────────────────────────────┐
- │ debugger   │◄──────►│ nuonlink│◄───────►│ MPE3: BIOS + your program    │
- │ (CLI, gdb  │ 3 CDC  │ adapter │Polyface │ stub MPE: debug stub          │
- │  RSP, lldb)│        └─────────┘         └──────────────────────────────┘
- └────────────┘
+```sh
+VMLABS=path/to/nuon-sdk/vmlabs python3 host/linkboot.py --clang path/to/clang \
+    --area 80740000:10000 run nuonstub.o 1      # 1: the serial port's device ID
 ```
 
-- **Debug CD.** Boots like any disc. It reserves one MPE for the stub
-  (`_MPEAllocSpecific`, so programs cannot take it), starts the stub
-  there, and waits.
-- **Stub** (on its own MPE, a few KB in local RAM). Halts, starts and
-  single-steps MPE3; reads and writes registers, memory and other MPEs;
-  plants breakpoints; loads programs.
-- **Program loading.** The stub halts MPE3, writes the program's sections
-  over DMA, sets `pcexec` and the stack as `crt0` expects, clears MPE3's
-  caches and starts it. The BIOS stays where it is, as it would after
-  `_LoadGame`. This is what `mload` did on a dev kit.
-- **Two transports, by state:**
-  - *Target running:* the BIOS owns the controller port. The program's
-    stdout goes to `/dev/tty0`. To break in, the PC sends a break byte on
-    the tty; the stub watches the tty driver's receive buffer in system
-    RAM and halts MPE3 when it changes.
-  - *Target halted:* the BIOS is frozen with it, so the stub drives the
-    controller hardware itself (Communication Bus to miscellaneous IO, as
-    the probe monitor does) with the adapter's raw link: `A=0xE8` reads
-    fetch words from the PC, `A=0xE9` writes send 16 bits back. On resume
-    the stub hands the port back.
-- **PC side.** A bridge on the adapter's USB ports that speaks the GDB
-  Remote Serial Protocol on a TCP port, plus a small CLI of its own.
+`linkboot.py` prints `nuonstub: waiting for the debugger on the HAL link`.
+Then serve a program to LLDB (build it with `-g` and link it with
+`-Wl,--elf`, outside `0x80740000`-`0x8074ffff`):
 
-## Which debugger
+```sh
+python3 host/nuondbg.py --trap intsrc --llvm-mc path/to/llvm-mc \
+    serve --load prog.elf --sp 80720000 --listen 5555
+lldb prog.elf -o 'gdb-remote 5555'
+```
 
-- **Own CLI first** (`nuondbg load/run/stop/cont/regs/x/bp/step`): COFF
-  symbols from the SDK's `vmnm` and disassembly from nuon-llvm's
-  `llvm-objdump` are enough for assembly-level debugging.
-- **LLDB from nuon-llvm next.** nuon-llvm already has the NUON
-  disassembler, clang emits DWARF and lld writes ELF. LLDB needs the NUON
-  triple, register definitions (which the stub can send as `target.xml`)
-  and an ABI plugin for unwinding (stack in r31, return address in rz).
-  Breakpoints are planted by the stub (`Z0` packets). That gives
-  source-level debugging of nuon-llvm programs; SDK COFF programs get
-  symbols through `nuon-cof2elf`.
-- **GDB** would need a full NUON port (BFD, opcodes, gdbarch): the most
-  work of the three, for the same result as LLDB.
+`--sp` sets r31 for code without a `crt0`. `nuondbg.py version`, `regs`
+and `read ADDR LEN` are quick checks without LLDB.
 
-## Speed
+## How it works
 
-One Polyface transaction moves 32 bits to the player (`0xE8` answer) or 16
-bits from it (`0xE9`), in about 100 bus clocks. At the 100 kHz the probe
-monitor uses that is about 4 KB/s down and 2 KB/s up: a 200 KB program
-loads in under a minute. Faster bus clocks (the stub sets the rate) and
-multi-word transfers, once their wire format is known, raise that.
+The stub shares MPE3 with the BIOS and the program. The BIOS has to keep
+running while the program is stopped, because its HAL drives the
+controller port, and the HAL link to the PC with it.
 
-## Plan
+- **Stopping.** The stub takes the level-1 interrupt vector (`intvec1`).
+  An exception interrupt (`intsrc` bit 0) saves the program's registers
+  and returns into the stub at base level, on the stub's own stack. Every
+  other interrupt goes on to the BIOS's dispatcher (`0x8078c3e0`). Two BIOS
+  handlers (systimer0's and the one at `0x8078a630`) point `intvec1`
+  elsewhere while they run and then store the dispatcher's address back;
+  the stub patches those two stores (`0x8078a6d2`, `0x807917c0`, BIOS
+  1.3.52) to store its own vector instead.
+- **Breakpoints.** The PC plants a trap over the packet and keeps the
+  original. `st_s #1,intsrc` (4 bytes, `--trap intsrc`) raises the
+  exception interrupt directly and works. The `breakpoint` instruction
+  (2 bytes, with its `excephalten` bit cleared) kills MPE3 on the N501; it
+  is the default only because it is the smaller patch, so pass
+  `--trap intsrc`.
+- **Resuming.** The stub raises the exception interrupt itself; the vector
+  sees `stub_resuming`, loads the program's registers and returns into it.
+- **Stepping.** The PC decodes the packet at the pc with `llvm-mc`, plants
+  temporary traps on every way out of it (both delay slots of a branch),
+  resumes, and removes them at the stop.
+- **Caches.** After writing code the stub flushes the data cache and zeroes
+  the instruction cache tags (`0x20480000`, 512 bytes on MPE3).
+- **Transport.** The HAL link (`payload/hallink.h`, `docs/linkboot.md`):
+  messages of a command byte, a 16-bit big-endian length and the payload;
+  a 0 byte between messages is padding. The command list is at the top of
+  `payload/nuonstub.c`. Bytes that are not the PC's (once, probably a
+  serial port probe after the adapter reconnected) used to hold up every
+  message after them; the stub now drops a message that stalls for half a
+  second or announces more than 600 bytes, and `nuondbg.py` starts with
+  0.7 s of quiet.
 
-1. **Bring-up (now).** The `nuonlink` adapter firmware and the `linktest`
-   disc: does the BIOS take the adapter as `/dev/tty0`, and what do
-   multi-byte transfers and the 33rd bit look like on the wire.
-2. **Debug CD 1: load and run.** Stub on its own MPE; raw link; load a
-   COFF over the link and run it; stop, continue, registers, memory;
-   program output on the tty. PC side: `nuondbg` CLI.
-3. **Breakpoints and stepping.** `breakpoint` instructions in SDRAM code
-   (with an instruction-cache invalidate) and in local RAM; data
-   breakpoints; single step; symbols and disassembly in the CLI.
-4. **Source level.** GDB RSP server in the bridge; LLDB with the NUON
-   triple from nuon-llvm.
-5. **Emulator.** The same adapter protocol and controller hardware in
-   Nuance (and later MAME), so the stub and the CLI can be developed and
-   tested without burning discs.
+## Hardware facts learned on the way
 
-## Open questions
+- **Packet restriction 1 is enforced.** A load (`ld_s`, `ld_v`, `pop`)
+  followed in the very next packet by a move into the register file
+  through the memory unit (`mv_s`, `mv_v`, a move immediate) is a register
+  file write-port conflict (`excepsrc` bit 4), and the MPE halts. The
+  stub's vector has a `nop` after every load. The nuon-llvm assembler does
+  not diagnose this yet.
+- `push r0,cc,rzi1,rz` stores the four words in operand order: after a
+  further `push v1`, the pushed `rzi1` is at `sp+24`.
+- The exception interrupt arrives with `rzi1` at the packet after
+  `st_s #1,intsrc`.
 
-- How the controller hardware forwards answers: when the stub drives the
-  port while MPE3 is halted, do answers go to the stub, or into MPE3's
-  receive buffer (where they would back up)? The probe monitor's reads
-  suggest IO reads answer the requester; to be checked.
-- Instruction cache invalidation of another MPE for breakpoints in SDRAM.
-- Which MPE to reserve: the BIOS and many programs use MPE0 for audio and
-  media; the stub probably takes MPE1 or MPE2, and programs that need all
-  four MPEs cannot be debugged this way.
-- The tty receive buffer address is BIOS-version specific (BIOS 1.3.52
-  here); other players need their own addresses or another break path.
+## Not done yet
+
+- **`breakpoint`.** Find out whether it halts MPE3 whatever `excephalten`
+  says, or loops. The stub's `X` test (a real port-conflict exception with
+  its halt bit cleared) tells whether any hardware exception reaches the
+  vector; so far only `st_s #1,intsrc` has.
+- **Break-in.** Nothing stops a running program from the PC yet; after
+  `continue` or `detach` the stub answers again only when the program hits
+  a trap.
+- Breakpoints in delay slots, and stepping through `rti`.
+- After a run of steps, the first continue once stopped at the packet
+  after the program's own (disabled) trap point: a temporary trap left
+  behind, to be checked.
+- Programs loaded from COFF (SDK) files: relink their objects with clang
+  `-Wl,--elf` for now.
+
+## Why this shape
+
+The first plan put the stub on an MPE of its own, halting MPE3 from there
+and driving the controller hardware itself while the BIOS was stopped.
+Sharing MPE3 is simpler: the BIOS keeps the controller port and the HAL
+link working, nothing has to take the port back on resume, and programs
+keep all four MPEs. LLDB comes from nuon-llvm (NUON triple, ABI plugin,
+disassembler); GDB would need a full port for the same result.

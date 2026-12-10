@@ -1,0 +1,818 @@
+/*
+ * nuonstub: a debug stub for programs on MPE3, loaded by linkboot.
+ *
+ * The stub shares MPE3 with the BIOS and the program it debugs. It takes
+ * the level-1 interrupt vector: the exception interrupt (a `breakpoint`
+ * instruction, with its excephalten bit cleared) saves the program's
+ * registers and returns into the stub at base level, so the BIOS keeps
+ * running (and with it the HAL link to the PC) while the program is stopped.
+ * Every other interrupt goes on to the BIOS's own handler. To resume, the
+ * stub raises the exception interrupt itself (st_s #1,intsrc), and the
+ * handler loads the program's registers and returns into it. The PC side
+ * plants either `breakpoint` or that store as a breakpoint.
+ *
+ * The PC side (host/nuondbg.py) talks to it over the HAL link in messages:
+ * a command byte, a 16-bit length (big-endian) and the payload. A 0 byte
+ * on its own is padding.
+ *
+ *   V             -> V "nuonstub 1 ..."     version
+ *   ?             -> T sig excepsrc         why the program stopped
+ *   g             -> g regs                 the program's registers
+ *   G regs        -> G                      set them
+ *   m addr len    -> m bytes                read memory (len <= 512)
+ *   M addr bytes  -> M                      write memory
+ *   I             -> I                      flush the data cache, clear the instruction cache
+ *   c             -> c, later T sig excepsrc   run the program until it stops
+ *   D             -> D words                intvec1, inten1, excephalten, excepsrc,
+ *                                           intsrc, intctl, mpectl, sp, inten2sel
+ *   W [mode]      -> T or R hits            raise the exception interrupt in the stub (a test)
+ *   B [mode]      -> T or R hits            execute a breakpoint in the stub (a test)
+ *   X [mode]      -> T or R hits            cause a mem-write port conflict (a test)
+ *
+ * Registers, as 32-bit words: r0-r31, pc, cc, rc0, rc1, rx, ry, ru, rv,
+ * rz, rzi1, rzi2, xyctl, uvctl, xyrange, uvrange, acshift, svshift (the
+ * first 49 of Nuance's GDB server). rzi1 and rzi2 are not restored.
+ *
+ *   arg: device ID (bits 7:0, default 1) and port (bits 15:8, 0 = port 1)
+ *
+ * Copyright (c) 2026 Jim Edwards. BSD-3-Clause, see LICENSE.
+ */
+#include <nuon/bios.h>
+#include <nuon/cache.h>
+#include "hallink.h"
+
+#define STUB_VERSION "nuonstub 1"
+#define NREGS   49
+#define REG_PC  32
+#define MAX_MSG 600     /* longest message from the PC */
+#define MAX_READ 512
+
+/* Shared with the vector below (C names get a leading underscore there) */
+unsigned long stub_ctx[NREGS + 3] __attribute__((aligned(16)));
+unsigned long stub_excep;       /* excepsrc when the program stopped */
+unsigned long stub_resuming;    /* set: the next exception is the stub resuming */
+unsigned long stub_orig_vec;    /* the BIOS's level-1 handler */
+unsigned long stub_test;        /* tests: go back after 1 nothing, 2 saving r1-r31,
+                                   3 and reading control registers, 4 a full
+                                   save and restore */
+unsigned long stub_hits;        /* exceptions the vector has taken */
+unsigned long stub_skips;       /* breakpoint instructions it stepped over */
+unsigned long stub_dbg[5];      /* at the last exception: rzi1, then the frame
+                                   pushed on entry (sp+16..sp+28 under v1) */
+unsigned long stub_stack[2048] __attribute__((aligned(16)));
+
+void stub_vec(void);
+void stub_stopped(void) __attribute__((noreturn));
+extern const unsigned char stub_patch[8];
+
+/* Two BIOS interrupt handlers (systimer0's, and the one at 0x8078a630)
+   point intvec1 elsewhere while they run, then store their dispatcher's
+   address back, which would undo the stub's. Their stores, in the N501
+   BIOS 1.3.52, get the stub's address instead. */
+static const unsigned long bios_restores[] = { 0x8078a6d2, 0x807917c0 };
+static const unsigned char bios_restore_insn[8] = {     /* st_s #$8078c3e0,intvec1 */
+    0x8c, 0x03, 0xc6, 0x10, 0x95, 0x60, 0xbe, 0x1f
+};
+#define BIOS_DISPATCHER 0x8078c3e0
+
+/*
+ * The level-1 interrupt vector. push and pop use the hardware stack (sp),
+ * which the BIOS keeps valid; r31 is the C stack and is saved like any
+ * other register.
+ *
+ * Every load (ld_s, ld_v, pop) is followed by a nop: a load completes a
+ * tick later than a move, and a move (mv_s) in the next packet would want
+ * the register file's write port at the same time. That is an exception
+ * (regfile mem-write port conflict) which halts the MPE. The assembler
+ * does not catch it.
+ */
+__asm__(
+"	.text\n"
+"	.align.v\n"
+"_stub_vec::\n"
+"	push	r0,cc,rzi1,rz\n"
+"	ld_s	intsrc,r0\n"
+"	nop\n"
+"	btst	#0,r0\n"
+"	bra	ne,`exception,nop\n"
+/* not an exception: on to the BIOS, everything as it was */
+"	mv_s	#_stub_orig_vec,r0\n"
+"	ld_s	(r0),r0\n"
+"	nop\n"
+"	jmp	(r0)\n"
+"	pop	r0,cc,rzi1,rz\n"
+"	nop\n"
+"`exception:\n"
+/* A breakpoint instruction leaves rzi1 at itself, unlike a store to
+   intsrc, which leaves it at the next packet. Step the saved rzi1 (in the
+   frame pushed above, now at sp+24) past it, so both resume after the
+   trap; only in main memory, and only when the frame holds what rzi1
+   does. */
+"	push	v1\n"
+"	ld_s	rzi1,r4\n"
+"	nop\n"
+"	ld_s	sp,r6\n"
+"	nop\n"
+"	add	#16,r6\n"
+"	mv_s	#_stub_dbg,r7\n"
+"	st_s	r4,(r7)\n"
+"	ld_s	(r6),r5\n"
+"	nop\n"
+"	nop\n"
+"	add	#4,r7\n"
+"	st_s	r5,(r7)\n"
+"	add	#4,r6\n"
+"	ld_s	(r6),r5\n"
+"	nop\n"
+"	nop\n"
+"	add	#4,r7\n"
+"	st_s	r5,(r7)\n"
+"	add	#4,r6\n"
+"	ld_s	(r6),r5\n"
+"	nop\n"
+"	nop\n"
+"	add	#4,r7\n"
+"	st_s	r5,(r7)\n"
+"	add	#4,r6\n"
+"	ld_s	(r6),r5\n"
+"	nop\n"
+"	nop\n"
+"	add	#4,r7\n"
+"	st_s	r5,(r7)\n"
+"	copy	r4,r5\n"
+"	bits	#7,>>#24,r5\n"
+"	cmp	#$80,r5\n"
+"	bra	ne,`noskip,nop\n"
+"	ld_w	(r4),r5\n"
+"	nop\n"
+"	nop\n"
+"	bclr	#24,r5\n"
+"	cmp	#$82000000,r5\n"
+"	bra	ne,`noskip,nop\n"
+"	ld_s	sp,r6\n"
+"	nop\n"
+"	add	#24,r6\n"
+"	ld_s	(r6),r5\n"
+"	nop\n"
+"	nop\n"
+"	cmp	r4,r5\n"
+"	bra	ne,`noskip,nop\n"
+"	add	#2,r4\n"
+"	st_s	r4,(r6)\n"
+"	mv_s	#_stub_skips,r6\n"
+"	ld_s	(r6),r5\n"
+"	nop\n"
+"	nop\n"
+"	add	#1,r5\n"
+"	st_s	r5,(r6)\n"
+"`noskip:\n"
+"	pop	v1\n"
+"	nop\n"
+"	mv_s	#_stub_resuming,r0\n"
+"	ld_s	(r0),r0\n"
+"	nop\n"
+"	cmp	#0,r0\n"
+"	bra	ne,`resume,nop\n"
+"	mv_s	#_stub_test,r0\n"
+"	ld_s	(r0),r0\n"
+"	nop\n"
+"	cmp	#1,r0\n"
+"	bra	eq,`quick,nop\n"
+/* The program stopped. As the BIOS's handlers do, wait until no cached
+   write or main bus DMA is under way before touching cached memory. */
+"`cwait:\n"
+"	ld_s	dcachectl,r0\n"
+"	nop\n"
+"	bits	#3,>>#28,r0\n"
+"	bra	ne,`cwait,nop\n"
+"`mwait:\n"
+"	ld_s	mdmactl,r0\n"
+"	nop\n"
+"	bits	#4,>>#0,r0\n"
+"	bra	ne,`mwait,nop\n"
+/* Save r1-r31; r0, cc, rzi1 and rz are on the hardware stack. */
+"	mv_s	#_stub_ctx+16,r0\n"
+"	st_v	v1,(r0)\n"
+"	add	#16,r0\n"
+"	st_v	v2,(r0)\n"
+"	add	#16,r0\n"
+"	st_v	v3,(r0)\n"
+"	add	#16,r0\n"
+"	st_v	v4,(r0)\n"
+"	add	#16,r0\n"
+"	st_v	v5,(r0)\n"
+"	add	#16,r0\n"
+"	st_v	v6,(r0)\n"
+"	add	#16,r0\n"
+"	st_v	v7,(r0)\n"
+"	mv_s	#_stub_ctx+4,r0\n"
+"	st_s	r1,(r0)\n"
+"	add	#4,r0\n"
+"	st_s	r2,(r0)\n"
+"	add	#4,r0\n"
+"	st_s	r3,(r0)\n"
+/* r1-r31 are free now; r20 holds the test mode */
+"	mv_s	#_stub_hits,r1\n"
+"	ld_s	(r1),r2\n"
+"	nop\n"
+"	add	#1,r2\n"
+"	st_s	r2,(r1)\n"
+"	mv_s	#_stub_test,r1\n"
+"	ld_s	(r1),r20\n"
+"	nop\n"
+"	cmp	#2,r20\n"
+"	bra	eq,`nocr,nop\n"
+/* The control registers that are not on the hardware stack */
+"	mv_s	#_stub_ctx+136,r1\n"
+"	ld_s	rc0,r2\n"
+"	nop\n"
+"	st_s	r2,(r1)\n"
+"	ld_s	rc1,r2\n"
+"	nop\n"
+"	add	#4,r1\n"
+"	st_s	r2,(r1)\n"
+"	ld_s	rx,r2\n"
+"	nop\n"
+"	add	#4,r1\n"
+"	st_s	r2,(r1)\n"
+"	ld_s	ry,r2\n"
+"	nop\n"
+"	add	#4,r1\n"
+"	st_s	r2,(r1)\n"
+"	ld_s	ru,r2\n"
+"	nop\n"
+"	add	#4,r1\n"
+"	st_s	r2,(r1)\n"
+"	ld_s	rv,r2\n"
+"	nop\n"
+"	add	#4,r1\n"
+"	st_s	r2,(r1)\n"
+"	mv_s	#_stub_ctx+168,r1\n"
+"	ld_s	rzi2,r2\n"
+"	nop\n"
+"	st_s	r2,(r1)\n"
+"	ld_s	xyctl,r2\n"
+"	nop\n"
+"	add	#4,r1\n"
+"	st_s	r2,(r1)\n"
+"	ld_s	uvctl,r2\n"
+"	nop\n"
+"	add	#4,r1\n"
+"	st_s	r2,(r1)\n"
+"	ld_s	xyrange,r2\n"
+"	nop\n"
+"	add	#4,r1\n"
+"	st_s	r2,(r1)\n"
+"	ld_s	uvrange,r2\n"
+"	nop\n"
+"	add	#4,r1\n"
+"	st_s	r2,(r1)\n"
+"	ld_s	acshift,r2\n"
+"	nop\n"
+"	add	#4,r1\n"
+"	st_s	r2,(r1)\n"
+"	ld_s	svshift,r2\n"
+"	nop\n"
+"	add	#4,r1\n"
+"	st_s	r2,(r1)\n"
+"`nocr:\n"
+"	ld_s	excepsrc,r2\n"
+"	nop\n"
+"	mv_s	#_stub_excep,r1\n"
+"	nop\n"
+"	st_s	r2,(r1)\n"
+"	st_s	r2,excepclr\n"
+"	st_s	#1,intclr\n"
+"	cmp	#2,r20\n"
+"	bra	eq,`back,nop\n"
+"	cmp	#3,r20\n"
+"	bra	eq,`back,nop\n"
+/* r0, cc, rzi1 (the pc) and rz */
+"	pop	r0,cc,rzi1,rz\n"
+"	nop\n"
+"	mv_s	#_stub_ctx,r1\n"
+"	nop\n"
+"	st_s	r0,(r1)\n"
+"	ld_s	rzi1,r2\n"
+"	nop\n"
+"	mv_s	#_stub_ctx+128,r1\n"
+"	nop\n"
+"	st_s	r2,(r1)\n"
+"	ld_s	cc,r3\n"
+"	nop\n"
+"	mv_s	#_stub_ctx+132,r1\n"
+"	nop\n"
+"	st_s	r3,(r1)\n"
+"	ld_s	rz,r3\n"
+"	nop\n"
+"	mv_s	#_stub_ctx+160,r1\n"
+"	nop\n"
+"	st_s	r3,(r1)\n"
+"	add	#4,r1\n"
+"	st_s	r2,(r1)\n"
+"	cmp	#4,r20\n"
+"	bra	eq,`restore,nop\n"
+/* Return into the stub at base level, on its own stack */
+"	mv_s	#_stub_stack+8192,r31\n"
+"	mv_s	#_stub_stopped,r0\n"
+"	st_s	r0,rzi1\n"
+"	nop\n"
+"	nop\n"
+"	nop\n"
+"	rti	t,(rzi1)\n"
+"	nop\n"
+"	nop\n"
+/* Test modes 2 and 3: reload r1-r31 and go back */
+"`back:\n"
+"	mv_s	#_stub_ctx+16,r0\n"
+"	ld_v	(r0),v1\n"
+"	nop\n"
+"	mv_s	#_stub_ctx+32,r0\n"
+"	ld_v	(r0),v2\n"
+"	nop\n"
+"	mv_s	#_stub_ctx+48,r0\n"
+"	ld_v	(r0),v3\n"
+"	nop\n"
+"	mv_s	#_stub_ctx+64,r0\n"
+"	ld_v	(r0),v4\n"
+"	nop\n"
+"	mv_s	#_stub_ctx+80,r0\n"
+"	ld_v	(r0),v5\n"
+"	nop\n"
+"	mv_s	#_stub_ctx+96,r0\n"
+"	ld_v	(r0),v6\n"
+"	nop\n"
+"	mv_s	#_stub_ctx+112,r0\n"
+"	ld_v	(r0),v7\n"
+"	nop\n"
+"	mv_s	#_stub_ctx+4,r0\n"
+"	ld_s	(r0),r1\n"
+"	nop\n"
+"	mv_s	#_stub_ctx+8,r0\n"
+"	ld_s	(r0),r2\n"
+"	nop\n"
+"	mv_s	#_stub_ctx+12,r0\n"
+"	ld_s	(r0),r3\n"
+"	nop\n"
+"	pop	r0,cc,rzi1,rz\n"
+"	nop\n"
+"	rti	t,(rzi1)\n"
+"	nop\n"
+"	nop\n"
+/* The stub resumes the program: load its registers and return into it */
+"`resume:\n"
+"	pop	r0,cc,rzi1,rz\n"
+"	nop\n"
+"	ld_s	excepsrc,r0\n"
+"	nop\n"
+"	st_s	r0,excepclr\n"
+"	st_s	#1,intclr\n"
+"	mv_s	#_stub_resuming,r0\n"
+"	mv_s	#0,r1\n"
+"	st_s	r1,(r0)\n"
+"`restore:\n"
+"	mv_s	#_stub_ctx+128,r0\n"
+"	ld_s	(r0),r1\n"
+"	nop\n"
+"	st_s	r1,rzi1\n"
+"	mv_s	#_stub_ctx+136,r0\n"
+"	ld_s	(r0),r1\n"
+"	nop\n"
+"	st_s	r1,rc0\n"
+"	mv_s	#_stub_ctx+140,r0\n"
+"	ld_s	(r0),r1\n"
+"	nop\n"
+"	st_s	r1,rc1\n"
+"	mv_s	#_stub_ctx+144,r0\n"
+"	ld_s	(r0),r1\n"
+"	nop\n"
+"	st_s	r1,rx\n"
+"	mv_s	#_stub_ctx+148,r0\n"
+"	ld_s	(r0),r1\n"
+"	nop\n"
+"	st_s	r1,ry\n"
+"	mv_s	#_stub_ctx+152,r0\n"
+"	ld_s	(r0),r1\n"
+"	nop\n"
+"	st_s	r1,ru\n"
+"	mv_s	#_stub_ctx+156,r0\n"
+"	ld_s	(r0),r1\n"
+"	nop\n"
+"	st_s	r1,rv\n"
+"	mv_s	#_stub_ctx+160,r0\n"
+"	ld_s	(r0),r1\n"
+"	nop\n"
+"	st_s	r1,rz\n"
+"	mv_s	#_stub_ctx+172,r0\n"
+"	ld_s	(r0),r1\n"
+"	nop\n"
+"	st_s	r1,xyctl\n"
+"	mv_s	#_stub_ctx+176,r0\n"
+"	ld_s	(r0),r1\n"
+"	nop\n"
+"	st_s	r1,uvctl\n"
+"	mv_s	#_stub_ctx+180,r0\n"
+"	ld_s	(r0),r1\n"
+"	nop\n"
+"	st_s	r1,xyrange\n"
+"	mv_s	#_stub_ctx+184,r0\n"
+"	ld_s	(r0),r1\n"
+"	nop\n"
+"	st_s	r1,uvrange\n"
+"	mv_s	#_stub_ctx+188,r0\n"
+"	ld_s	(r0),r1\n"
+"	nop\n"
+"	st_s	r1,acshift\n"
+"	mv_s	#_stub_ctx+192,r0\n"
+"	ld_s	(r0),r1\n"
+"	nop\n"
+"	st_s	r1,svshift\n"
+"	mv_s	#_stub_ctx+132,r0\n"   /* cc last: the adds above change it */
+"	ld_s	(r0),r1\n"
+"	nop\n"
+"	st_s	r1,cc\n"
+"	mv_s	#_stub_ctx+16,r0\n"
+"	ld_v	(r0),v1\n"
+"	nop\n"
+"	mv_s	#_stub_ctx+32,r0\n"
+"	ld_v	(r0),v2\n"
+"	nop\n"
+"	mv_s	#_stub_ctx+48,r0\n"
+"	ld_v	(r0),v3\n"
+"	nop\n"
+"	mv_s	#_stub_ctx+64,r0\n"
+"	ld_v	(r0),v4\n"
+"	nop\n"
+"	mv_s	#_stub_ctx+80,r0\n"
+"	ld_v	(r0),v5\n"
+"	nop\n"
+"	mv_s	#_stub_ctx+96,r0\n"
+"	ld_v	(r0),v6\n"
+"	nop\n"
+"	mv_s	#_stub_ctx+112,r0\n"
+"	ld_v	(r0),v7\n"
+"	nop\n"
+"	mv_s	#_stub_ctx,r0\n"
+"	ld_v	(r0),v0\n"
+"	nop\n"
+"	rti	t,(rzi1)\n"
+"	nop\n"
+"	nop\n"
+/* Test mode 1: clear the exception and go back at once */
+"`quick:\n"
+"	push	v1\n"
+"	ld_s	excepsrc,r4\n"
+"	nop\n"
+"	st_s	r4,excepclr\n"
+"	st_s	#1,intclr\n"
+"	mv_s	#_stub_hits,r4\n"
+"	ld_s	(r4),r5\n"
+"	nop\n"
+"	add	#1,r5\n"
+"	st_s	r5,(r4)\n"
+"	pop	v1\n"
+"	nop\n"
+"	pop	r0,cc,rzi1,rz\n"
+"	nop\n"
+"	rti	t,(rzi1)\n"
+"	nop\n"
+"	nop\n"
+/* Never run: copied over the BIOS's own restores of intvec1 */
+"_stub_patch::\n"
+"	st_s	#_stub_vec,intvec1\n"
+);
+
+/* Control registers the C code needs */
+#define LD_CTRL(reg, v) __asm__ volatile ("ld_s " #reg ",%0\n\tnop" : "=r" (v))
+#define ST_CTRL(reg, v) __asm__ volatile ("st_s %0," #reg : : "r" (v))
+
+static unsigned char msg[MAX_MSG + 8];
+static unsigned char reply[MAX_READ + 8] __attribute__((aligned(16)));
+static long tty_fd;
+static int started;     /* the program has run */
+static int vector_ok;   /* the stub has the exception interrupt */
+
+static unsigned long get32(const unsigned char *p)
+{
+    return (unsigned long)p[0] << 24 | (unsigned long)p[1] << 16 | (unsigned long)p[2] << 8 | p[3];
+}
+
+static void put32(unsigned char *p, unsigned long v)
+{
+    p[0] = (unsigned char)(v >> 24);
+    p[1] = (unsigned char)(v >> 16);
+    p[2] = (unsigned char)(v >> 8);
+    p[3] = (unsigned char)v;
+}
+
+/* Sends a message; a link failure leaves nothing to report to. */
+static void send_msg(int cmd, const void *data, int n)
+{
+    unsigned char head[3];
+
+    head[0] = (unsigned char)cmd;
+    head[1] = (unsigned char)(n >> 8);
+    head[2] = (unsigned char)n;
+    hl_send(head, 3);
+    if (n)
+        hl_send(data, n);
+}
+
+static void tty_puts(const char *s)
+{
+    int err = 0, n = 0;
+
+    while (s[n])
+        n++;
+    _FileWrite(tty_fd, (char *)s, n, &err);
+}
+
+/* The reason for the last stop: 5 (SIGTRAP), or 0 before the program ran,
+   then excepsrc. */
+static void send_stop(void)
+{
+    unsigned char t[5];
+
+    t[0] = started ? 5 : 0;
+    put32(t + 1, stub_excep);
+    send_msg('T', t, 5);
+}
+
+/* The instruction cache has no per-line invalidate: clearing its tags (512
+   bytes on MPE3) empties it, after the data cache has written back what
+   was stored. */
+static void caches_sync(void)
+{
+    volatile unsigned long *tag = (volatile unsigned long *)0x20480000;
+    int i;
+
+    _DCacheFlush();
+    for (i = 0; i < 128; i++)
+        tag[i] = 0;
+}
+
+/* After a trap that should have left this code for good: a second, and
+   if we are still here, the trap went wrong. Clears what it left. */
+static void trap_failed(const char *what)
+{
+    long start = _VidSync(-1);
+
+    while (_VidSync(-1) - start < 60)
+        ;
+    stub_resuming = 0;
+    __asm__ volatile ("st_s #$1fff,excepclr\n\tst_s #1,intclr");
+    send_msg('E', what, 0);
+    tty_puts("nuonstub: ");
+    tty_puts(what);
+    tty_puts("\r\n");
+}
+
+static void resume(void)
+{
+    caches_sync();
+    started = 1;
+    stub_resuming = 1;
+    __asm__ volatile ("st_s #1,intsrc\n\tnop\n\tnop\n\tnop");
+    trap_failed("resume did not happen");
+}
+
+/* The tests: the stub stops itself, as if it were the program. Mode 1
+   to 4 come back here and answer R with the vector's count; mode 0 stops
+   (T). */
+static void self_stop(int how, int mode)
+{
+    unsigned char r[32];
+    unsigned long halt = 0;
+    long start;
+    int i;
+
+    stub_resuming = 0;
+    stub_hits = 0;
+    stub_skips = 0;
+    stub_test = mode;
+    if (how == 'B') {
+        __asm__ volatile ("breakpoint\n\tnop\n\tnop");
+    } else if (how == 'X') {
+        /* a real exception: a load, then a move into the register file in
+           the next packet (a mem-write port conflict), with its halt bit
+           cleared for the moment */
+        LD_CTRL(excephalten, halt);
+        ST_CTRL(excephalten, halt & ~0x10UL);
+        __asm__ volatile ("mv_s #_stub_hits,r0\n\tnop\n\tld_s (r0),r1\n\tmv_s #0,r2\n"
+                          "\tnop\n\tnop\n\tnop" : : : "r0", "r1", "r2");
+        ST_CTRL(excephalten, halt);
+    } else
+        __asm__ volatile ("st_s #1,intsrc\n\tnop\n\tnop\n\tnop");
+    if (mode) {
+        start = _VidSync(-1);
+        while (_VidSync(-1) - start < 10)
+            ;
+        stub_test = 0;
+        put32(r, stub_hits);
+        put32(r + 4, stub_excep);
+        put32(r + 8, stub_skips);
+        for (i = 0; i < 5; i++)
+            put32(r + 12 + 4 * i, stub_dbg[i]);
+        send_msg('R', r, 32);
+        return;
+    }
+    trap_failed("the stop did not happen");
+}
+
+static void diag(void)
+{
+    unsigned long w[9];
+    int i;
+
+    LD_CTRL(intvec1, w[0]);
+    LD_CTRL(inten1, w[1]);
+    LD_CTRL(excephalten, w[2]);
+    LD_CTRL(excepsrc, w[3]);
+    LD_CTRL(intsrc, w[4]);
+    LD_CTRL(intctl, w[5]);
+    LD_CTRL(mpectl, w[6]);
+    LD_CTRL(sp, w[7]);
+    LD_CTRL(inten2sel, w[8]);
+    for (i = 0; i < 9; i++)
+        put32(reply + 4 * i, w[i]);
+    send_msg('D', reply, 36);
+}
+
+/* One message from the PC. */
+static void command(int cmd, const unsigned char *p, int n)
+{
+    unsigned long addr, len;
+    int i;
+
+    switch (cmd) {
+    case 'V': {
+        static const char v[] = STUB_VERSION;
+        send_msg('V', v, sizeof v - 1);
+        break;
+    }
+    case '?':
+        send_stop();
+        break;
+    case 'g':
+        for (i = 0; i < NREGS; i++)
+            put32(reply + 4 * i, stub_ctx[i]);
+        send_msg('g', reply, 4 * NREGS);
+        break;
+    case 'G':
+        for (i = 0; i < NREGS && 4 * i + 4 <= n; i++)
+            stub_ctx[i] = get32(p + 4 * i);
+        send_msg('G', 0, 0);
+        break;
+    case 'm':
+        if (n < 6)
+            break;
+        addr = get32(p);
+        len = (unsigned long)p[4] << 8 | p[5];
+        if (len > MAX_READ)
+            len = MAX_READ;
+        for (i = 0; i < (int)len; i++)
+            reply[i] = ((volatile unsigned char *)addr)[i];
+        send_msg('m', reply, (int)len);
+        break;
+    case 'M':
+        if (n < 4)
+            break;
+        addr = get32(p);
+        for (i = 4; i < n; i++)
+            ((volatile unsigned char *)addr)[i - 4] = p[i];
+        send_msg('M', 0, 0);
+        break;
+    case 'I':
+        caches_sync();
+        send_msg('I', 0, 0);
+        break;
+    case 'D':
+        diag();
+        break;
+    case 'W':
+    case 'B':
+    case 'X':
+        if (vector_ok)
+            self_stop(cmd, n > 0 ? p[0] : 0);
+        else
+            send_msg('E', 0, 0);
+        break;
+    case 'c':
+        send_msg('c', 0, 0);
+        if (vector_ok)
+            resume();
+        else
+            send_msg('E', 0, 0);
+        break;
+    default:
+        send_msg('E', &cmd, 0);
+        break;
+    }
+}
+
+/* Reads messages from the PC and carries them out, until one resumes the
+   program. */
+static void serve(void) __attribute__((noreturn));
+static void serve(void)
+{
+    static unsigned char in[40];
+    int have = 0, need, i;
+    long n, last = _VidSync(-1);
+
+    for (;;) {
+        n = hl_recv(in);
+        if (n < 0) {
+            tty_puts("nuonstub: link error\r\n");
+            n = 0;
+        }
+        /* Bytes that are not ours (a serial port probe, say) must not hold
+           up the messages after them: a message that has had no new byte
+           for half a second is dropped, and so is one longer than any real
+           message. */
+        if (n > 0)
+            last = _VidSync(-1);
+        else if (have > 0 && _VidSync(-1) - last > 30)
+            have = 0;
+        for (i = 0; i < n; i++) {
+            if (have == 0 && in[i] == 0)
+                continue;       /* padding */
+            msg[have++] = in[i];
+            if (have >= 3) {
+                need = 3 + (msg[1] << 8 | msg[2]);
+                if (need > MAX_MSG + 3) {
+                    have = 0;
+                    continue;
+                }
+                if (have >= need) {
+                    command(msg[0], msg + 3, need - 3);
+                    have = 0;
+                }
+            }
+        }
+    }
+}
+
+/* The vector returns here when the program stops, on the stub's stack. */
+void stub_stopped(void)
+{
+    send_stop();
+    serve();
+}
+
+/* Breakpoints interrupt instead of halting MPE3, and the exception
+   interrupt comes to the stub first. Returns 0 if the BIOS is not the one
+   the stub knows. */
+static int install(void)
+{
+    volatile unsigned char *insn;
+    unsigned long v;
+    int i, k;
+
+    for (i = 0; i < 2; i++)
+        for (k = 0; k < 8; k++)
+            if (((volatile unsigned char *)bios_restores[i])[k] != bios_restore_insn[k])
+                return 0;
+    __asm__ volatile ("st_s #8,intctl");         /* imaskSw1 while they change */
+    LD_CTRL(intvec1, v);
+    stub_orig_vec = v == (unsigned long)stub_vec ? BIOS_DISPATCHER : v;
+    for (i = 0; i < 2; i++) {
+        insn = (volatile unsigned char *)bios_restores[i];
+        for (k = 0; k < 8; k++)
+            insn[k] = stub_patch[k];
+    }
+    caches_sync();
+    ST_CTRL(intvec1, (unsigned long)stub_vec);
+    LD_CTRL(inten1, v);
+    v |= 1;
+    ST_CTRL(inten1, v);
+    LD_CTRL(excephalten, v);
+    v &= ~4UL;
+    ST_CTRL(excephalten, v);
+    __asm__ volatile ("st_s #4,intctl");
+    return 1;
+}
+
+long lb_entry(long tty, long arg)
+{
+    long rc;
+    int i;
+
+    tty_fd = tty;
+    started = 0;
+    stub_resuming = 0;
+    stub_excep = 0;
+    stub_skips = 0;
+    stub_test = 0;
+    for (i = 0; i < NREGS + 3; i++)
+        stub_ctx[i] = 0;
+    if ((rc = hl_init((arg & 0xff) ? (arg & 0xff) : 1, (arg >> 8) & 0xff)) != 0) {
+        tty_puts("nuonstub: no HAL link\r\n");
+        return rc;
+    }
+
+    vector_ok = install();
+    if (!vector_ok)
+        tty_puts("nuonstub: not the N501 BIOS 1.3.52; no breakpoints\r\n");
+    tty_puts("nuonstub: waiting for the debugger on the HAL link\r\n");
+    stub_stopped();
+}

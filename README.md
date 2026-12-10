@@ -18,20 +18,28 @@ The HAL link is the faster transport: a payload (`payload/hlecho.c`) calls
 the BIOS HAL's controller port routines directly and talks to registers of
 the adapter's own. On the N501 it echoes 4000 bytes exactly at about
 2.4 KB/s each way, with no retries; the tty manages about 500 bytes a
-second. The debug stub comes next, on top of it.
+second.
+
+The debugger works on top of it (2026-12-10): `nuonstub`, loaded by
+linkboot, stops, steps and resumes a program on the player, and
+`host/nuondbg.py` serves it to LLDB from nuon-llvm, which debugs at source
+level there. See `docs/debugger.md`.
 
 - `disc/` — `linkboot`, the boot monitor disc, and `linktest`
   (`PROG=linktest`), which checks the BIOS serial port (`/dev/tty0`) on
   controller port 1.
 - `host/` — PC tools: `linkboot.py` loads and calls code through the
-  monitor; `hltest.py` tests the HAL link; `nuonlink_ports.py` finds the
-  adapter's USB ports.
-- `payload/` — code for the monitor to load (`hello.c`, and `hlecho.c`,
-  the HAL link echo).
+  monitor; `nuondbg.py` talks to the debug stub and serves it to LLDB;
+  `hltest.py` tests the HAL link; `nuonlink_ports.py` finds the adapter's
+  USB ports.
+- `payload/` — code for the monitor to load: `nuonstub.c`, the debug stub;
+  `hallink.h`, the HAL link for payloads; `hello.c`; `hlecho.c`, the HAL
+  link echo.
 - `docs/linkboot.md` — the monitor and its protocol.
 - `docs/bios-tty.md` — how the BIOS serial port works (from the N501
   firmware).
-- `docs/debugger.md` — the debugger design and plan.
+- `docs/debugger.md` — the debugger: how to run it, how it works, what
+  is left.
 
 The adapter firmware is the `nuonlink` app in joypad-os (branch `nuonlink`
 of `~/sand/joypad-os`): `make nuonlink_rp2040zero` (Waveshare RP2040-Zero),
@@ -65,14 +73,21 @@ make -C disc PROG=linktest iso   # the serial port test disc instead
 
 ## Running linkboot
 
-Burn `build/linkboot.iso` at 8x and boot it the way linktest worked: the
-adapter silent (`ESC i` until "none") while the disc loads, then at the
-uncertified-disc warning `ESC i` (serial port and gamepad) and `ESC A`.
-Check the identity in the bus log before switching: `ESC i` cycles serial
-and gamepad → serial → gamepad → none. An adapter left active during the
-load is only polled, never enumerated; serial alone, without the gamepad,
-stalls the enumeration; either needs a player power cycle.
-The screen shows the load area and `waiting for the host`. Then, on the PC:
+Burn `build/linkboot.iso` at 8x and boot it with the adapter as it starts
+(serial port and gamepad). The BIOS enumerates it during the boot: the bus
+log shows `ID 0x3041` and `ID 0x60c0` by the uncertified-disc warning.
+Then `ESC A` presses A, and the screen shows the load area and
+`waiting for the host`.
+
+Leave the identity alone while the BIOS knows the adapter: an `ESC i` then
+makes the adapter announce itself again, the BIOS stops part way through
+enumerating it, holds DATA low, and needs a power cycle (`ESC p` shows
+DATA high 0%). The adapter firmware forgets its devices when the player is
+switched off (joypad-os 45f69fd); older firmware kept them through the
+player's power cycle and wedged the next boot the same way, so reflash an
+older adapter before each boot.
+
+Then, on the PC:
 
 ```sh
 python3 host/linkboot.py version
