@@ -2,7 +2,7 @@
 #
 #   make          build/linkboot/NUON.CD (VM Labs SDK, nuon-llvm)
 #   make iso      build/linkboot.iso, padded for the N501 (burn at 8x)
-#   make smoke    run the disc in Nuance and keep a screenshot
+#   make smoke    run the disc in Nuance (nuance-cli) and keep a screenshot
 #
 # PROG=linktest builds the serial port test disc instead, and PROG=nuonmon
 # the debug monitor (host/mkdebugdisc.py puts a program on it).
@@ -16,7 +16,7 @@ $(error set VMLABS to the VM Labs SDK's vmlabs directory)
 endif
 SDK ?= $(abspath $(VMLABS)/..)
 NUON_LLVM ?= $(patsubst %/,%,$(dir $(shell command -v nuon-createcd)))
-NUANCE_DIR ?= $(HOME)/NuanceResurrection
+NUANCE_CLI ?= nuance-cli
 
 export NUONSDK := $(SDK)
 export VMLABS
@@ -80,7 +80,7 @@ iso: $(B)/NUON.CD
 
 smoke: $(B)/NUON.CD
 	mkdir -p $(B)/smoke
-	$(NUANCE_DIR)/build-testing/nuance-cli --frames 240 --shot-every 240 \
+	$(NUANCE_CLI) --frames 240 --shot-every 240 \
 		--out $(B)/smoke --timeout 120 $(B)/NUON.CD
 
 clean:

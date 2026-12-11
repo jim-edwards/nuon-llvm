@@ -18,7 +18,7 @@ format used by the NUON SDK, the NUON BIOS and the
 | C++ (`clang++ --target=nuon`) | C++ with clang's usual (Itanium) C++ ABI and LLVM's libc++, libc++abi and libunwind: exceptions, RTTI, static constructors, and the standard library without iostreams, threads, files or clocks. It is not the ABI of the VM Labs C++ compiler (`mg++`, GCC 2.95), so it cannot link with `mg++`'s C++ objects or the SDK's C++ libraries (AGL, Impulse); C functions can be called both ways. |
 | Assembler (`llvm-mc -triple=nuon`) | Accepts the syntax of the VM Labs assembler, llama: packets, local labels, equates, macros, `.origin` and the llama data directives. Picks the same encodings as llama. |
 | Disassembler (`llvm-objdump`, `llvm-mc --disassemble`) | Decodes every encoding llama produces and prints llama syntax that reassembles to the same bytes. |
-| Debugger (`lldb`) | LLDB knows the NUON: it reads programs built with `-g`, disassembles, and debugs them over the GDB remote protocol with source lines, variables, breakpoints, stepping and backtraces (from the DWARF call frame information, or from the frame layout both compilers use). The four MPEs are its threads. The debug server so far is Nuance's `nuance-cli --gdb`. |
+| Debugger (`lldb`) | LLDB knows the NUON: it reads programs built with `-g`, disassembles, and debugs them over the GDB remote protocol with source lines, variables, breakpoints, stepping and backtraces (from the DWARF call frame information, or from the frame layout both compilers use). In Nuance (`nuance-cli --gdb`) the four MPEs are its threads; on a real player (Samsung DVD-N501) it debugs the program on MPE3 through a USB adapter in controller port 1 and a debug monitor disc (`debugger/`). |
 | `nuon-elf2cof` | Writes relocatable COFF that the VM Labs linker (`vmld`) links, and executable COFF that Nuance loads. |
 | Linker (`ld.lld`, `nuon-ld`) | `ld.lld` applies every NUON relocation. `nuon-ld` takes `vmld`'s options and lays programs out as `vmld` does, linking ELF objects and the SDK's COFF objects and libraries. |
 | `nuon-cof2elf` | Converts the SDK's COFF objects and libraries to ELF (`nuon-ld` does this itself). |
@@ -290,6 +290,13 @@ attach to the debug server with a configuration in `.vscode/launch.json`:
 }
 ```
 
+On a real NUON player (tested on the Samsung DVD-N501): a USB adapter in
+controller port 1, a debug monitor disc that carries the program, and
+`debugger/host/nuondbg.py` as the debug server, then the same `gdb-remote`.
+See `debugger/README.md` and the
+[Debugging](https://github.com/jim-edwards/nuon-llvm/wiki/Debugging) wiki
+page.
+
 Programs built by `mgcc` can be debugged at the instruction level: link
 their objects again with `clang --target=nuon ... -Wl,--elf`, which lays them
 out as `vmld` does, for an ELF file with their symbols. LLDB does not read
@@ -365,11 +372,13 @@ splitting programs into assembly and data, matching decompiled C) live in
 - `utils/build-runtime.py`: builds compiler-rt's builtins into `libclang_rt.builtins.a`, and the C++ runtime.
 - `test`: the lit test suite; `test/run`: C and C++ programs run in Nuance by `utils/nuon-run-tests.py`.
 - `bench/cctest`: the test and benchmark program; `utils/nuon-cctest.py` builds, runs and reads it.
+- `debugger`: debugging on a real NUON player: the debug monitor disc and stub, and `nuondbg.py`, the GDB server for LLDB.
 - `docs/design.md`: how it fits together and why.
 
 ## License
 
 Apache License v2.0 with LLVM Exceptions, the same as LLVM. See `LICENSE`.
+`debugger` is under the BSD 3-Clause license (`debugger/LICENSE`).
 
 NUON is a trademark of its owners. This project is not affiliated with VM Labs
 or its successors, and contains no VM Labs code or documentation.
