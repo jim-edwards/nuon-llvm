@@ -16,6 +16,9 @@ code sizes and cycle counts.
       Performance.md and its charts (images/perf/*.svg) into DIR.
   nuon-perf.py compare OLD.json NEW.json [--compiler clang]
       Shows how one compiler's numbers changed between two runs.
+  nuon-perf.py profile TEST [--compiler clang] [--level O2]
+      Builds and runs one test with a profile, and prints the cycles spent
+      in each function (all of the run, setup and both timed runs).
   nuon-perf.py expect [--tests a,b]
       Computes each test's checksum on the host (cc -DPERF_HOST) and writes
       it into the test's PERF_EXPECT line.
@@ -266,15 +269,15 @@ class Toolchains:
         return None
 
 
-def build_one(tc, out_dir, test, compiler, level):
-    """Builds one program; returns (cof path, size of the test's object,
-    error)."""
+def build_one(tc, out_dir, test, compiler, level, source=None):
+    """Builds one program (perf/tests/TEST.c, or source); returns (cof
+    path, size of the test's object, error)."""
     d = os.path.join(out_dir, compiler, level, test)
     os.makedirs(d, exist_ok=True)
     objs = []
     for src in (os.path.join(HARNESS, "main.c"),
                 os.path.join(HARNESS, "marks.c"),
-                os.path.join(TESTS, test + ".c")):
+                source or os.path.join(TESTS, test + ".c")):
         obj = os.path.join(d, os.path.basename(src)[:-2] + ".o")
         if os.path.exists(obj):
             os.unlink(obj)
@@ -530,6 +533,47 @@ def cmd_compare(args):
 
 
 # ---------------------------------------------------------------------------
+# profile
+# ---------------------------------------------------------------------------
+
+def cmd_profile(args):
+    tc = Toolchains(args)
+    try:
+        cof, size, err = build_one(tc, os.path.abspath(args.out), args.test,
+                                   args.compiler, args.level)
+    finally:
+        tc.close()
+    if err:
+        die(err)
+    r = run_one(args, cof, profile=True)
+    if "error" in r:
+        die(r["error"])
+    funcs = sorted((v, k) for k, v in r["symbols"].items()
+                   if k.startswith("_") and not k.startswith("__o"))
+    addrs = [a for a, _ in funcs]
+    import bisect
+    per = {}
+    total = 0
+    for pc, cycles, count in r["profile"]:
+        pc = int(pc, 16)
+        i = bisect.bisect_right(addrs, pc) - 1
+        name = funcs[i][1] if i >= 0 else "?"
+        c = per.setdefault(name, [0, 0])
+        c[0] += cycles
+        c[1] += count
+        total += cycles
+    print("%s %s -%s: warm run %d cycles; whole program %d cycles, %d bytes "
+          "of test code" % (args.test, args.compiler, args.level,
+                            r["warm"]["cycles"], total, size["code"]))
+    for name, (cycles, count) in sorted(per.items(), key=lambda x: -x[1][0]):
+        if cycles * 200 < total:
+            break
+        print("  %-28s %10d cycles %5.1f%%  %9d packets" % (
+            name, cycles, 100.0 * cycles / total, count))
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # expect
 # ---------------------------------------------------------------------------
 
@@ -582,6 +626,18 @@ def main():
     c.add_argument("old")
     c.add_argument("new")
     c.add_argument("--compiler", default="clang")
+    f = sub.add_parser("profile")
+    f.add_argument("test")
+    f.add_argument("--compiler", default="clang")
+    f.add_argument("--level", default="O2")
+    f.add_argument("--tools", default=os.path.join(ROOT, "build", "bin"))
+    f.add_argument("--nuance-cli", default=shutil.which("nuance-cli"))
+    f.add_argument("--out", default=os.path.join(ROOT, "perf-build"))
+    f.add_argument("--sdk-toolchain", choices=["win32", "linux"],
+                   default="win32")
+    f.add_argument("--clang-flags")
+    f.add_argument("--timeout", type=int, default=600)
+    f.add_argument("--no-memcap", dest="memcap", action="store_false")
     e = sub.add_parser("expect")
     e.add_argument("--tests")
     p = sub.add_parser("report")
@@ -594,6 +650,11 @@ def main():
             die("no nuance-cli: give --nuance-cli")
         args.nuance_cli = os.path.abspath(args.nuance_cli)
         return cmd_run(args)
+    if args.cmd == "profile":
+        if not args.nuance_cli:
+            die("no nuance-cli: give --nuance-cli")
+        args.nuance_cli = os.path.abspath(args.nuance_cli)
+        return cmd_profile(args)
     if args.cmd == "compare":
         return cmd_compare(args)
     if args.cmd == "expect":
