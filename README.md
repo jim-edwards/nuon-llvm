@@ -270,6 +270,26 @@ lldb game.elf -o "gdb-remote 5555"
 (lldb) frame variable
 ```
 
+`lldb-dap` is LLDB for editors that speak the Debug Adapter Protocol. In
+Visual Studio Code, install the [LLDB DAP](https://marketplace.visualstudio.com/items?itemName=llvm-vs-code-extensions.lldb-dap)
+extension, set `lldb-dap.executable-path` to nuon-llvm's `lldb-dap`, and
+attach to the debug server with a configuration in `.vscode/launch.json`:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Nuance",
+      "type": "lldb-dap",
+      "request": "attach",
+      "program": "${workspaceFolder}/game.elf",
+      "gdb-remote-port": 5555
+    }
+  ]
+}
+```
+
 Programs built by `mgcc` can be debugged at the instruction level: link
 their objects again with `clang --target=nuon ... -Wl,--elf`, which lays them
 out as `vmld` does, for an ELF file with their symbols. LLDB does not read
@@ -295,7 +315,7 @@ cmake -G Ninja -S build/llvm-project/llvm -B build/llvm \
   -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF \
   -DCLANG_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_DOCS=OFF \
   -DLLDB_INCLUDE_TESTS=OFF -DLLDB_ENABLE_PYTHON=OFF -DLLDB_ENABLE_LUA=OFF
-cmake --build build/llvm --target clang lldb clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-authinfo nuon-h2i nuon-datatool nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo nuon-mergemf nuon-splitmf lld FileCheck not count
+cmake --build build/llvm --target clang lldb lldb-dap clang-resource-headers llc llvm-ar llvm-ranlib llvm-mc llvm-objdump llvm-readobj nuon-elf2cof nuon-cof2elf nuon-ld nuon-createcd nuon-coffpack nuon-vmstrip nuon-makeapp nuon-blessdriver nuon-blessdisk nuon-hash-image nuon-authinfo nuon-h2i nuon-datatool nuon-bmp2mbm nuon-mbminfo nuon-mbmpos nuon-mergembm nuon-tfn2mbm nuon-rgb2ycrcb nuon-mbm2bmp nuon-ycrcb2bmp nuon-m3dinfo nuon-mergemf nuon-splitmf lld FileCheck not count
 python3 utils/build-runtime.py --tools build/llvm/bin --llvm-src build/llvm-project --sdk path/to/nuon-sdk/vmlabs
 python3 build/llvm-project/llvm/utils/lit/lit.py -v test --param llvm_tools_dir=build/llvm/bin
 ```
