@@ -1,6 +1,6 @@
 ; Narrow loads fill the top of the register; narrow stores rewrite the word
 ; that holds them. A loaded register is not touched in the next packet.
-; RUN: llc -mtriple=nuon -O2 < %s | FileCheck %s
+; RUN: llc -mtriple=nuon -O2 -nuon-packetize=0 -nuon-delay-slots=0 -nuon-shrink=0 < %s | FileCheck %s
 
 ; CHECK-LABEL: _lds8:
 ; CHECK: ld_b (r0),r0

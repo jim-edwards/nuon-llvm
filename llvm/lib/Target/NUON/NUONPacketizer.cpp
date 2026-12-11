@@ -59,6 +59,7 @@
 #include "llvm/IR/Function.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Target/TargetMachine.h"
 
 using namespace llvm;
 
@@ -212,6 +213,7 @@ private:
   const MachineBranchProbabilityInfo *MBPI = nullptr;
   bool OptSize = false;
   bool Pack = true;
+  bool KeepLines = false; // -O0: no instruction before an earlier line's
   unsigned BranchBytes = 4;
   bool BranchPrefix = false;
   DenseMap<const MachineBasicBlock *, bool> CCLiveIn;
@@ -420,6 +422,19 @@ void NUONPacketizer::addDeps(std::vector<Node> &Nodes) {
           Lat = std::max(Lat, 1u);
         }
       }
+      // Memory below the stack pointer is not safe from an interrupt
+      // handler: loads and stores stay on their side of every change to
+      // r31.
+      bool AStack = A.MI->modifiesRegister(NUON::R31, TRI);
+      bool BStack = MB.modifiesRegister(NUON::R31, TRI);
+      if ((AStack && MB.mayLoadOrStore()) || (BStack && MA.mayLoadOrStore()))
+        Dep = true;
+      // Unoptimised code keeps the order of source lines for debugging.
+      if (KeepLines && I + 1 == J) {
+        const DebugLoc &DA = MA.getDebugLoc(), &DB = MB.getDebugLoc();
+        if (DA && DB && DA.getLine() != DB.getLine())
+          Dep = true;
+      }
       if (Dep)
         addEdge(Nodes, I, J, Lat);
     }
@@ -567,6 +582,9 @@ int NUONPacketizer::scheduleSegment(std::vector<Node> &Nodes, int Start) {
         }
       for (unsigned K = 0; K < Ready.size(); ++K) {
         Node &Nd = Nodes[Ready[K]];
+        // Without packing, keep the program's order.
+        if (!Pack && Ready[K] != N - Left)
+          continue;
         if (Nd.Earliest > Cycle)
           continue;
         if ((int)Ready[K] == BranchCC && !ccReady())
@@ -1061,6 +1079,7 @@ bool NUONPacketizer::runOnMachineFunction(MachineFunction &MF) {
   MBPI = &getAnalysis<MachineBranchProbabilityInfoWrapperPass>().getMBPI();
   OptSize = MF.getFunction().hasOptSize();
   Pack = EnablePacking;
+  KeepLines = MF.getTarget().getOptLevel() == CodeGenOptLevel::None;
 
   // Branches start short and grow as far as the function needs.
   unsigned Bytes = 0;
