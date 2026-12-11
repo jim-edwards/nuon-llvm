@@ -57,7 +57,7 @@ public:
   EmitInstrWithCustomInserter(MachineInstr &MI,
                               MachineBasicBlock *MBB) const override;
 
-  bool areJTsAllowed(const Function *Fn) const override { return false; }
+  bool areJTsAllowed(const Function *Fn) const override { return true; }
 
   // The unwinder enters a landing pad with the exception in r0 and the
   // selector in r1.

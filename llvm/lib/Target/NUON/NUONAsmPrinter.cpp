@@ -255,10 +255,14 @@ bool NUONAsmPrinter::isBlockOnlyReachableByFallthrough(
   const MachineBasicBlock *Pred = *MBB->pred_begin();
   if (!Pred->isLayoutSuccessor(MBB))
     return false;
-  for (const MachineInstr &MI : Pred->instrs())
+  for (const MachineInstr &MI : Pred->instrs()) {
+    // A jump table or computed goto may lead anywhere.
+    if (MI.isIndirectBranch())
+      return false;
     for (const MachineOperand &MO : MI.operands())
       if (MO.isMBB() && MO.getMBB() == MBB)
         return false;
+  }
   return true;
 }
 
