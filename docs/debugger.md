@@ -94,11 +94,19 @@ lldb prog.elf -o 'gdb-remote 5555'
 `--sp` sets r31 for code without a `crt0`. `nuondbg.py version`, `regs`
 and `read ADDR LEN` are quick checks without LLDB.
 
-A running stub can be replaced without a reboot: link the new one at a
-free address (`0x407B0000` and below in SDRAM have been used), write it
-through the running stub, and resume into its `lb_entry` (`r0` the old
-stub's `tty_fd`, `r1` 1); its `install()` accepts the stores the old stub
-patched. About 30 s for 20 KB.
+A running stub (nuonstub 13 or later) can be replaced without a reboot:
+link the new one at another free 64 KB with its entry at `mon_entry`, and
+`nuondbg.py swap` writes it through the running one (each 1 KB checked by
+CRC), passes on the program file, and resumes into it:
+
+```sh
+clang --target=nuon -O2 -c payload/nuonstub.c -o nuonstub.o
+clang --target=nuon -nostartfiles -Wl,--elf -Wl,-B,0x80730000 -Wl,-e,_mon_entry nuonstub.o -o stub.elf
+python3 host/nuondbg.py swap stub.elf          # about 15 s
+```
+
+The program's registers do not carry over: `serve --disc` loads it again
+if it has not run yet.
 
 ## How it works
 
@@ -186,12 +194,6 @@ controller port, and the HAL link to the PC with it.
 - **Break-in in BIOS code.** A program that spends a long time inside one
   BIOS call is stopped only when it returns to its own code.
 - **Code in local memory.** Break-in stops only programs in main memory.
-- **Replacing the stub.** A new stub, linked elsewhere (`0x80610000`),
-  can be written through the running one over the HAL link (13 KB in
-  22 s) and started as if it were the program; its `install()` accepts
-  the BIOS stores the old stub patched. That has been done by hand; a
-  `nuondbg.py` command for it would save the 5-minute tty load and a
-  reboot each time the stub changes.
 - Breakpoints in delay slots, and stepping through `rti`.
 - Programs loaded from COFF (SDK) files: relink their objects with clang
   `-Wl,--elf` for now.

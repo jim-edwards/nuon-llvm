@@ -4,11 +4,17 @@
     python3 host/nuondbg.py version
     python3 host/nuondbg.py regs
     python3 host/nuondbg.py read ADDR LEN
-    python3 host/nuondbg.py serve [--load PROGRAM.elf] [--listen 5555]
+    python3 host/nuondbg.py serve [--disc [--update NEWER.elf]] [--load PROGRAM.elf] [--listen 5555]
+    python3 host/nuondbg.py swap NEW-STUB.elf
 
-Start the stub first: with linkboot on the player,
+The stub is on the debug monitor disc (host/mkdebugdisc.py): serve --disc
+starts the program the disc carries. Or, with linkboot on the player,
 
     python3 host/linkboot.py --area 80740000:10000 run nuonstub.o &
+
+swap puts a new stub in place of the running one (nuonstub 13 or later),
+for working on the stub: link it at another free 64 KB with its entry at
+mon_entry, e.g. -Wl,-B,0x80730000 -Wl,-e,_mon_entry.
 
 `serve` is a GDB remote serial protocol server for LLDB from nuon-llvm:
 
@@ -686,6 +692,52 @@ def from_disc(target, update):
     target.stub.sync_caches()
 
 
+def write_checked(stub, addr, data):
+    """Writes data, each 1 KB block checked by its CRC and written again
+    until it is right."""
+    for off in range(0, len(data), 1024):
+        chunk = data[off:off + 1024]
+        for _ in range(8):
+            stub.write(addr + off, chunk)
+            if stub.crcs(addr + off, len(chunk), 10)[0] == zlib.crc32(chunk):
+                break
+        else:
+            raise SystemExit("nuondbg: %08x never came out right" % (addr + off))
+
+
+def swap(stub, path):
+    """Puts a new stub in place of the running one, without a reboot. path
+    is nuonstub linked at a free 64 KB (not the running stub's) with its
+    entry at mon_entry; it takes over in debug mode with the program file
+    the running one had."""
+    try:
+        old_lo, coff, size, tty, free = struct.unpack(">5I", stub.call("Y"))
+    except SystemExit:
+        raise SystemExit("nuondbg: the running stub cannot be swapped (nuonstub 13 or later can)")
+    segs, entry = elf_segments(path)
+    lo = min(a for a, _, _ in segs)
+    hi = max(a + m for a, _, m in segs)
+    if lo < old_lo + 0x10000 and old_lo < hi:
+        raise SystemExit("nuondbg: %s (%08x-%08x) is where the running stub is (%08x)" % (
+            path, lo, hi, old_lo))
+    if hi - lo > 0xFF00:
+        raise SystemExit("nuondbg: %s is bigger than 64 KB" % path)
+    start = time.time()
+    for addr, data, memsz in segs:
+        write_checked(stub, addr, data + bytes(memsz - len(data)))
+    boot = (lo + 0xFF00) & ~0xF      # struct mon_boot, at the end of its 64 KB
+    write_checked(stub, boot, struct.pack(">8I", 0x4E4D4F4E, 2, coff, size, free, tty, 1, 0))
+    regs = stub.regs()
+    regs[REG_PC], regs[0], regs[REG_RZ] = entry, boot, 0
+    stub.set_regs(regs)
+    stub.sync_caches()
+    stub.send("c")
+    time.sleep(2)
+    stub.drain(1.0)
+    print("nuondbg: %s in place of the stub at %08x (%.0f s): %s" % (
+        path, old_lo, time.time() - start, stub.version()), file=sys.stderr)
+
+
 def find_llvm_mc(given):
     for c in [given, shutil.which("llvm-mc")]:
         if c and os.path.exists(c):
@@ -701,6 +753,8 @@ def main():
     sub.add_parser("version")
     sub.add_parser("regs")
     p = sub.add_parser("read"); p.add_argument("addr"); p.add_argument("len")
+    p = sub.add_parser("swap", help="put a new stub in place of the running one")
+    p.add_argument("stub", help="nuonstub linked at another free 64 KB, entry mon_entry")
     ap.add_argument("--trap", choices=sorted(TRAPS), default="loop",
                     help="what a breakpoint plants (default: loop)")
     p = sub.add_parser("serve")
@@ -730,6 +784,9 @@ def main():
         print("signal %d, excepsrc %08x" % (sig, excep))
         for i in range(0, NREGS, 4):
             print("  ".join("%-7s %08x" % (REG_NAMES[j], regs[j]) for j in range(i, min(i + 4, NREGS))))
+        return 0
+    if args.cmd == "swap":
+        swap(stub, args.stub)
         return 0
     if args.cmd == "read":
         addr = int(args.addr, 16)

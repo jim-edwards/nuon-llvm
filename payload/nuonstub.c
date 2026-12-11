@@ -36,6 +36,7 @@
  *   P             -> P entry n ranges       load the disc's program (debug monitor)
  *   H addr len k  -> H crcs                 CRC-32s of the blocks of 2^k bytes
  *   Q reg count   -> Q status bytes         one HAL read of the serial device (a test)
+ *   Y             -> Y words                the stub's address, the program file, tty
  *   L             -> T, then after c: R     run into a loop trap in the stub (a test)
  *
  * Registers, as 32-bit words: r0-r31, pc, cc, rc0, rc1, rx, ry, ru, rv,
@@ -52,7 +53,7 @@
 #include "hallink.h"
 #include "monitor.h"
 
-#define STUB_VERSION "nuonstub 12"
+#define STUB_VERSION "nuonstub 13"
 #define NREGS   49
 #define REG_PC  32
 #define MAX_MSG 600     /* longest message from the PC */
@@ -857,8 +858,9 @@ static const char *load_coff(const unsigned char *c, unsigned long size, unsigne
 }
 
 /* The SDK's C library keeps __heap_max (0x80750000) and __stack_top
-   (0x80760000) next to each other in its data. With the stub in the 64 KB
-   under 0x80750000, the heap has to stop below it: the stack, above, keeps
+   (0x80760000) next to each other in its data. With the stub under
+   0x80750000 (at MON_BASE, or wherever a swapped-in stub went), the heap
+   has to stop below it: the stack, above, keeps
    its place (moving __stack_top down made a sample program abort). Returns
    1 if the program's __heap_max was lowered. */
 static int cap_heap(void)
@@ -866,7 +868,7 @@ static int cap_heap(void)
     volatile unsigned long *w;
     int i;
 
-    if (stub_lo < 0x80740000UL || stub_lo >= 0x80750000UL)
+    if (stub_lo < 0x80100000UL || stub_lo >= 0x80750000UL)
         return 0;
     for (i = 0; i < n_ranges; i++) {
         unsigned long a = (ranges[i][0] + 3) & ~3UL, e = ranges[i][0] + ranges[i][1];
@@ -1046,6 +1048,16 @@ static void command(int cmd, const unsigned char *p, int n)
         send_msg('Q', reply, 8 + p[1]);
         break;
     }
+    case 'Y':
+        /* where the stub is and the program file it has: for a new stub
+           swapped in (host/nuondbg.py swap) */
+        put32(reply, stub_lo);
+        put32(reply + 4, (unsigned long)prog_coff);
+        put32(reply + 8, prog_size);
+        put32(reply + 12, (unsigned long)tty_fd);
+        put32(reply + 16, (unsigned long)prog_free);
+        send_msg('Y', reply, 20);
+        break;
     case 'H':
         /* CRCs of the blocks of 2^p[8] bytes from addr, at most 128 */
         if (n < 9 || p[8] < 6 || p[8] > 20)
