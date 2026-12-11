@@ -103,6 +103,16 @@ MPE_ALLOC_USER, MPE_ALLOC_BIOS = 0x1000000, 0x2000000
 MAIN_TID = 4                            # thread n + 1 is MPE n
 POLL_EVERY = 0.3                        # seconds between looks at MPEs 0-2 while running
 HANDLER_SCAN = 1024                     # bytes after a breakpoint looked at for rti
+# The memory LLDB may read and write: MPE3's local memory, SDRAM, system RAM,
+# the BIOS ROM. Other MPEs' windows are left out: MPE3 reading its own one
+# locks the bus.
+MEMORY_MAP = [(0x20000000, 0x00800000, "rwx"), (0x40000000, 0x00800000, "rw"),
+              (0x80000000, 0x00800000, "rwx"), (0xF0000000, 0x00200000, "rx")]
+# LLDB keeps the values of its expressions in memory it allocates (_M): the
+# 12 KB above the stub's code and data in its 64 KB, which the program's heap
+# and stack keep out of. Without it, LLDB picks an address of its own
+# (0xee000000), which on a player lands in real memory.
+SCRATCH = (0xC000, 0xF000)
 READ_MAX = 512
 WRITE_MAX = 512
 WRITE_WINDOW = 4    # writes in flight
@@ -257,9 +267,7 @@ class Stub:
         payload = msg[1]
         entry, n = struct.unpack(">I", payload[:4])[0], payload[4]
         ranges = [struct.unpack_from(">II", payload, 5 + 8 * i) for i in range(n)]
-        if len(payload) > 5 + 8 * n and not payload[5 + 8 * n]:
-            print("nuondbg: the program's heap limit was not found; its heap may run "
-                  "over the monitor", file=sys.stderr)
+        self.heap_capped = not (len(payload) > 5 + 8 * n and not payload[5 + 8 * n])
         return entry, ranges
 
     def crcs(self, addr, length, shift):
@@ -824,6 +832,8 @@ class RspServer:
         self.thread = MAIN_TID      # for registers and local memory (Hg)
         self.event = (MAIN_TID, None)   # the thread that stopped, and its signal
         self.detached = False       # the program runs: stop it for the next debugger
+        self.allocations = {}       # LLDB's: address -> size
+        self.scratch_next = None
 
     def serve(self):
         self.stopped()
@@ -879,6 +889,27 @@ class RspServer:
             t.signal = 2
         self.detached = False
         self.stopped()
+
+    def memory_region(self, addr):
+        """qMemoryRegionInfo: the region of the NUON memory map at addr, or
+        the unmapped space up to the next one."""
+        for start, size, perms in MEMORY_MAP:
+            if start <= addr < start + size:
+                return "start:%x;size:%x;permissions:%s;" % (start, size, perms)
+        nxt = min([start for start, _, _ in MEMORY_MAP if start > addr] + [1 << 32])
+        return "start:%x;size:%x;" % (addr, nxt - addr)
+
+    def allocate(self, size):
+        """_M: memory for LLDB's expressions, in the stub's spare 12 KB."""
+        base = self.target.stub.base()
+        if self.scratch_next is None:
+            self.scratch_next = base + SCRATCH[0]
+        addr = (self.scratch_next + 15) & ~15
+        if addr + size > base + SCRATCH[1]:
+            return "E01"
+        self.scratch_next = addr + size
+        self.allocations[addr] = size
+        return "%x" % addr
 
     def clear_breakpoints(self):
         """Removes every breakpoint: at detach, and when a debugger connects
@@ -993,6 +1024,15 @@ class RspServer:
         if p == "qOffsets":
             return "Text=0;Data=0;Bss=0"
         if p == "qSymbol::":
+            return "OK"
+        if p.startswith("qMemoryRegionInfo:"):
+            return self.memory_region(int(p[18:], 16))
+        if p.startswith("_M"):
+            return self.allocate(int(p[2:].split(",")[0], 16))
+        if p.startswith("_m"):
+            self.allocations.pop(int(p[2:], 16), None)
+            if not self.allocations:
+                self.scratch_next = None
             return "OK"
         if p.startswith("qThreadExtraInfo"):
             tid = int(p.split(",")[1], 16)
@@ -1184,6 +1224,38 @@ def load(target, path, sp):
     target.stub.sync_caches()
 
 
+# The older SDK C library (programs linked with -mrom, such as Doom) keeps
+# __heap_max at 0 until its sbrk's first call sets it 64 KB below the stack
+# pointer, over the stub. Its sbrk starts with
+#   mv_s #__heap_top,r1; mv_s #__heap_max,r3; ld_s (r1),r2; ld_s (r3),r4; cmp #0,r2
+# and keeps a __heap_max that is set already.
+OLD_SBRK = re.compile(rb"[\x88-\x8f]...[\xdc-\xdf].[\x88-\x8f]...[\xdc-\xdf].\xc8\x22\xc8\x64\x20\x02",
+                      re.S)
+
+
+def old_heap_max(code, base):
+    """The address of __heap_max in code (at base) with the older sbrk, or None."""
+    for m in OLD_SBRK.finditer(code):
+        i = m.start()
+        h = struct.unpack_from(">6H", code, i)
+        if (base + i) % 2 or (h[2] >> 5) & 31 != 1 or (h[5] >> 5) & 31 != 3:
+            continue
+        # mv_s #imm,rN with an ext prefix: the prefix has bits 5-31
+        return (((h[3] & 0x7FF) << 16 | h[4]) << 5 | (h[5] & 31)) & 0xFFFFFFFF
+    return None
+
+
+def cap_old_heap(target, lo, at):
+    """Sets the older library's __heap_max (at) to the stub, unless its sbrk
+    ran already."""
+    if struct.unpack(">I", target.stub.read(at, 4))[0] == 0:
+        target.write(at, struct.pack(">I", lo))
+        print("nuondbg: the program's heap (older SDK library) stops at the stub, %08x" % lo,
+              file=sys.stderr)
+        return True
+    return False
+
+
 def cap_heap(target, segs, lo):
     """The SDK's C library keeps __heap_max (0x80750000) and __stack_top
     (0x80760000) together in its data, and its heap grows all the way at
@@ -1199,6 +1271,10 @@ def cap_heap(target, segs, lo):
             target.write(addr + i, struct.pack(">I", lo))
             print("nuondbg: the program's heap stops at the stub, %08x" % lo, file=sys.stderr)
             return
+    for addr, data, _ in segs:
+        at = old_heap_max(data, addr)
+        if at is not None and cap_old_heap(target, lo, at):
+            return
     print("nuondbg: the program's heap limit was not found; it may run over the stub at %08x" % lo,
           file=sys.stderr)
 
@@ -1210,6 +1286,9 @@ def from_disc(target, update):
     target.local_ranges = [(a, n) for a, n in ranges if LOCAL[0] <= a < LOCAL[1]]
     print("nuondbg: the monitor loaded the disc's program: entry %08x, %s" % (
         entry, ", ".join("%08x+%x" % r for r in ranges)), file=sys.stderr)
+    if not target.stub.heap_capped and not find_old_heap(target, ranges):
+        print("nuondbg: the program's heap limit was not found; its heap may run "
+              "over the monitor", file=sys.stderr)
     if update:
         segs, new_entry = elf_segments(update)
         shift = 10
@@ -1242,6 +1321,24 @@ def from_disc(target, update):
     target.regs[REG_PC] = entry
     target.stub.set_regs(target.regs)
     target.stub.sync_caches()
+
+
+def find_old_heap(target, ranges):
+    """Looks for the older library's sbrk in the code the monitor loaded,
+    from the end (the C library comes last), and caps its heap."""
+    lo = target.stub.base()
+    block = 16384
+    for addr, size in ranges:
+        if not 0x80000000 <= addr < 0x80800000:
+            continue
+        end = addr + size
+        while end > addr:
+            start = max(addr, end - block)
+            at = old_heap_max(target.stub.read(start, end + 16 - start if end < addr + size else end - start), start)
+            if at is not None:
+                return cap_old_heap(target, lo, at)
+            end = start
+    return False
 
 
 def write_checked(stub, addr, data):
