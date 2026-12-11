@@ -1,0 +1,1077 @@
+//===-- NUONPacketizer.cpp - Schedule instructions into packets -----------===//
+//
+// Part of the nuon-llvm project, under the Apache License v2.0 with LLVM
+// Exceptions. See the LICENSE file for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// The MPE issues one packet per cycle, holding at most one instruction for
+// each function unit (ECU, MEM, ALU, MUL, RCU). This pass schedules each
+// basic block, after register allocation, into such packets and bundles
+// them. It keeps the rules of the pipeline, which does not interlock:
+//
+// - All instructions of a packet read their registers before any writes
+//   one: an instruction may use a register that another in its packet
+//   overwrites, but not the result of one in its packet.
+// - A load's result, and that of a multiply other than addm, subm and
+//   buttm, is not available in the next packet, and no other instruction
+//   may write that register there.
+// - The packet after a load may hold no MEM unit move (the register write
+//   port is busy); the packet after such a multiply no addm, subm or buttm.
+// - A branch tests the condition codes of the packets before it.
+// - At most 16 bytes and one extension prefix per packet, and at most one
+//   instruction using the shared register port (jmp/jsr through a register,
+//   addr/mvr from a register, the and/or/eor/ftst forms shifted or rotated
+//   by a register, mul shifted by a register).
+//
+// Every ALU instruction sets the condition codes, but few of those values
+// are read. Only flags that a later instruction reads order the
+// instructions; an instruction whose flags are dead may go anywhere except
+// between a compare and the branch that tests it.
+//
+// Branches, calls and returns have two delay slots: the two packets after
+// them run before control moves (the "nop" forms leave those two cycles
+// empty instead). The pass places a block's branch, or a call, as early as
+// its inputs allow, so that the packets scheduled after it fill the delay
+// slots. It uses the nop form when the slots would mostly be empty.
+//
+// Successors start without looking back: the last packet a block runs
+// before control leaves it (the last delay slot, or the last packet) holds
+// no load or two-cycle multiply. So do the delay slots of a call, which end
+// in the callee.
+//
+//===----------------------------------------------------------------------===//
+
+#include "MCTargetDesc/NUONBaseInfo.h"
+#include "MCTargetDesc/NUONMCTargetDesc.h"
+#include "NUON.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/Analysis/AliasAnalysis.h"
+#include "llvm/CodeGen/MachineBranchProbabilityInfo.h"
+#include "llvm/CodeGen/MachineFunctionPass.h"
+#include "llvm/CodeGen/MachineInstrBuilder.h"
+#include "llvm/CodeGen/MachineInstrBundle.h"
+#include "llvm/CodeGen/TargetInstrInfo.h"
+#include "llvm/CodeGen/TargetRegisterInfo.h"
+#include "llvm/CodeGen/TargetSubtargetInfo.h"
+#include "llvm/IR/Function.h"
+#include "llvm/InitializePasses.h"
+#include "llvm/Support/CommandLine.h"
+
+using namespace llvm;
+
+#define DEBUG_TYPE "nuon-packetizer"
+
+static cl::opt<bool>
+    EnablePacking("nuon-packetize", cl::init(true), cl::Hidden,
+                  cl::desc("Schedule several instructions per NUON packet"));
+static cl::opt<bool>
+    EnableDelaySlots("nuon-delay-slots", cl::init(true), cl::Hidden,
+                     cl::desc("Fill the delay slots of NUON branches"));
+
+namespace {
+
+constexpr unsigned MaxPacketBytes = 16;
+
+bool isTwoCycleMul(const MachineInstr &MI) {
+  if (NUON::getUnit(MI.getDesc()) != NUON::UnitMUL)
+    return false;
+  switch (MI.getOpcode()) {
+  case NUON::ADDM_rrr32:
+  case NUON::SUBM_rrr32:
+  case NUON::BUTTM_rrr32:
+    return false;
+  default:
+    return true;
+  }
+}
+
+bool isAddmLike(unsigned Opc) {
+  return Opc == NUON::ADDM_rrr32 || Opc == NUON::SUBM_rrr32 ||
+         Opc == NUON::BUTTM_rrr32;
+}
+
+bool isMemMove(unsigned Opc) {
+  switch (Opc) {
+  case NUON::MVS_rr16:
+  case NUON::MVS_ri16:
+  case NUON::MVS_ri32:
+  case NUON::MVS_ri48:
+  case NUON::MVV16:
+  case NUON::MIRROR32:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// The instructions that read the shared register port.
+bool usesSharedPort(unsigned Opc) {
+  switch (Opc) {
+  case NUON::JMPI_cc32:
+  case NUON::JMPIN_cc32:
+  case NUON::JSRI_cc32:
+  case NUON::JSRIN_cc32:
+  case NUON::CALLR:
+  case NUON::BRIND:
+  case NUON::ADDR_rr16:
+  case NUON::MVR_rr16:
+  case NUON::AND_rshrr32:
+  case NUON::OR_rshrr32:
+  case NUON::EOR_rshrr32:
+  case NUON::AND_rrotr32:
+  case NUON::OR_rrotr32:
+  case NUON::EOR_rrotr32:
+  case NUON::FTST_rshrr32:
+  case NUON::FTST_rrotr32:
+  case NUON::MUL_rshrr32:
+  case NUON::MUL_ishrr32:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// Loads and stores of control registers, which the ECU or other units see
+// directly (rz, for instance), stay out of delay slots and in order.
+bool accessesControlRegister(const MachineInstr &MI) {
+  switch (MI.getOpcode()) {
+  case NUON::LDS_ctl16:
+  case NUON::STS_ctl16:
+  case NUON::STS_ictl32:
+    return true;
+  case NUON::LDS_abs32:
+  case NUON::STS_abs32:
+    for (const MachineOperand &MO : MI.operands())
+      if (MO.isImm() && MO.getImm() >= NUON::CtlBase)
+        return true;
+    return false;
+  default:
+    return false;
+  }
+}
+
+enum EnderKind { EndNone, EndBarrier, EndCall, EndBranch };
+
+struct Node {
+  MachineInstr *MI = nullptr;
+  unsigned Index = 0;
+  unsigned Unit = 0;
+  unsigned Size = 0;
+  bool Prefix = false;
+  bool Port = false;
+  bool TwoCycle = false;
+  bool Load = false;
+  bool MemMove = false;
+  bool AddmLike = false;
+  bool Unsafe = false;   // may not sit in a delay slot
+  bool DeadCCDef = false;
+  bool LiveCCDef = false;
+  SmallVector<unsigned, 4> DefUnits, UseUnits;
+  SmallVector<std::pair<unsigned, unsigned>, 8> Succs; // node, latency
+  SmallVector<unsigned, 4> CCReaders; // for a live CC def
+  unsigned NumPreds = 0;
+  unsigned Height = 0;
+  unsigned Bonus = 0; // feeds the segment's branch, which wants two packets after it
+  int Earliest = 0;
+  int Cycle = -1;
+};
+
+struct Packet {
+  SmallVector<MachineInstr *, 5> Insts;
+  unsigned Units = 0;
+  unsigned Bytes = 0;
+  unsigned Prefixes = 0;
+  bool Port = false;
+  bool HasLoad = false;     // a load: no MEM move in the next packet
+  bool HasMul = false;      // a two-cycle multiply: no addm/subm next
+  bool HasTwoCycle = false; // results land after the next packet
+  bool Fixed = false;       // an inline asm statement, on its own
+};
+
+class NUONPacketizer : public MachineFunctionPass {
+public:
+  static char ID;
+  NUONPacketizer() : MachineFunctionPass(ID) {}
+
+  StringRef getPassName() const override { return "NUON packetizer"; }
+  void getAnalysisUsage(AnalysisUsage &AU) const override {
+    AU.setPreservesCFG();
+    AU.addRequired<AAResultsWrapperPass>();
+    AU.addRequired<MachineBranchProbabilityInfoWrapperPass>();
+    MachineFunctionPass::getAnalysisUsage(AU);
+  }
+  bool runOnMachineFunction(MachineFunction &MF) override;
+
+private:
+  const TargetInstrInfo *TII = nullptr;
+  const TargetRegisterInfo *TRI = nullptr;
+  AAResults *AA = nullptr;
+  const MachineBranchProbabilityInfo *MBPI = nullptr;
+  bool OptSize = false;
+  bool Pack = true;
+  unsigned BranchBytes = 4;
+  bool BranchPrefix = false;
+  DenseMap<const MachineBasicBlock *, bool> CCLiveIn;
+  DenseMap<const MachineInstr *, bool> CCDefLive;
+
+  // The block being scheduled.
+  MachineBasicBlock *MBB = nullptr;
+  std::vector<Packet> Packets;
+  DenseMap<unsigned, int> ReadReady;  // register unit -> first cycle to read
+  DenseMap<unsigned, int> WriteReady; // register unit -> first cycle to write
+  int OpenCCUntil = -1; // a live CC value is read up to this cycle
+  int BranchCC = -1;    // the node whose flags the segment's branch tests
+
+  void computeCCLiveness(MachineFunction &MF);
+  void packetizeBlock(MachineBasicBlock &B);
+  void fillNode(Node &N, MachineInstr &MI);
+  void addDeps(std::vector<Node> &Nodes);
+  static void addEdge(std::vector<Node> &Nodes, unsigned From, unsigned To,
+                      unsigned Lat);
+  int scheduleSegment(std::vector<Node> &Nodes, int Start);
+  bool fits(const Packet &P, int Cycle, const Node &N) const;
+  void place(Node &N, int Cycle);
+  Packet &packetAt(int Cycle);
+  struct EnderPlan {
+    int Packet = -1;
+    bool Delay = false;
+  };
+  void enderShape(const MachineInstr &MI, unsigned &Size, bool &Prefix,
+                  bool &Port) const;
+  bool canHold(int J, const MachineInstr &MI) const;
+  EnderPlan planEnder(std::vector<Node> &Nodes, int Start, int End,
+                      ArrayRef<MachineInstr *> Enders, int MaxJ);
+  int emitEnder(const EnderPlan &Plan, ArrayRef<MachineInstr *> Enders);
+  int runSegment(ArrayRef<MachineInstr *> Seg, std::vector<Node> &Nodes,
+                 int Start, bool StrictCC,
+                 const MachineInstr *Ender = nullptr);
+  MachineInstr *buildBranch(MachineInstr &MI, bool Delay);
+  void notePacketLatencies(int Cycle, const Node &N);
+};
+
+} // namespace
+
+char NUONPacketizer::ID = 0;
+
+INITIALIZE_PASS_BEGIN(NUONPacketizer, DEBUG_TYPE, "NUON packetizer", false,
+                      false)
+INITIALIZE_PASS_DEPENDENCY(AAResultsWrapperPass)
+INITIALIZE_PASS_DEPENDENCY(MachineBranchProbabilityInfoWrapperPass)
+INITIALIZE_PASS_END(NUONPacketizer, DEBUG_TYPE, "NUON packetizer", false,
+                    false)
+
+FunctionPass *llvm::createNUONPacketizerPass() { return new NUONPacketizer(); }
+
+static bool isECUPseudo(unsigned Opc) {
+  switch (Opc) {
+  case NUON::BR:
+  case NUON::BRCC:
+  case NUON::BRIND:
+  case NUON::RET:
+  case NUON::CALL:
+  case NUON::CALLR:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static bool readsCC(const MachineInstr &MI) {
+  for (const MachineOperand &MO : MI.operands())
+    if (MO.isReg() && MO.isUse() && MO.getReg() == NUON::CC)
+      return true;
+  return false;
+}
+
+// Only ALU instructions set the flags that branches test; the multiplier's
+// mv flag is never read by compiled code.
+static bool writesCC(const MachineInstr &MI) {
+  if (NUON::getUnit(MI.getDesc()) != NUON::UnitALU && !MI.isCall() &&
+      !MI.isInlineAsm())
+    return false;
+  for (const MachineOperand &MO : MI.operands())
+    if (MO.isReg() && MO.isDef() && MO.getReg() == NUON::CC)
+      return true;
+  return MI.isCall() || MI.isInlineAsm();
+}
+
+// Whether the condition codes are live into each block: true when a block
+// reads them before setting them.
+void NUONPacketizer::computeCCLiveness(MachineFunction &MF) {
+  CCLiveIn.clear();
+  for (MachineBasicBlock &B : MF) {
+    bool Live = false;
+    for (MachineInstr &MI : B) {
+      if (MI.isDebugInstr())
+        continue;
+      if (readsCC(MI)) {
+        Live = true;
+        break;
+      }
+      if (writesCC(MI))
+        break;
+    }
+    CCLiveIn[&B] = Live;
+  }
+}
+
+Packet &NUONPacketizer::packetAt(int Cycle) {
+  if ((int)Packets.size() <= Cycle)
+    Packets.resize(Cycle + 1);
+  return Packets[Cycle];
+}
+
+void NUONPacketizer::fillNode(Node &N, MachineInstr &MI) {
+  N.MI = &MI;
+  const MCInstrDesc &D = MI.getDesc();
+  N.Unit = NUON::getUnit(D);
+  N.Size = D.getSize();
+  N.Prefix = NUON::hasPrefix(D);
+  N.Port = usesSharedPort(MI.getOpcode());
+  N.Load = MI.mayLoad();
+  N.TwoCycle = N.Load || isTwoCycleMul(MI);
+  N.MemMove = isMemMove(MI.getOpcode());
+  N.AddmLike = isAddmLike(MI.getOpcode());
+  N.Unsafe = accessesControlRegister(MI) || MI.hasUnmodeledSideEffects() ||
+             MI.isCall() || MI.isBranch() || MI.isReturn();
+  for (const MachineOperand &MO : MI.operands()) {
+    if (!MO.isReg() || !MO.getReg())
+      continue;
+    Register R = MO.getReg();
+    if (R == NUON::CC)
+      continue; // handled apart
+    for (MCRegUnit U : TRI->regunits(R)) {
+      if (MO.isDef())
+        N.DefUnits.push_back(static_cast<unsigned>(U));
+      if (MO.readsReg())
+        N.UseUnits.push_back(static_cast<unsigned>(U));
+    }
+  }
+}
+
+static bool intersects(ArrayRef<unsigned> A, ArrayRef<unsigned> B) {
+  for (unsigned X : A)
+    for (unsigned Y : B)
+      if (X == Y)
+        return true;
+  return false;
+}
+
+void NUONPacketizer::addEdge(std::vector<Node> &Nodes, unsigned From,
+                             unsigned To, unsigned Lat) {
+  for (auto &E : Nodes[From].Succs)
+    if (E.first == To) {
+      E.second = std::max(E.second, Lat);
+      return;
+    }
+  Nodes[From].Succs.push_back({To, Lat});
+  ++Nodes[To].NumPreds;
+}
+
+void NUONPacketizer::addDeps(std::vector<Node> &Nodes) {
+  unsigned N = Nodes.size();
+  for (unsigned J = 0; J != N; ++J) {
+    Node &B = Nodes[J];
+    const MachineInstr &MB = *B.MI;
+    bool BMem = MB.mayLoadOrStore() || B.Unsafe;
+    bool BCCRead = readsCC(MB);
+    bool BCCWrite = B.LiveCCDef;
+    for (unsigned I = 0; I != J; ++I) {
+      Node &A = Nodes[I];
+      const MachineInstr &MA = *A.MI;
+      unsigned Lat = 0;
+      bool Dep = false;
+      unsigned DefLat = A.TwoCycle ? 2 : 1;
+      if (intersects(A.DefUnits, B.UseUnits)) {
+        Dep = true;
+        Lat = std::max(Lat, DefLat);
+      }
+      if (intersects(A.DefUnits, B.DefUnits)) {
+        Dep = true;
+        Lat = std::max(Lat, DefLat);
+      }
+      if (intersects(A.UseUnits, B.DefUnits))
+        Dep = true; // same packet at the earliest
+      // The flags: a compare and its readers, and compares among
+      // themselves, keep their order.
+      if (A.LiveCCDef && (BCCRead || BCCWrite)) {
+        Dep = true;
+        Lat = std::max(Lat, 1u);
+      }
+      if (readsCC(MA) && BCCWrite)
+        Dep = true;
+      // Memory.
+      bool AMem = MA.mayLoadOrStore() || A.Unsafe;
+      if (AMem && BMem) {
+        bool Order;
+        if (A.Unsafe || B.Unsafe)
+          Order = true;
+        else if (MA.hasOrderedMemoryRef() && MB.hasOrderedMemoryRef())
+          Order = true;
+        else if (!MA.mayStore() && !MB.mayStore())
+          Order = false;
+        else
+          Order = MA.mayAlias(AA, MB, /*UseTBAA=*/true);
+        if (Order) {
+          Dep = true;
+          Lat = std::max(Lat, 1u);
+        }
+      }
+      if (Dep)
+        addEdge(Nodes, I, J, Lat);
+    }
+  }
+}
+
+bool NUONPacketizer::fits(const Packet &P, int Cycle, const Node &N) const {
+  if (P.Fixed)
+    return false;
+  if (!Pack && !P.Insts.empty())
+    return false;
+  if (N.Unit < 8 && N.Unit != NUON::UnitCTL && (P.Units & (1u << N.Unit)))
+    return false;
+  if (P.Bytes + N.Size > MaxPacketBytes)
+    return false;
+  if (N.Prefix && P.Prefixes)
+    return false;
+  if (N.Port && P.Port)
+    return false;
+  if (Cycle > 0 && Cycle - 1 < (int)Packets.size()) {
+    const Packet &Prev = Packets[Cycle - 1];
+    if (Prev.HasLoad && N.MemMove)
+      return false;
+    if (Prev.HasMul && N.AddmLike)
+      return false;
+  }
+  // The other direction: a load here and a MEM move already in the next
+  // packet (placed by an earlier segment's delay slots never happens, but
+  // keep the rule whole).
+  if (Cycle + 1 < (int)Packets.size()) {
+    const Packet &Next = Packets[Cycle + 1];
+    for (MachineInstr *MI : Next.Insts) {
+      if (N.Load && isMemMove(MI->getOpcode()))
+        return false;
+      if (isTwoCycleMul(*N.MI) && isAddmLike(MI->getOpcode()))
+        return false;
+    }
+  }
+  // A dead flag write may not land between a compare and its branch.
+  if (N.DeadCCDef && Cycle < OpenCCUntil)
+    return false;
+  return true;
+}
+
+void NUONPacketizer::place(Node &N, int Cycle) {
+  N.Cycle = Cycle;
+  Packet &P = packetAt(Cycle);
+  P.Insts.push_back(N.MI);
+  if (N.Unit < 8 && N.Unit != NUON::UnitCTL)
+    P.Units |= 1u << N.Unit;
+  P.Bytes += N.Size;
+  P.Prefixes += N.Prefix;
+  P.Port |= N.Port;
+  P.HasLoad |= N.Load;
+  P.HasMul |= isTwoCycleMul(*N.MI);
+  P.HasTwoCycle |= N.TwoCycle;
+  notePacketLatencies(Cycle, N);
+}
+
+void NUONPacketizer::notePacketLatencies(int Cycle, const Node &N) {
+  int Lat = N.TwoCycle ? 2 : 1;
+  for (unsigned U : N.DefUnits) {
+    ReadReady[U] = std::max(ReadReady.lookup(U), Cycle + Lat);
+    WriteReady[U] = std::max(WriteReady.lookup(U), Cycle + Lat);
+  }
+  for (unsigned U : N.UseUnits)
+    WriteReady[U] = std::max(WriteReady.lookup(U), Cycle);
+}
+
+// List-schedules Nodes from cycle Start; returns the first cycle after the
+// last packet used (at least Start).
+int NUONPacketizer::scheduleSegment(std::vector<Node> &Nodes, int Start) {
+  unsigned N = Nodes.size();
+  if (!N)
+    return Start;
+  // Heights: the longest path to the end of the segment.
+  for (unsigned I = N; I-- > 0;) {
+    unsigned H = Nodes[I].Bonus;
+    for (auto &E : Nodes[I].Succs)
+      H = std::max(H, Nodes[E.first].Height + std::max(E.second, 1u));
+    Nodes[I].Height = H;
+  }
+  // Earliest cycles from what earlier segments left in flight.
+  for (Node &Nd : Nodes) {
+    int E = Start;
+    for (unsigned U : Nd.UseUnits)
+      E = std::max(E, ReadReady.lookup(U));
+    for (unsigned U : Nd.DefUnits)
+      E = std::max(E, WriteReady.lookup(U));
+    Nd.Earliest = E;
+  }
+
+  // The compare that the segment's branch tests: only up to three ALU
+  // packets (the branch's own and its two delay slots) can follow it, since
+  // each ALU instruction sets the flags. It waits until the rest of the ALU
+  // work that does not depend on it fits there.
+  std::vector<bool> AfterCC(N, false);
+  if (BranchCC >= 0) {
+    SmallVector<unsigned, 16> Work{(unsigned)BranchCC};
+    while (!Work.empty()) {
+      unsigned X = Work.pop_back_val();
+      for (auto &E : Nodes[X].Succs)
+        if (!AfterCC[E.first]) {
+          AfterCC[E.first] = true;
+          Work.push_back(E.first);
+        }
+    }
+  }
+  auto ccReady = [&]() {
+    unsigned ALU = 0, H = 0;
+    for (unsigned I = 0; I != N; ++I) {
+      if ((int)I == BranchCC || AfterCC[I] || Nodes[I].Cycle >= 0)
+        continue;
+      if (Nodes[I].Unit == NUON::UnitALU)
+        ++ALU;
+      H = std::max(H, Nodes[I].Height);
+    }
+    return ALU <= 3 && H <= 2;
+  };
+
+  SmallVector<unsigned, 32> Ready;
+  for (unsigned I = 0; I != N; ++I)
+    if (!Nodes[I].NumPreds)
+      Ready.push_back(I);
+  unsigned Left = N;
+  int Cycle = Start;
+  int End = Start;
+  while (Left) {
+    // Live flag values whose readers are not all placed keep dead flag
+    // writes out.
+    bool Added = true;
+    while (Added) {
+      Added = false;
+      llvm::sort(Ready, [&](unsigned A, unsigned B) {
+        if (Nodes[A].Height != Nodes[B].Height)
+          return Nodes[A].Height > Nodes[B].Height;
+        return A < B;
+      });
+      OpenCCUntil = -1;
+      for (Node &D : Nodes)
+        if (D.LiveCCDef && D.Cycle >= 0 && D.Cycle < Cycle) {
+          for (unsigned R : D.CCReaders)
+            if (Nodes[R].Cycle < 0 || Nodes[R].Cycle > Cycle)
+              OpenCCUntil = INT_MAX;
+        }
+      for (unsigned K = 0; K < Ready.size(); ++K) {
+        Node &Nd = Nodes[Ready[K]];
+        if (Nd.Earliest > Cycle)
+          continue;
+        if ((int)Ready[K] == BranchCC && !ccReady())
+          continue;
+        if (!fits(packetAt(Cycle), Cycle, Nd))
+          continue;
+        place(Nd, Cycle);
+        End = std::max(End, Cycle + 1);
+        --Left;
+        unsigned Idx = Ready[K];
+        Ready.erase(Ready.begin() + K);
+        for (auto &E : Nodes[Idx].Succs) {
+          Node &S = Nodes[E.first];
+          S.Earliest = std::max(S.Earliest, Cycle + (int)E.second);
+          if (--S.NumPreds == 0)
+            Ready.push_back(E.first);
+        }
+        Added = true;
+        break;
+      }
+    }
+    ++Cycle;
+    if (Cycle > Start + 4 * (int)N + 64)
+      report_fatal_error("NUON packetizer made no progress");
+  }
+  OpenCCUntil = -1;
+  return End;
+}
+
+MachineInstr *NUONPacketizer::buildBranch(MachineInstr &MI, bool Delay) {
+  MachineFunction &MF = *MI.getMF();
+  DebugLoc DL = MI.getDebugLoc();
+  auto Always = MachineOperand::CreateImm(NUON::CC_T);
+  MachineInstrBuilder B;
+  switch (MI.getOpcode()) {
+  case NUON::BR:
+    if (Delay)
+      B = BuildMI(MF, DL, TII->get(NUON::BRA16)).add(MI.getOperand(0));
+    else
+      B = BuildMI(MF, DL, TII->get(NUON::BRAN_cc32))
+              .add(Always)
+              .add(MI.getOperand(0));
+    break;
+  case NUON::BRCC: {
+    unsigned CC = MI.getOperand(1).getImm();
+    unsigned Opc = !Delay                  ? NUON::BRAN_cc32
+                   : NUON::isCondCode3(CC) ? NUON::BRA_cc16
+                                           : NUON::BRA_cc32;
+    B = BuildMI(MF, DL, TII->get(Opc)).addImm(CC).add(MI.getOperand(0));
+    break;
+  }
+  case NUON::BRIND:
+    B = BuildMI(MF, DL, TII->get(Delay ? NUON::JMPI_cc32 : NUON::JMPIN_cc32))
+            .add(Always)
+            .add(MI.getOperand(0));
+    break;
+  case NUON::RET:
+    B = BuildMI(MF, DL, TII->get(Delay ? NUON::RTS16 : NUON::RTSN16))
+            .add(Always);
+    break;
+  case NUON::CALL:
+    B = BuildMI(MF, DL, TII->get(Delay ? NUON::JSR_cc64 : NUON::JSRN_cc64))
+            .add(Always)
+            .add(MI.getOperand(0));
+    break;
+  case NUON::CALLR:
+    B = BuildMI(MF, DL, TII->get(Delay ? NUON::JSRI_cc32 : NUON::JSRIN_cc32))
+            .add(Always)
+            .add(MI.getOperand(0));
+    break;
+  default:
+    llvm_unreachable("not a NUON branch pseudo");
+  }
+  // Keep what the call clobbers and uses, for anyone still looking.
+  for (const MachineOperand &MO : MI.operands())
+    if ((MO.isReg() && MO.isImplicit()) || MO.isRegMask())
+      B.add(MO);
+  return B;
+}
+
+static unsigned branchSize(unsigned Opc, unsigned BranchBytes) {
+  switch (Opc) {
+  case NUON::BR:
+  case NUON::BRCC:
+    return BranchBytes;
+  case NUON::CALL:
+    return 8;
+  default:
+    return 4;
+  }
+}
+
+// The size, prefix and port use of the branch an ECU pseudo becomes.
+void NUONPacketizer::enderShape(const MachineInstr &MI, unsigned &Size,
+                                bool &Prefix, bool &Port) const {
+  unsigned Opc = MI.getOpcode();
+  Size = branchSize(Opc, BranchBytes);
+  Prefix = Opc == NUON::CALL ||
+           ((Opc == NUON::BR || Opc == NUON::BRCC) && BranchPrefix);
+  Port = usesSharedPort(Opc);
+}
+
+bool NUONPacketizer::canHold(int J, const MachineInstr &MI) const {
+  if (J >= (int)Packets.size())
+    return true;
+  const Packet &P = Packets[J];
+  if (P.Fixed || (P.Units & (1u << NUON::UnitECU)))
+    return false;
+  if (!Pack && !P.Insts.empty())
+    return false;
+  unsigned Size;
+  bool Prefix, Port;
+  enderShape(MI, Size, Prefix, Port);
+  return P.Bytes + Size <= MaxPacketBytes && !(Prefix && P.Prefixes) &&
+         !(Port && P.Port);
+}
+
+// Plans where the ECU instruction(s) ending a segment go: a call, or a
+// block's one or two branches, after the segment's packets Start..End-1.
+// The branch may not come after packet MaxJ. Returns Packet -1 when there
+// is no place.
+NUONPacketizer::EnderPlan
+NUONPacketizer::planEnder(std::vector<Node> &Nodes, int Start, int End,
+                          ArrayRef<MachineInstr *> Enders, int MaxJ) {
+  const MachineInstr &Br = *Enders[0];
+  unsigned Opc = Br.getOpcode();
+  bool Cond = Opc == NUON::BRCC;
+  bool TwoWay = Enders.size() > 1;
+
+  // The earliest packet: after the flags and the jump register are ready,
+  // and after every instruction that may not be in a delay slot. A call's
+  // argument registers may be set in its delay slots: only the register it
+  // jumps through counts.
+  SmallVector<unsigned, 4> UseUnits;
+  if (Opc == NUON::CALLR || Opc == NUON::BRIND)
+    for (MCRegUnit U : TRI->regunits(Br.getOperand(0).getReg()))
+      UseUnits.push_back(static_cast<unsigned>(U));
+  int Earliest = Start;
+  for (unsigned U : UseUnits)
+    Earliest = std::max(Earliest, ReadReady.lookup(U));
+  for (Node &Nd : Nodes) {
+    if (Nd.Unsafe)
+      Earliest = std::max(Earliest, Nd.Cycle + 1);
+    if (Cond && Nd.LiveCCDef)
+      Earliest = std::max(Earliest, Nd.Cycle + 1);
+    if (intersects(Nd.DefUnits, UseUnits))
+      Earliest = std::max(Earliest, Nd.Cycle + (Nd.TwoCycle ? 2 : 1));
+  }
+  auto lastHasTwoCycle = [&](int J) {
+    return J < (int)Packets.size() && Packets[J].HasTwoCycle;
+  };
+
+  EnderPlan Plan;
+  // The delay slot form: the branch at J, the packets after it (up to two)
+  // in its slots.
+  if (EnableDelaySlots && !TwoWay) {
+    for (int K = std::max(Earliest, End - 3); K <= std::min(End, MaxJ); ++K) {
+      if (!canHold(K, Br))
+        continue;
+      // The packet that runs last before control leaves: the second slot,
+      // or the first when the second would be an added nop.
+      if (K + 2 < End && lastHasTwoCycle(K + 2))
+        continue;
+      bool Bad = false;
+      for (Node &Nd : Nodes)
+        if (Nd.Cycle > K && Nd.Unsafe)
+          Bad = true;
+      if (Bad)
+        continue;
+      Plan.Packet = K;
+      break;
+    }
+  }
+  if (Plan.Packet >= 0) {
+    int Filled = std::max(0, std::min(2, End - 1 - Plan.Packet));
+    if (Filled == 2)
+      Plan.Delay = true;
+    else if (Filled == 1) {
+      // A single filled slot pays when the branch is usually taken; a nop
+      // form costs nothing when it is not.
+      if (OptSize)
+        Plan.Delay = Opc == NUON::BR || Opc == NUON::BRCC;
+      else if (!Cond)
+        Plan.Delay = true;
+      else
+        Plan.Delay = MBPI->getEdgeProbability(MBB, Br.getOperand(0).getMBB()) >
+                     BranchProbability(1, 2);
+    }
+    if (Plan.Delay)
+      return Plan;
+  }
+
+  // The nop form: the branch in the last packet. When it may fall
+  // through, that packet must not end in a two-cycle instruction.
+  int K = std::max(Earliest, End - 1);
+  while (!canHold(K, Br) || (Cond && lastHasTwoCycle(K)))
+    ++K;
+  Plan.Packet = K <= MaxJ ? K : -1;
+  Plan.Delay = false;
+  return Plan;
+}
+
+// Emits a planned ender; returns the first cycle after it and its delay
+// slots.
+int NUONPacketizer::emitEnder(const EnderPlan &Plan,
+                              ArrayRef<MachineInstr *> Enders) {
+  auto emitBranch = [&](MachineInstr &MI, int K, bool DelayForm) {
+    unsigned Size;
+    bool Prefix, Port;
+    enderShape(MI, Size, Prefix, Port);
+    MachineInstr *New = buildBranch(MI, DelayForm);
+    Packet &P = packetAt(K);
+    P.Insts.push_back(New);
+    P.Units |= 1u << NUON::UnitECU;
+    P.Bytes += Size;
+    P.Prefixes += Prefix;
+    P.Port |= Port;
+    MI.eraseFromParent();
+  };
+  int K = Plan.Packet;
+  emitBranch(*Enders[0], K, Plan.Delay);
+  if (Plan.Delay) {
+    packetAt(K + 2); // unfilled slots become nop packets
+    return K + 3;
+  }
+  if (Enders.size() > 1) {
+    // bra cc,T,nop, then bra F,nop in the next packet.
+    emitBranch(*Enders[1], K + 1, false);
+    return K + 2;
+  }
+  return K + 1;
+}
+
+// Builds the nodes of a segment's instructions and schedules them from
+// cycle Start. StrictCC orders every dead flag write before the compare
+// whose flags the segment's branch tests.
+int NUONPacketizer::runSegment(ArrayRef<MachineInstr *> Seg,
+                               std::vector<Node> &Nodes, int Start,
+                               bool StrictCC, const MachineInstr *Ender) {
+  Nodes.clear();
+  for (MachineInstr *MI : Seg) {
+    Node Nd;
+    fillNode(Nd, *MI);
+    Nd.Index = Nodes.size();
+    if (writesCC(*MI)) {
+      bool Live = CCDefLive.lookup(MI);
+      Nd.LiveCCDef = Live;
+      Nd.DeadCCDef = !Live;
+    }
+    Nodes.push_back(std::move(Nd));
+  }
+  // The readers of each live flag value.
+  int LastDef = -1;
+  for (unsigned I = 0; I != Nodes.size(); ++I) {
+    if (readsCC(*Nodes[I].MI) && LastDef >= 0)
+      Nodes[LastDef].CCReaders.push_back(I);
+    if (Nodes[I].LiveCCDef || Nodes[I].DeadCCDef)
+      LastDef = Nodes[I].LiveCCDef ? (int)I : -1;
+  }
+  addDeps(Nodes);
+  // What the branch or call at the end needs comes first, so that the rest
+  // can fill its delay slots.
+  if (Ender) {
+    unsigned Opc = Ender->getOpcode();
+    if (Opc == NUON::BRCC && LastDef >= 0)
+      Nodes[LastDef].Bonus = 3;
+    if (Opc == NUON::CALLR || Opc == NUON::BRIND) {
+      Register R = Ender->getOperand(0).getReg();
+      for (Node &Nd : Nodes)
+        if (Nd.MI->definesRegister(R, TRI))
+          Nd.Bonus = 4;
+    }
+    for (Node &Nd : Nodes)
+      if (Nd.Unsafe)
+        Nd.Bonus = std::max(Nd.Bonus, 3u);
+  }
+  if (StrictCC && LastDef >= 0)
+    for (unsigned I = 0; I != (unsigned)LastDef; ++I)
+      if (Nodes[I].DeadCCDef)
+        addEdge(Nodes, I, LastDef, 1);
+  BranchCC = !StrictCC && Ender && Ender->getOpcode() == NUON::BRCC &&
+                     Pack && EnableDelaySlots
+                 ? LastDef
+                 : -1;
+  int End = scheduleSegment(Nodes, Start);
+  BranchCC = -1;
+  return End;
+}
+
+void NUONPacketizer::packetizeBlock(MachineBasicBlock &B) {
+  MBB = &B;
+  Packets.clear();
+  ReadReady.clear();
+  WriteReady.clear();
+  OpenCCUntil = -1;
+
+  // The instructions stay in the block (alias queries need it) until they
+  // go back in packet order.
+  SmallVector<MachineInstr *, 64> All;
+  for (MachineInstr &MI : llvm::make_early_inc_range(B)) {
+    if (MI.getOpcode() == NUON::NOP16) {
+      MI.eraseFromParent();
+      continue;
+    }
+    All.push_back(&MI);
+  }
+
+  // Which flag values are read: scan backwards.
+  bool CCLive = false;
+  for (MachineBasicBlock *S : B.successors())
+    CCLive |= CCLiveIn.lookup(S);
+  CCDefLive.clear();
+  for (unsigned I = All.size(); I-- > 0;) {
+    MachineInstr &MI = *All[I];
+    if (MI.isDebugInstr())
+      continue;
+    if (writesCC(MI)) {
+      CCDefLive[&MI] = CCLive;
+      CCLive = false;
+    }
+    if (readsCC(MI))
+      CCLive = true;
+  }
+
+  // Meta instructions (debug values, CFI, kills) follow the real
+  // instruction before them, or a fixed packet.
+  struct Meta {
+    MachineInstr *MI;
+    MachineInstr *After; // null: see Cycle
+    int Cycle;           // -1: the start of the block
+  };
+  SmallVector<Meta, 16> Metas;
+  DenseMap<MachineInstr *, int> CycleOf;
+  MachineInstr *LastReal = nullptr;
+  int LastFixed = -1;
+  auto addMeta = [&](MachineInstr *MI) {
+    Metas.push_back({MI, LastReal, LastFixed});
+  };
+
+  int Cycle = 0;
+  bool FallsFromLast = true;
+  std::vector<Node> Nodes;
+  SmallVector<MachineInstr *, 32> Seg;
+
+  auto noteCycles = [&]() {
+    for (Node &Nd : Nodes)
+      CycleOf[Nd.MI] = Nd.Cycle;
+  };
+
+  unsigned I = 0;
+  while (I < All.size()) {
+    MachineInstr &MI = *All[I];
+    unsigned Opc = MI.getOpcode();
+    if (MI.isMetaInstruction() && !MI.isInlineAsm() && !MI.isEHLabel()) {
+      addMeta(&MI);
+      ++I;
+      continue;
+    }
+    bool Terminator =
+        isECUPseudo(Opc) && Opc != NUON::CALL && Opc != NUON::CALLR;
+    if (Terminator || Opc == NUON::CALL || Opc == NUON::CALLR) {
+      SmallVector<MachineInstr *, 2> Enders;
+      if (Terminator) {
+        // The rest of the block is its one or two branches.
+        for (unsigned K = I; K < All.size(); ++K) {
+          if (All[K]->isMetaInstruction())
+            addMeta(All[K]);
+          else
+            Enders.push_back(All[K]);
+        }
+        I = All.size();
+      } else {
+        Enders.push_back(&MI);
+        ++I;
+      }
+      // Schedule freely first. When the branch tests flags that a dead
+      // flag write scheduled after the compare would clobber before the
+      // branch can go, schedule again with those writes before the compare.
+      size_t SavedPackets = Packets.size();
+      auto SavedRead = ReadReady, SavedWrite = WriteReady;
+      int End = runSegment(Seg, Nodes, Cycle, false, Enders[0]);
+      int MaxJ = INT_MAX;
+      if (Enders[0]->getOpcode() == NUON::BRCC) {
+        int DCycle = -1;
+        for (Node &Nd : Nodes)
+          if (Nd.LiveCCDef)
+            DCycle = Nd.Cycle;
+        for (Node &Nd : Nodes)
+          if (Nd.DeadCCDef && Nd.Cycle > DCycle && DCycle >= 0)
+            MaxJ = std::min(MaxJ, Nd.Cycle);
+      }
+      EnderPlan Plan = planEnder(Nodes, Cycle, End, Enders, MaxJ);
+      if (Plan.Packet < 0) {
+        Packets.resize(SavedPackets);
+        ReadReady = SavedRead;
+        WriteReady = SavedWrite;
+        End = runSegment(Seg, Nodes, Cycle, true, Enders[0]);
+        Plan = planEnder(Nodes, Cycle, End, Enders, INT_MAX);
+      }
+      noteCycles();
+      Cycle = emitEnder(Plan, Enders); // erases the pseudos
+      Seg.clear();
+      LastReal = nullptr;
+      LastFixed = Cycle - 1;
+      FallsFromLast = false;
+      if (!Terminator) {
+        // The callee runs: nothing is in flight when it returns, and it may
+        // have changed anything.
+        ReadReady.clear();
+        WriteReady.clear();
+      }
+      continue;
+    }
+    if (MI.isInlineAsm() || MI.isEHLabel() || MI.isPosition() ||
+        NUON::getUnit(MI.getDesc()) == NUON::UnitPseudo ||
+        MI.getDesc().getSize() == 0) {
+      // A barrier: everything before it is scheduled first.
+      Cycle = runSegment(Seg, Nodes, Cycle, false);
+      noteCycles();
+      Seg.clear();
+      if (MI.isInlineAsm()) {
+        Packet &P = packetAt(Cycle);
+        P.Insts.push_back(&MI);
+        P.Fixed = true;
+        // Unknown contents: assume the worst of its last packet.
+        P.HasLoad = P.HasMul = P.HasTwoCycle = true;
+        LastFixed = Cycle++;
+        FallsFromLast = true;
+      } else {
+        // A label takes no cycle: it goes between packets.
+        LastReal = nullptr;
+        LastFixed = Cycle - 1;
+        addMeta(&MI);
+      }
+      LastReal = nullptr;
+      ++I;
+      continue;
+    }
+    Seg.push_back(&MI);
+    LastReal = &MI;
+    ++I;
+  }
+  if (!Seg.empty()) {
+    Cycle = runSegment(Seg, Nodes, Cycle, false);
+    noteCycles();
+    Seg.clear();
+    FallsFromLast = true;
+  }
+  // Falling through: the last packet must not end in a two-cycle
+  // instruction.
+  if (FallsFromLast && !Packets.empty() && Packets.back().HasTwoCycle &&
+      B.succ_size())
+    Packets.emplace_back();
+
+  // Put the packets back, with the metas after the packet of the
+  // instruction they follow, in their order.
+  for (MachineInstr &MI : llvm::make_early_inc_range(B))
+    B.remove(&MI);
+  unsigned NextMeta = 0;
+  auto emitMetas = [&](int UpTo) {
+    for (; NextMeta < Metas.size(); ++NextMeta) {
+      Meta &M = Metas[NextMeta];
+      int C = M.Cycle;
+      if (M.After)
+        C = std::max(C, CycleOf.lookup(M.After));
+      if (C > UpTo)
+        break;
+      B.push_back(M.MI);
+    }
+  };
+  emitMetas(-1);
+  for (int C = 0; C < (int)Packets.size(); ++C) {
+    Packet &P = Packets[C];
+    if (P.Insts.empty()) {
+      B.push_back(BuildMI(*B.getParent(), DebugLoc(), TII->get(NUON::NOP16)));
+    } else {
+      MachineInstr *First = P.Insts.front();
+      for (MachineInstr *MI : P.Insts)
+        B.push_back(MI);
+      if (P.Insts.size() > 1)
+        finalizeBundle(B, First->getIterator(), B.instr_end());
+    }
+    emitMetas(C);
+  }
+  emitMetas(INT_MAX);
+}
+
+bool NUONPacketizer::runOnMachineFunction(MachineFunction &MF) {
+  TII = MF.getSubtarget().getInstrInfo();
+  TRI = MF.getSubtarget().getRegisterInfo();
+  AA = &getAnalysis<AAResultsWrapperPass>().getAAResults();
+  MBPI = &getAnalysis<MachineBranchProbabilityInfoWrapperPass>().getMBPI();
+  OptSize = MF.getFunction().hasOptSize();
+  Pack = EnablePacking;
+
+  // Branches start short and grow as far as the function needs.
+  unsigned Bytes = 0;
+  for (MachineBasicBlock &B : MF)
+    for (MachineInstr &MI : B)
+      Bytes += MI.getDesc().getSize();
+  BranchBytes = Bytes > 12000 ? 6 : 4;
+  BranchPrefix = Bytes > 12000;
+
+  computeCCLiveness(MF);
+  for (MachineBasicBlock &B : MF)
+    packetizeBlock(B);
+  return true;
+}

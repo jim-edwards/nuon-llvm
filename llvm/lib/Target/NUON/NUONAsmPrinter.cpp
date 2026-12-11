@@ -6,9 +6,10 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Each machine instruction is emitted as a packet of its own. Compiled code
-// runs from the instruction cache, so packets are placed as llama -c places
-// them: none crosses a 32-byte cache line.
+// The packetizer bundles the instructions of each packet; a bundle is
+// emitted as one packet and any other instruction as a packet of its own.
+// Compiled code runs from the instruction cache, so packets are placed as
+// llama -c places them: none crosses a 32-byte cache line.
 //
 //===----------------------------------------------------------------------===//
 
@@ -49,6 +50,8 @@ public:
 
   void emitStartOfAsmFile(Module &M) override;
   void emitInstruction(const MachineInstr *MI) override;
+  bool isBlockOnlyReachableByFallthrough(
+      const MachineBasicBlock *MBB) const override;
   bool PrintAsmOperand(const MachineInstr *MI, unsigned OpNo,
                        const char *ExtraCode, raw_ostream &OS) override;
   bool PrintAsmMemoryOperand(const MachineInstr *MI, unsigned OpNo,
@@ -185,12 +188,25 @@ void NUONAsmPrinter::lowerInstruction(const MachineInstr &MI,
 }
 
 void NUONAsmPrinter::emitInstruction(const MachineInstr *MI) {
-  MCInst *Inst = OutContext.createMCInst();
-  lowerInstruction(*MI, *Inst);
+  // A bundle from the packetizer is one packet; anything else is a packet
+  // of its own.
+  SmallVector<const MachineInstr *, 5> Insts;
+  if (MI->isBundle()) {
+    for (auto I = std::next(MI->getIterator());
+         I != MI->getParent()->instr_end() && I->isBundledWithPred(); ++I)
+      if (!I->isMetaInstruction())
+        Insts.push_back(&*I);
+  } else {
+    Insts.push_back(MI);
+  }
 
   MCInst Packet;
   NUON::initPacket(Packet);
-  Packet.addOperand(MCOperand::createInst(Inst));
+  for (const MachineInstr *I : Insts) {
+    MCInst *Inst = OutContext.createMCInst();
+    lowerInstruction(*I, *Inst);
+    Packet.addOperand(MCOperand::createInst(Inst));
+  }
   std::string Err = NUON::finalizePacket(Packet, *TM.getMCInstrInfo());
   if (!Err.empty())
     report_fatal_error(Twine("bad NUON packet: ") + Err);
@@ -198,10 +214,27 @@ void NUONAsmPrinter::emitInstruction(const MachineInstr *MI) {
   if (MCSection *Sec = OutStreamer->getCurrentSectionOnly())
     Sec->ensureMinAlignment(Align(CacheLine));
   // The streamer only sees the packet's own operands.
-  for (const MCOperand &Op : *Inst)
-    if (Op.isExpr())
-      OutStreamer->visitUsedExpr(*Op.getExpr());
+  for (unsigned I = 0, E = NUON::getNumPacketInsts(Packet); I != E; ++I)
+    for (const MCOperand &Op : NUON::getPacketInst(Packet, I))
+      if (Op.isExpr())
+        OutStreamer->visitUsedExpr(*Op.getExpr());
   EmitToStreamer(*OutStreamer, Packet);
+}
+
+// The generic version looks at the operands of the predecessor's
+// terminators, which for a packet are the bundle's, not the branch's.
+bool NUONAsmPrinter::isBlockOnlyReachableByFallthrough(
+    const MachineBasicBlock *MBB) const {
+  if (MBB->isEHPad() || MBB->pred_size() != 1 || MBB->hasAddressTaken())
+    return false;
+  const MachineBasicBlock *Pred = *MBB->pred_begin();
+  if (!Pred->isLayoutSuccessor(MBB))
+    return false;
+  for (const MachineInstr &MI : Pred->instrs())
+    for (const MachineOperand &MO : MI.operands())
+      if (MO.isMBB() && MO.getMBB() == MBB)
+        return false;
+  return true;
 }
 
 char NUONAsmPrinter::ID = 0;

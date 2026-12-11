@@ -26,7 +26,8 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeNUONTarget() {
   PassRegistry &PR = *PassRegistry::getPassRegistry();
   initializeNUONAsmPrinterPass(PR);
   initializeNUONDAGToDAGISelLegacyPass(PR);
-  initializeNUONHazardPass(PR);
+  initializeNUONPacketizerPass(PR);
+  initializeNUONShrinkPass(PR);
 }
 
 void NUONTargetObjectFile::Initialize(MCContext &Ctx,
@@ -109,7 +110,10 @@ public:
     addPass(createNUONISelDag(getTM<NUONTargetMachine>()));
     return false;
   }
-  void addPreEmitPass2() override { addPass(createNUONHazardPass()); }
+  void addPreEmitPass2() override {
+    addPass(createNUONShrinkPass());
+    addPass(createNUONPacketizerPass());
+  }
 };
 } // namespace
 

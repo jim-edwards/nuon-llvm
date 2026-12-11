@@ -17,12 +17,13 @@ add_public_tablegen_target(NUONCommonTableGen)
 add_llvm_target(NUONCodeGen
   NUONAsmPrinter.cpp
   NUONFrameLowering.cpp
-  NUONHazards.cpp
   NUONInstrInfo.cpp
   NUONISelDAGToDAG.cpp
   NUONISelLowering.cpp
+  NUONPacketizer.cpp
   NUONRegisterInfo.cpp
   NUONSelectionDAGInfo.cpp
+  NUONShrink.cpp
   NUONSubtarget.cpp
   NUONTargetMachine.cpp
 

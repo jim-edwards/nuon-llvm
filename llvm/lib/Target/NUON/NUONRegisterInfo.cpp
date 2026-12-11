@@ -21,6 +21,7 @@
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
+#include "llvm/CodeGen/VirtRegMap.h"
 #include "llvm/Support/ErrorHandling.h"
 
 using namespace llvm;
@@ -52,6 +53,74 @@ BitVector NUONRegisterInfo::getReservedRegs(const MachineFunction &) const {
 
 Register NUONRegisterInfo::getFrameRegister(const MachineFunction &) const {
   return NUON::R30;
+}
+
+// The operands of a three-operand ALU instruction that may share the
+// destination's register, which gives it a 16-bit two-operand form after
+// allocation (see NUONShrink.cpp).
+static ArrayRef<unsigned> twoAddressSources(const MachineInstr &MI) {
+  static const unsigned Both[] = {1, 2}, Second[] = {2}, First[] = {1};
+  switch (MI.getOpcode()) {
+  case NUON::ADD_rrr32:
+  case NUON::AND_rrr32:
+  case NUON::OR_rrr32:
+  case NUON::EOR_rrr32:
+    return Both;
+  case NUON::SUB_rrr32:
+  case NUON::ADD_irr32:
+  case NUON::SUB_irr32:
+  case NUON::ADD_irr64:
+  case NUON::SUB_irr64:
+  case NUON::EOR_irr32:
+  case NUON::EOR_irr64:
+  case NUON::ASL_rir32:
+  case NUON::ASR_rir32:
+  case NUON::LSR_rir32:
+    return Second;
+  case NUON::SUB_rir32:
+    return MI.getOperand(2).isImm() && MI.getOperand(2).getImm() == 0
+               ? ArrayRef<unsigned>(First)
+               : ArrayRef<unsigned>();
+  default:
+    return {};
+  }
+}
+
+bool NUONRegisterInfo::getRegAllocationHints(
+    Register VirtReg, ArrayRef<MCPhysReg> Order,
+    SmallVectorImpl<MCPhysReg> &Hints, const MachineFunction &MF,
+    const VirtRegMap *VRM, const LiveRegMatrix *Matrix) const {
+  bool Hard = TargetRegisterInfo::getRegAllocationHints(VirtReg, Order, Hints,
+                                                        MF, VRM, Matrix);
+  if (!VRM)
+    return Hard;
+  const MachineRegisterInfo &MRI = MF.getRegInfo();
+  auto hint = [&](const MachineOperand &MO) {
+    if (!MO.isReg())
+      return;
+    Register R = MO.getReg();
+    MCRegister Phys;
+    if (R.isPhysical())
+      Phys = R.asMCReg();
+    else if (R.isVirtual() && VRM->hasPhys(R))
+      Phys = VRM->getPhys(R);
+    if (Phys && is_contained(Order, Phys) && !is_contained(Hints, Phys))
+      Hints.push_back(Phys);
+  };
+  for (const MachineInstr &MI : MRI.reg_nodbg_instructions(VirtReg)) {
+    ArrayRef<unsigned> Srcs = twoAddressSources(MI);
+    if (Srcs.empty() || !MI.getOperand(0).isReg())
+      continue;
+    if (MI.getOperand(0).getReg() == VirtReg) {
+      for (unsigned I : Srcs)
+        hint(MI.getOperand(I));
+    } else {
+      for (unsigned I : Srcs)
+        if (MI.getOperand(I).isReg() && MI.getOperand(I).getReg() == VirtReg)
+          hint(MI.getOperand(0));
+    }
+  }
+  return Hard;
 }
 
 // Emits Dst = r30 + Offset.
