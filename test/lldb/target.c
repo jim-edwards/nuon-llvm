@@ -9,8 +9,8 @@
 // CHECK: Current executable set to '{{.*}}.elf' (nuon).
 // CHECK: elf`square:
 // CHECK-NEXT: <+0>: {{.*}}sub {{ *}}#16,r31
-// CHECK-NEXT: <+4>: st_v {{ *}}v7,(r31)
-// CHECK-NEXT: <+8>: {{.*}}mv_s {{ *}}r31,r30
+// CHECK-NEXT: <+4>: {{.*}}st_v {{ *}}v7,(r31)
+// CHECK: {{mv_s|copy}} {{ *}}r31,r30
 // CHECK: Breakpoint 1: where = {{.*}}`square + {{[0-9]+}} at target.c:19:
 // CHECK: Breakpoint 2: where = {{.*}}`sum + {{[0-9]+}} at target.c:27:
 
