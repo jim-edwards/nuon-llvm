@@ -1086,6 +1086,7 @@ class RspServer:
             if other.resume:
                 other.go()
         t.resume()
+        self.detached = True    # until it stops: a debugger that goes away leaves it running
         interrupted = False
         poll = time.time() + POLL_EVERY
         while True:
@@ -1111,6 +1112,7 @@ class RspServer:
             elif time.time() > poll and any(other.breakpoints for other in t.mpes.values()):
                 t.stub.interrupt()
                 poll = float("inf")
+        self.detached = False
         if t.signal == 5 and t.regs[REG_PC] not in t.breakpoints:
             t.signal = 2        # SIGINT: stopped on request (or to look at the MPEs)
         self.stopped()
