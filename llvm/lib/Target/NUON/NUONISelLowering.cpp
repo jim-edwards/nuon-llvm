@@ -28,6 +28,7 @@
 #include "NUONMachineFunctionInfo.h"
 #include "NUONSelectionDAGInfo.h"
 #include "NUONSubtarget.h"
+#include "llvm/ADT/SmallSet.h"
 #include "llvm/CodeGen/CallingConvLower.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
@@ -84,6 +85,9 @@ NUONTargetLowering::NUONTargetLowering(const TargetMachine &TM,
   // mul Si,Sk,>>#32,Sk is the high word of the signed product; the
   // unsigned one adds corrections. 64-bit products build on them.
   setOperationAction(ISD::MULHS, MVT::i32, Legal);
+  // abs Sk; a clamp to a signed range of n bits is sat #n.
+  setOperationAction(ISD::ABS, MVT::i32, Legal);
+  setTargetDAGCombine({ISD::SMIN, ISD::SMAX});
   setOperationAction(ISD::MULHU, MVT::i32, Custom);
   for (unsigned Op :
        {ISD::SDIVREM, ISD::UDIVREM, ISD::SMUL_LOHI, ISD::UMUL_LOHI, ISD::SHL_PARTS, ISD::SRA_PARTS, ISD::SRL_PARTS,
@@ -603,6 +607,8 @@ SDValue NUONTargetLowering::lowerSTORE(SDValue Op, SelectionDAG &DAG) const {
 // rc0 and branch while it is not zero (or, inverted, when it is).
 SDValue NUONTargetLowering::PerformDAGCombine(SDNode *N,
                                               DAGCombinerInfo &DCI) const {
+  if (N->getOpcode() == ISD::SMIN || N->getOpcode() == ISD::SMAX)
+    return lowerMinMax(SDValue(N, 0), DCI.DAG);
   if (N->getOpcode() != ISD::BRCOND && N->getOpcode() != ISD::BR_CC)
     return SDValue();
   SelectionDAG &DAG = DCI.DAG;
@@ -675,6 +681,30 @@ SDValue NUONTargetLowering::lowerMULHU(SDValue Op, SelectionDAG &DAG) const {
                      DAG.getNode(ISD::ADD, DL, MVT::i32, Hi, FixA), FixB);
 }
 
+// smin(smax(x, -2^(n-1)), 2^(n-1)-1), in either order, is sat #n (a DAG
+// combine, before the inner one is expanded into a select).
+SDValue NUONTargetLowering::lowerMinMax(SDValue Op, SelectionDAG &DAG) const {
+  unsigned Opc = Op.getOpcode();
+  unsigned Inner = Opc == ISD::SMIN ? ISD::SMAX : ISD::SMIN;
+  SDValue In = Op.getOperand(0);
+  auto *C1 = dyn_cast<ConstantSDNode>(Op.getOperand(1));
+  if (!C1 || In.getOpcode() != Inner || Op.getValueType() != MVT::i32)
+    return SDValue();
+  auto *C2 = dyn_cast<ConstantSDNode>(In.getOperand(1));
+  if (!C2)
+    return SDValue();
+  int64_t Hi = (Opc == ISD::SMIN ? C1 : C2)->getSExtValue();
+  int64_t Lo = (Opc == ISD::SMIN ? C2 : C1)->getSExtValue();
+  if (Hi < 0 || !isPowerOf2_64(Hi + 1) || Lo != -Hi - 1)
+    return SDValue();
+  unsigned Bits = Log2_64(Hi + 1) + 1;
+  if (Bits < 2 || Bits > 32)
+    return SDValue();
+  SDLoc DL(Op);
+  return DAG.getNode(NUONISD::SAT, DL, MVT::i32, In.getOperand(0),
+                     DAG.getTargetConstant(Bits, DL, MVT::i32));
+}
+
 // A global's address has the global's alignment.
 void NUONTargetLowering::computeKnownBitsForTargetNode(
     const SDValue Op, KnownBits &Known, const APInt &DemandedElts,
@@ -712,31 +742,99 @@ NUONTargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
   MachineFunction *F = BB->getParent();
   const BasicBlock *LLVMBB = BB->getBasicBlock();
   MachineFunction::iterator It = std::next(BB->getIterator());
+  unsigned CC = MI.getOperand(3).getImm();
+
+  // Selects that follow on the same condition share the branch: the
+  // compare before each is the same, so the later ones go. A select that
+  // reads an earlier one's result ends the group.
+  MachineInstr *Cmp = nullptr;
+  for (auto I = MI.getIterator(); I != BB->begin();) {
+    --I;
+    if (I->isDebugInstr())
+      continue;
+    if (I->modifiesRegister(NUON::CC, nullptr))
+      Cmp = &*I;
+    break;
+  }
+  SmallVector<MachineInstr *, 4> Group{&MI};
+  SmallSet<Register, 4> Dests;
+  Dests.insert(MI.getOperand(0).getReg());
+  auto sameCompare = [&](const MachineInstr &C) {
+    if (!Cmp || C.getOpcode() != Cmp->getOpcode() ||
+        C.getNumOperands() != Cmp->getNumOperands())
+      return false;
+    for (unsigned K = 0; K != C.getNumOperands(); ++K)
+      if (!C.getOperand(K).isIdenticalTo(Cmp->getOperand(K)) &&
+          !(C.getOperand(K).isReg() && Cmp->getOperand(K).isReg() &&
+            C.getOperand(K).getReg() == Cmp->getOperand(K).getReg()))
+        return false;
+    return true;
+  };
+  for (auto I = std::next(MI.getIterator()); I != BB->end();) {
+    if (I->isDebugInstr()) {
+      ++I;
+      continue;
+    }
+    if (Cmp && sameCompare(*I)) {
+      auto Next = std::next(I);
+      while (Next != BB->end() && Next->isDebugInstr())
+        ++Next;
+      if (Next == BB->end() || Next->getOpcode() != NUON::SELECT_CC ||
+          Next->getOperand(3).getImm() != CC)
+        break;
+      I->eraseFromParent();
+      I = Next;
+      continue;
+    }
+    if (I->getOpcode() != NUON::SELECT_CC || I->getOperand(3).getImm() != CC ||
+        Dests.count(I->getOperand(1).getReg()) ||
+        Dests.count(I->getOperand(2).getReg()))
+      break;
+    // The compare's operands must not change in between: selects only
+    // define their results.
+    if (Cmp)
+      for (const MachineOperand &MO : Cmp->operands())
+        if (MO.isReg() && MO.isUse() && Dests.count(MO.getReg()))
+          goto done;
+    Group.push_back(&*I);
+    Dests.insert(I->getOperand(0).getReg());
+    ++I;
+  }
+done:
 
   //   BB:    bra cc,Sink
   //   False: (falls through)
-  //   Sink:  dst = phi [t, BB], [f, False]
+  //   Sink:  dst = phi [t, BB], [f, False], for each select
   MachineBasicBlock *FalseMBB = F->CreateMachineBasicBlock(LLVMBB);
   MachineBasicBlock *SinkMBB = F->CreateMachineBasicBlock(LLVMBB);
   F->insert(It, FalseMBB);
   F->insert(It, SinkMBB);
   SinkMBB->splice(SinkMBB->begin(), BB,
-                  std::next(MachineBasicBlock::iterator(MI)), BB->end());
+                  std::next(MachineBasicBlock::iterator(Group.back())),
+                  BB->end());
   SinkMBB->transferSuccessorsAndUpdatePHIs(BB);
   BB->addSuccessor(FalseMBB);
   BB->addSuccessor(SinkMBB);
   FalseMBB->addSuccessor(SinkMBB);
 
-  BuildMI(BB, DL, TII.get(NUON::BRCC))
-      .addMBB(SinkMBB)
-      .addImm(MI.getOperand(3).getImm());
-  BuildMI(*SinkMBB, SinkMBB->begin(), DL, TII.get(TargetOpcode::PHI),
-          MI.getOperand(0).getReg())
-      .addReg(MI.getOperand(1).getReg())
-      .addMBB(BB)
-      .addReg(MI.getOperand(2).getReg())
-      .addMBB(FalseMBB);
-  MI.eraseFromParent();
+  BuildMI(BB, DL, TII.get(NUON::BRCC)).addMBB(SinkMBB).addImm(CC);
+  auto InsertAt = SinkMBB->begin();
+  for (MachineInstr *Sel : Group) {
+    BuildMI(*SinkMBB, InsertAt, Sel->getDebugLoc(), TII.get(TargetOpcode::PHI),
+            Sel->getOperand(0).getReg())
+        .addReg(Sel->getOperand(1).getReg())
+        .addMBB(BB)
+        .addReg(Sel->getOperand(2).getReg())
+        .addMBB(FalseMBB);
+  }
+  // Debug values between the selects go after the phis.
+  for (auto I = MachineBasicBlock::iterator(MI); I != BB->end();) {
+    MachineInstr &D = *I++;
+    if (D.isDebugInstr())
+      SinkMBB->insertAfter(std::prev(InsertAt), D.removeFromParent());
+  }
+  for (MachineInstr *Sel : Group)
+    Sel->eraseFromParent();
   return SinkMBB;
 }
 

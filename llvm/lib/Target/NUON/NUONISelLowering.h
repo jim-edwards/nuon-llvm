@@ -26,6 +26,7 @@ public:
   SDValue LowerOperation(SDValue Op, SelectionDAG &DAG) const override;
   SDValue PerformDAGCombine(SDNode *N, DAGCombinerInfo &DCI) const override;
   SDValue lowerMULHU(SDValue Op, SelectionDAG &DAG) const;
+  SDValue lowerMinMax(SDValue Op, SelectionDAG &DAG) const;
   // Two shifts are smaller than a shift and a 32-bit mask.
   bool shouldFoldConstantShiftPairToMask(const SDNode *N) const override {
     return false;

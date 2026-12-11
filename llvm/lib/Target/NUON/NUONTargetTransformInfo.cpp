@@ -114,6 +114,24 @@ bool NUONTTIImpl::isHardwareLoopProfitable(Loop *L, ScalarEvolution &SE,
   return true;
 }
 
+static cl::opt<unsigned> SelectCost(
+    "nuon-select-cost", cl::init(4), cl::Hidden,
+    cl::desc("What a select costs on NUON, in basic instructions"));
+
+// The MPE has no conditional move: a select is a compare, a branch and a
+// move. Turning branches into selects (as SimplifyCFG does to the body of an
+// if) gives each selected value a branch of its own.
+InstructionCost NUONTTIImpl::getCmpSelInstrCost(
+    unsigned Opcode, Type *ValTy, Type *CondTy, CmpInst::Predicate VecPred,
+    TTI::TargetCostKind CostKind, TTI::OperandValueInfo Op1Info,
+    TTI::OperandValueInfo Op2Info, const Instruction *I) const {
+  if (Opcode == Instruction::Select && ValTy && ValTy->isIntegerTy() &&
+      CostKind != TTI::TCK_CodeSize)
+    return SelectCost * TTI::TCC_Basic;
+  return BaseT::getCmpSelInstrCost(Opcode, ValTy, CondTy, VecPred, CostKind,
+                                   Op1Info, Op2Info, I);
+}
+
 static cl::opt<int> LastCallBonus(
     "nuon-inline-last-call-bonus", cl::init(-1), cl::Hidden,
     cl::desc("Inlining bonus for the only call of a static function "

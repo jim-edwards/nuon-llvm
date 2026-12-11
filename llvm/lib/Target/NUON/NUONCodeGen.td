@@ -50,6 +50,10 @@ def NUONcmp : SDNode<"NUONISD::CMP", SDT_NUONCmp, [SDNPOutGlue]>;
 // Branch on the condition codes set by the glued compare.
 def NUONbrcc : SDNode<"NUONISD::BR_CC", SDT_NUONBrCC,
                       [SDNPHasChain, SDNPInGlue]>;
+// Saturate operand 0 to the signed range of operand 1 bits.
+def NUONsat : SDNode<"NUONISD::SAT", SDTypeProfile<1, 2, [SDTCisVT<0, i32>,
+                                                         SDTCisVT<1, i32>,
+                                                         SDTCisVT<2, i32>]>>;
 // Decrement rc0 and branch on its counter flag.
 def NUONloopdecbr : SDNode<"NUONISD::LOOPDEC_BR", SDT_NUONBrCC,
                            [SDNPHasChain]>;
@@ -259,6 +263,14 @@ def SUB_rshr32_t : ALU32_abc<0x1, 0b101, (outs GPR:$b),
                              (ins GPR:$a, s5imm:$c, GPR:$b_in),
                              "sub\t$a,>>$c,$b">;
 }
+// abs Sk: the 16-bit form, in place.
+let Constraints = "$sk = $sk_in" in
+def ABS16_t : ALU16<0b0011, (outs GPR:$sk), (ins GPR:$sk_in), "abs\t$sk"> {
+  bits<5> sk;
+  let Inst{9-5} = sk;
+  let Inst{4-2} = 0b000;
+  let Inst{1-0} = 0b11;
+}
 }
 
 def immShl1to15 : ImmLeaf<i32, [{ return Imm >= 1 && Imm <= 15; }]>;
@@ -287,3 +299,6 @@ def : Pat<(sub GPR:$x, (shl GPR:$y, immShl1to15:$n)),
 let hasSideEffects = 1, mayLoad = 1, mayStore = 1, Defs = [RC0] in
 def SET_RC0 : NUONPseudo<(outs), (ins GPR:$n),
                          [(int_set_loop_iterations GPR:$n)]>;
+
+def : Pat<(abs GPR:$x), (ABS16_t GPR:$x)>;
+def : Pat<(NUONsat GPR:$x, timm:$n), (SAT_rir32 timm:$n, GPR:$x)>;

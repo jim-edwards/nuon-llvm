@@ -59,6 +59,7 @@
 #include "llvm/IR/Function.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/Debug.h"
 #include "llvm/Target/TargetMachine.h"
 
 using namespace llvm;
@@ -68,6 +69,9 @@ using namespace llvm;
 static cl::opt<bool>
     EnablePacking("nuon-packetize", cl::init(true), cl::Hidden,
                   cl::desc("Schedule several instructions per NUON packet"));
+static cl::opt<int> PackLimit(
+    "nuon-packetize-limit", cl::init(-1), cl::Hidden,
+    cl::desc("Pack only the first N functions (for finding a miscompile)"));
 static cl::opt<bool>
     EnableDelaySlots("nuon-delay-slots", cl::init(true), cl::Hidden,
                      cl::desc("Fill the delay slots of NUON branches"));
@@ -172,6 +176,7 @@ struct Node {
   bool Unsafe = false;   // may not sit in a delay slot
   bool DeadCCDef = false;
   bool LiveCCDef = false;
+  bool AsCopy = false; // a mv_s that goes out as an ALU copy
   SmallVector<unsigned, 4> DefUnits, UseUnits;
   SmallVector<std::pair<unsigned, unsigned>, 8> Succs; // node, latency
   SmallVector<unsigned, 4> CCReaders; // for a live CC def
@@ -228,6 +233,10 @@ private:
   DenseMap<unsigned, int> WriteReady; // register unit -> first cycle to write
   int OpenCCUntil = -1; // a live CC value is read up to this cycle
   int BranchCC = -1;    // the node whose flags the segment's branch tests
+  bool Strict = false;  // scheduling a segment again with the flags in order
+  // mv_s instructions placed as ALU copies: those of the segment being
+  // scheduled, and those kept.
+  SmallVector<MachineInstr *, 8> PendingCopies, Copies;
 
   void computeCCLiveness(MachineFunction &MF);
   void packetizeBlock(MachineBasicBlock &B);
@@ -487,7 +496,8 @@ bool NUONPacketizer::fits(const Packet &P, int Cycle, const Node &N) const {
 // which sets the flags). When the MEM unit is taken, or a load in the
 // packet before has its write port, the ALU may do it.
 bool NUONPacketizer::tryAsCopy(Node &N, int Cycle) {
-  if (!Pack || N.MI->getOpcode() != NUON::MVS_rr16)
+  // Not when the flags of the segment's branch are guarded by order alone.
+  if (!Pack || Strict || N.MI->getOpcode() != NUON::MVS_rr16)
     return false;
   Node Alt = N;
   Alt.Unit = NUON::UnitALU;
@@ -495,11 +505,7 @@ bool NUONPacketizer::tryAsCopy(Node &N, int Cycle) {
   Alt.DeadCCDef = true;
   if (!fits(packetAt(Cycle), Cycle, Alt))
     return false;
-  N.MI->setDesc(TII->get(NUON::COPY16));
-  N.MI->addOperand(MachineOperand::CreateReg(NUON::CC, /*isDef=*/true,
-                                             /*isImp=*/true,
-                                             /*isKill=*/false,
-                                             /*isDead=*/true));
+  N.AsCopy = true;
   N.Unit = Alt.Unit;
   N.MemMove = false;
   N.DeadCCDef = true;
@@ -518,6 +524,8 @@ void NUONPacketizer::place(Node &N, int Cycle) {
   P.HasLoad |= N.Load;
   P.HasMul |= isTwoCycleMul(*N.MI);
   P.HasTwoCycle |= N.TwoCycle;
+  if (N.AsCopy)
+    PendingCopies.push_back(N.MI);
   notePacketLatencies(Cycle, N);
 }
 
@@ -910,14 +918,19 @@ int NUONPacketizer::runSegment(ArrayRef<MachineInstr *> Seg,
                      Pack && EnableDelaySlots
                  ? LastDef
                  : -1;
+  Strict = StrictCC;
+  PendingCopies.clear();
   int End = scheduleSegment(Nodes, Start);
   BranchCC = -1;
+  Strict = false;
   return End;
 }
 
 void NUONPacketizer::packetizeBlock(MachineBasicBlock &B) {
   MBB = &B;
   Packets.clear();
+  Copies.clear();
+  PendingCopies.clear();
   ReadReady.clear();
   WriteReady.clear();
   OpenCCUntil = -1;
@@ -1028,6 +1041,10 @@ void NUONPacketizer::packetizeBlock(MachineBasicBlock &B) {
             MaxJ = std::min(MaxJ, Nd.Cycle);
       }
       EnderPlan Plan = planEnder(Nodes, Cycle, End, Enders, MaxJ);
+      LLVM_DEBUG(dbgs() << "  " << printMBBReference(B) << " ender at "
+                        << Plan.Packet << (Plan.Delay ? " delay" : " nop")
+                        << ", MaxJ " << MaxJ << ", packets " << Cycle << ".."
+                        << End << "\n");
       if (Plan.Packet < 0) {
         Packets.resize(SavedPackets);
         ReadReady = SavedRead;
@@ -1036,6 +1053,8 @@ void NUONPacketizer::packetizeBlock(MachineBasicBlock &B) {
         Plan = planEnder(Nodes, Cycle, End, Enders, INT_MAX);
       }
       noteCycles();
+      Copies.append(PendingCopies);
+      PendingCopies.clear();
       Cycle = emitEnder(Plan, Enders); // erases the pseudos
       Seg.clear();
       LastReal = nullptr;
@@ -1055,6 +1074,8 @@ void NUONPacketizer::packetizeBlock(MachineBasicBlock &B) {
       // A barrier: everything before it is scheduled first.
       Cycle = runSegment(Seg, Nodes, Cycle, false);
       noteCycles();
+      Copies.append(PendingCopies);
+      PendingCopies.clear();
       Seg.clear();
       if (MI.isInlineAsm()) {
         Packet &P = packetAt(Cycle);
@@ -1081,6 +1102,8 @@ void NUONPacketizer::packetizeBlock(MachineBasicBlock &B) {
   if (!Seg.empty()) {
     Cycle = runSegment(Seg, Nodes, Cycle, false);
     noteCycles();
+    Copies.append(PendingCopies);
+    PendingCopies.clear();
     Seg.clear();
     FallsFromLast = true;
   }
@@ -1089,6 +1112,14 @@ void NUONPacketizer::packetizeBlock(MachineBasicBlock &B) {
   if (FallsFromLast && !Packets.empty() && Packets.back().HasTwoCycle &&
       B.succ_size())
     Packets.emplace_back();
+
+  // The register moves that the ALU makes.
+  for (MachineInstr *MI : Copies) {
+    MI->setDesc(TII->get(NUON::COPY16));
+    MI->addOperand(MachineOperand::CreateReg(NUON::CC, /*isDef=*/true,
+                                             /*isImp=*/true, /*isKill=*/false,
+                                             /*isDead=*/true));
+  }
 
   // Put the packets back, with the metas after the packet of the
   // instruction they follow, in their order.
@@ -1130,6 +1161,11 @@ bool NUONPacketizer::runOnMachineFunction(MachineFunction &MF) {
   MBPI = &getAnalysis<MachineBranchProbabilityInfoWrapperPass>().getMBPI();
   OptSize = MF.getFunction().hasOptSize();
   Pack = EnablePacking;
+  static int Functions = 0;
+  if (PackLimit >= 0 && Functions++ >= PackLimit)
+    Pack = false;
+  LLVM_DEBUG(dbgs() << "packetizing " << MF.getName() << (Pack ? "" : " (not)")
+                    << "\n");
   KeepLines = MF.getTarget().getOptLevel() == CodeGenOptLevel::None;
 
   // Branches start short and grow as far as the function needs.

@@ -191,6 +191,9 @@ void NUONAsmPrinter::lowerInstruction(const MachineInstr &MI,
   case NUON::SUB_rshr32_t:
     Untied = NUON::SUB_rshr32;
     break;
+  case NUON::ABS16_t:
+    Untied = NUON::ABS16;
+    break;
   default:
     break;
   }
