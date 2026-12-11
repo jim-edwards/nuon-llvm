@@ -30,6 +30,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeNUONTarget() {
   initializeNUONPacketizerPass(PR);
   initializeNUONShrinkPass(PR);
   initializeNUONLoopCounterPass(PR);
+  initializeNUONInlineAsmPass(PR);
 }
 
 void NUONTargetObjectFile::Initialize(MCContext &Ctx,
@@ -58,6 +59,9 @@ NUONTargetObjectFile::getStaticDtorSection(unsigned Priority,
 
 MCSection *NUONTargetObjectFile::SelectSectionForGlobal(
     const GlobalObject *GO, SectionKind Kind, const TargetMachine &TM) const {
+  // -ffunction-sections: .text.NAME, which nuon-ld puts in text.
+  if (Kind.isText() && TM.getFunctionSections())
+    return TargetLoweringObjectFileELF::SelectSectionForGlobal(GO, Kind, TM);
   if (Kind.isText())
     return TextSection;
   if (Kind.isBSS())
@@ -106,6 +110,9 @@ public:
 
   void addIRPasses() override {
     addPass(createAtomicExpandLegacyPass());
+    // FixMul's mul as IR, for the scheduler (NUONInlineAsm.cpp).
+    if (getOptLevel() != CodeGenOptLevel::None)
+      addPass(createNUONInlineAsmPass());
     TargetPassConfig::addIRPasses();
     // Count innermost loops in rc0 (see NUONTargetTransformInfo).
     if (getOptLevel() != CodeGenOptLevel::None)

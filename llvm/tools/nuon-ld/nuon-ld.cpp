@@ -85,6 +85,9 @@ struct Options {
   bool Verbose = false;
   bool SaveTemps = false;
   std::string MapFile;
+  // ld.lld's: the order to place functions in, one symbol per line, for
+  // objects compiled with -ffunction-sections.
+  std::string SymbolOrdering;
 };
 
 struct Section {
@@ -171,6 +174,9 @@ void usage() {
             "  --elf               Write ELF instead of VM Labs COFF\n"
             "  -Map file           Write ld.lld's link map\n"
             "  --save-temps        Keep intermediate files\n"
+            "  --symbol-ordering-file=FILE\n"
+            "                      Place functions in this order (one symbol a line;\n"
+            "                      objects compiled with -ffunction-sections)\n"
             "  -v                  Show the commands run\n";
 }
 
@@ -222,6 +228,8 @@ Options parseArgs(ArrayRef<const char *> Args) {
       O.Verbose = true;
     } else if (A == "--save-temps") {
       O.SaveTemps = true;
+    } else if (auto V = Value("--symbol-ordering-file=")) {
+      O.SymbolOrdering = V->str();
     } else if (A.starts_with("-b") &&
                llvm::all_of(A.drop_front(2), isDigit)) {
       // -b[N] file: recorded as "-b<N>=file".
@@ -563,8 +571,22 @@ std::vector<Section> Linker::readSections(StringRef Path) {
     // final link places them itself.
     if (cantFail(Sec.getName()) == "COMMON")
       continue;
+    // The functions of objects compiled with -ffunction-sections, in
+    // sections .text.NAME, go into text with the rest.
+    StringRef SecName = cantFail(Sec.getName());
+    if (SecName.starts_with(".text.")) {
+      auto Text = llvm::find_if(
+          Sections, [](const Section &T) { return T.Name == ".text"; });
+      uint64_t Align = std::max<uint64_t>(Sec.getAlignment().value(), 1);
+      if (Text != Sections.end()) {
+        Text->Size = alignTo(Text->Size, Align) + Sec.getSize();
+        Text->Align = std::max(Text->Align, Align);
+        continue;
+      }
+      SecName = ".text";
+    }
     Section S;
-    S.Name = cantFail(Sec.getName()).str();
+    S.Name = SecName.str();
     S.COFFName = coffName(S.Name);
     S.Size = Sec.getSize();
     S.Align = std::max<uint64_t>(Sec.getAlignment().value(), 1);
@@ -682,7 +704,8 @@ std::string Linker::writeScript(ArrayRef<Section> Sections) {
     OS << "  " << S.Name << " " << Hex(S.RunAddr)
        << (S.NoBits ? " (NOLOAD)" : "") << " : AT(" << Hex(S.Location)
        << ") { " << (EhFrame ? "___eh_frame_start = .; " : "") << "*("
-       << S.Name << ")" << (EhFrame ? " ___eh_frame_end = .;" : "");
+       << S.Name << (S.Name == ".text" ? " .text.*" : "") << ")"
+       << (EhFrame ? " ___eh_frame_end = .;" : "");
     // Common symbols are allocated here by assignment, which keeps ld.lld
     // from allocating them itself in its own order.
     if (S.COFFName == "comm")
@@ -759,6 +782,10 @@ int Linker::run() {
                                Opts.Entry.empty() ? "0" : Opts.Entry});
       if (!Opts.MapFile.empty())
         Link.insert(Link.end(), {"-Map", Opts.MapFile});
+      if (!Opts.SymbolOrdering.empty())
+        Link.insert(Link.end(), {"--symbol-ordering-file=" +
+                                     Opts.SymbolOrdering,
+                                 "--no-warn-symbol-ordering"});
       Link.insert(Link.end(), Inputs.begin(), Inputs.end());
       runTool("ld.lld", Link);
       if (!updateSizes(ELFOut, Sections))

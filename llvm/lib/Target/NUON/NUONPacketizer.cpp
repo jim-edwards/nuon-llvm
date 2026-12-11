@@ -236,6 +236,7 @@ private:
   DenseMap<unsigned, int> ReadReady;  // register unit -> first cycle to read
   DenseMap<unsigned, int> WriteReady; // register unit -> first cycle to write
   int OpenCCUntil = -1; // a live CC value is read up to this cycle
+  int OpenReader = -1;  // the one reader of it left to place, if one
   int BranchCC = -1;    // the node whose flags the segment's branch tests
   bool Strict = false;  // scheduling a segment again with the flags in order
   // mv_s instructions placed as ALU copies: those of the segment being
@@ -382,6 +383,24 @@ static bool intersects(ArrayRef<unsigned> A, ArrayRef<unsigned> B) {
   return false;
 }
 
+// Whether To depends on From, through any chain of edges.
+static bool reaches(const std::vector<Node> &Nodes, unsigned From,
+                    unsigned To) {
+  SmallVector<unsigned, 16> Work{From};
+  std::vector<bool> Seen(Nodes.size(), false);
+  while (!Work.empty()) {
+    unsigned X = Work.pop_back_val();
+    if (X == To)
+      return true;
+    for (auto &E : Nodes[X].Succs)
+      if (!Seen[E.first]) {
+        Seen[E.first] = true;
+        Work.push_back(E.first);
+      }
+  }
+  return false;
+}
+
 void NUONPacketizer::addEdge(std::vector<Node> &Nodes, unsigned From,
                              unsigned To, unsigned Lat) {
   for (auto &E : Nodes[From].Succs)
@@ -493,8 +512,9 @@ bool NUONPacketizer::fits(const Packet &P, int Cycle, const Node &N) const {
         return false;
     }
   }
-  // A dead flag write may not land between a compare and its branch.
-  if (N.DeadCCDef && Cycle < OpenCCUntil)
+  // A dead flag write may not land between a compare and its branch, but
+  // for the last reader itself (addwc reads the carry and sets the flags).
+  if (N.DeadCCDef && Cycle < OpenCCUntil && (int)N.Index != OpenReader)
     return false;
   return true;
 }
@@ -616,12 +636,19 @@ int NUONPacketizer::scheduleSegment(std::vector<Node> &Nodes, int Start) {
         return A < B;
       });
       OpenCCUntil = -1;
+      OpenReader = -1;
+      unsigned OpenReaders = 0;
       for (Node &D : Nodes)
         if (D.LiveCCDef && D.Cycle >= 0 && D.Cycle < Cycle) {
           for (unsigned R : D.CCReaders)
-            if (Nodes[R].Cycle < 0 || Nodes[R].Cycle > Cycle)
+            if (Nodes[R].Cycle < 0 || Nodes[R].Cycle > Cycle) {
               OpenCCUntil = INT_MAX;
+              ++OpenReaders;
+              OpenReader = R;
+            }
         }
+      if (OpenReaders != 1 || Nodes[OpenReader].Cycle >= 0)
+        OpenReader = -1;
       for (unsigned K = 0; K < Ready.size(); ++K) {
         Node &Nd = Nodes[Ready[K]];
         // Without packing, keep the program's order.
@@ -649,8 +676,17 @@ int NUONPacketizer::scheduleSegment(std::vector<Node> &Nodes, int Start) {
       }
     }
     ++Cycle;
-    if (Cycle > Start + 4 * (int)N + 64)
+    if (Cycle > Start + 4 * (int)N + 64) {
+      LLVM_DEBUG({
+        for (unsigned I = 0; I != N; ++I)
+          if (Nodes[I].Cycle < 0)
+            dbgs() << "  unplaced " << I << " preds " << Nodes[I].NumPreds
+                   << " earliest " << Nodes[I].Earliest << " dead-cc "
+                   << Nodes[I].DeadCCDef << " open " << OpenCCUntil
+                   << " reader " << OpenReader << ": " << *Nodes[I].MI;
+      });
       report_fatal_error("NUON packetizer made no progress");
+    }
   }
   OpenCCUntil = -1;
   return End;
@@ -905,6 +941,25 @@ int NUONPacketizer::runSegment(ArrayRef<MachineInstr *> Seg,
       LastDef = Nodes[I].LiveCCDef ? (int)I : -1;
   }
   addDeps(Nodes);
+  // A flag value read inside the segment (addwc, subwc) keeps dead flag
+  // writes out from its definition to its reader, so the definition waits
+  // for the reader's other inputs; else those could need a flag write in
+  // between, and nothing could be placed.
+  for (unsigned D = 0; D != Nodes.size(); ++D) {
+    if (!Nodes[D].LiveCCDef)
+      continue;
+    for (unsigned R : Nodes[D].CCReaders) {
+      SmallVector<std::pair<unsigned, unsigned>, 4> Into;
+      for (unsigned P = 0; P != Nodes.size(); ++P)
+        if (P != D)
+          for (auto &E : Nodes[P].Succs)
+            if (E.first == R)
+              Into.push_back({P, E.second});
+      for (auto [P, Lat] : Into)
+        if (!reaches(Nodes, D, P))
+          addEdge(Nodes, P, D, Lat ? Lat - 1 : 0);
+    }
+  }
   // What the branch or call at the end needs comes first, so that the rest
   // can fill its delay slots.
   if (Ender) {

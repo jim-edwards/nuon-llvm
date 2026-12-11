@@ -85,7 +85,7 @@ class Gen:
         if depth > 2 or self.r.random() < 0.3:
             return self.leaf(scope)
         e = lambda: self.expr(scope, depth + 1)
-        k = self.r.randint(0, 27)
+        k = self.r.randint(0, 30)
         if k <= 6:
             op = self.r.choice(["+", "-", "*", "&", "|", "^", "+"])
             return "(%s %s %s)" % (e(), op, e())
@@ -142,6 +142,15 @@ class Gen:
             return "(%s * %du)" % (e(), self.r.choice([2, 3, 5, 12, 31, 100]))
         if k == 26:
             return "(%s + (%s << %d))" % (e(), e(), self.r.randint(1, 15))
+        if k in (27, 28):
+            # 64-bit sums, differences and comparisons.
+            a = "(((u64)%s << 32) | %s)" % (e(), e())
+            b = "(((u64)%s << %d) + %s)" % (e(), self.r.randint(0, 32), e())
+            if k == 27:
+                return "(u32)((%s %s %s) >> %d)" % (
+                    a, self.r.choice("+-"), b, self.r.choice([0, 16, 32, 40]))
+            return "(u32)(%s %s %s)" % (
+                a, self.r.choice(["<", "<=", ">", ">=", "==", "!="]), b)
         return "(%s && %s)" % (e(), e())
 
     # -- statements -----------------------------------------------------

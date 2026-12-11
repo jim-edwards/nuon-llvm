@@ -18,6 +18,7 @@ FunctionPass *createNUONISelDag(NUONTargetMachine &TM);
 FunctionPass *createNUONPacketizerPass();
 FunctionPass *createNUONShrinkPass();
 FunctionPass *createNUONLoopCounterPass();
+FunctionPass *createNUONInlineAsmPass();
 
 void initializeNUONAsmPrinterPass(PassRegistry &);
 
@@ -30,6 +31,7 @@ void initializeNUONDAGToDAGISelLegacyPass(PassRegistry &);
 void initializeNUONPacketizerPass(PassRegistry &);
 void initializeNUONShrinkPass(PassRegistry &);
 void initializeNUONLoopCounterPass(PassRegistry &);
+void initializeNUONInlineAsmPass(PassRegistry &);
 } // namespace llvm
 
 #endif

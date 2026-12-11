@@ -54,6 +54,17 @@ def NUONbrcc : SDNode<"NUONISD::BR_CC", SDT_NUONBrCC,
 def NUONsat : SDNode<"NUONISD::SAT", SDTypeProfile<1, 2, [SDTCisVT<0, i32>,
                                                          SDTCisVT<1, i32>,
                                                          SDTCisVT<2, i32>]>>;
+// The carry of the glued compare as 0 or 1, and its complement.
+def NUONcarry : SDNode<"NUONISD::CARRY", SDTypeProfile<1, 0, [SDTCisVT<0, i32>]>,
+                       [SDNPInGlue]>;
+def NUONnocarry : SDNode<"NUONISD::NOCARRY", SDTypeProfile<1, 0, [SDTCisVT<0, i32>]>,
+                         [SDNPInGlue]>;
+// The low word of the signed 64-bit product of operands 0 and 1 shifted
+// right by operand 2 (a constant below 32): mul with an immediate shift.
+def NUONmulshr : SDNode<"NUONISD::MULSHR", SDTypeProfile<1, 3, [SDTCisVT<0, i32>,
+                                                              SDTCisVT<1, i32>,
+                                                              SDTCisVT<2, i32>,
+                                                              SDTCisVT<3, i32>]>>;
 // A byte or halfword loaded into the top of a register, the rest zero
 // (ld_b, ld_w).
 def SDT_NUONLoadHi : SDTypeProfile<1, 1, [SDTCisVT<0, i32>, SDTCisVT<1, i32>]>;
@@ -223,6 +234,27 @@ let AddedComplexity = 1 in
 def : Pat<(mul GPR:$x, immU5:$n), (MUL_ishr32 imm:$n, GPR:$x, 0)>;
 // The high word of the 64-bit signed product.
 def : Pat<(mulhs GPR:$x, GPR:$y), (MUL_rshr32 GPR:$y, GPR:$x, 32)>;
+def : Pat<(NUONmulshr GPR:$x, GPR:$y, timm:$n), (MUL_rshr32 GPR:$y, GPR:$x, timm:$n)>;
+
+// The carry of a compare, l <u r: 0 + 0 + carry, and 1 - 0 - carry.
+def : Pat<(NUONcarry), (ADDWC_irr32 0, (MVS_ri16 0))>;
+def : Pat<(NUONnocarry), (SUBWC_irr32 0, (MVS_ri16 1))>;
+
+// 64-bit sums and differences: the high words add the low words' carry.
+def : Pat<(addc GPR:$x, GPR:$y), (ADD_rrr32 GPR:$y, GPR:$x)>;
+def : Pat<(adde GPR:$x, GPR:$y), (ADDWC_rrr32 GPR:$y, GPR:$x)>;
+def : Pat<(subc GPR:$x, GPR:$y), (SUB_rrr32 GPR:$y, GPR:$x)>;
+def : Pat<(sube GPR:$x, GPR:$y), (SUBWC_rrr32 GPR:$y, GPR:$x)>;
+let AddedComplexity = 1 in {
+def : Pat<(addc GPR:$x, immU5:$n), (ADD_irr32 imm:$n, GPR:$x)>;
+def : Pat<(adde GPR:$x, immU5:$n), (ADDWC_irr32 imm:$n, GPR:$x)>;
+def : Pat<(subc GPR:$x, immU5:$n), (SUB_irr32 imm:$n, GPR:$x)>;
+def : Pat<(sube GPR:$x, immU5:$n), (SUBWC_irr32 imm:$n, GPR:$x)>;
+}
+def : Pat<(addc GPR:$x, imm:$n), (ADD_irr64 imm:$n, GPR:$x)>;
+def : Pat<(adde GPR:$x, imm:$n), (ADDWC_irr64 imm:$n, GPR:$x)>;
+def : Pat<(subc GPR:$x, imm:$n), (SUB_irr64 imm:$n, GPR:$x)>;
+def : Pat<(sube GPR:$x, imm:$n), (SUBWC_irr64 imm:$n, GPR:$x)>;
 
 // Compares.
 def : Pat<(NUONcmp GPR:$l, GPR:$r), (CMP_rr16 GPR:$r, GPR:$l)>;

@@ -178,8 +178,12 @@ multiclass ALUArith<bits<4> op, string mn, bit hasRev, bit hasVec> {
 
 defm ADD : ALUArith<0x0, "add", 0, 1>;
 defm SUB : ALUArith<0x1, "sub", 1, 1>;
+// With carry: they add or subtract the carry (borrow) of the last ALU
+// operation as well.
+let Uses = [CC] in {
 defm ADDWC : ALUArith<0xC, "addwc", 0, 0>;
 defm SUBWC : ALUArith<0xD, "subwc", 1, 0>;
+}
 
 // Compares have no destination.
 multiclass ALUCompare<bits<4> op, string mn, bit hasRR> {
@@ -383,6 +387,9 @@ class MUL32_sh<bits<4> op, bit flag, dag outs, dag ins, string asmstr>
 
 def MUL_rrr32 : MUL32_abc<0x0, 0, (outs GPR:$c), (ins GPR:$b, GPR:$a),
                           "mul\t$b,$a,>>acshift,$c">;
+// The product is the same either way round: the register allocator may
+// swap the factors to multiply into the register that is free.
+let isCommutable = 1 in {
 def MUL_rshr32 : MUL32_sh<0x0, 1, (outs GPR:$a), (ins GPR:$b, GPR:$a_in, s7imm:$m),
                           "mul\t$b,$a_in,>>$m,$a"> {
   let Constraints = "$a = $a_in";
@@ -390,6 +397,7 @@ def MUL_rshr32 : MUL32_sh<0x0, 1, (outs GPR:$a), (ins GPR:$b, GPR:$a_in, s7imm:$
 def MUL_rshrr32 : MUL32_abc<0x1, 0, (outs GPR:$a), (ins GPR:$b, GPR:$a_in, GPR:$c),
                             "mul\t$b,$a_in,>>$c,$a"> {
   let Constraints = "$a = $a_in";
+}
 }
 def MUL_irr32 : MUL32_abc<0x1, 1, (outs GPR:$c), (ins u5imm:$b, GPR:$a),
                           "mul\t$b,$a,>>acshift,$c">;

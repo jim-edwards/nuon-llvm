@@ -19,6 +19,7 @@ add_llvm_target(NUONCodeGen
   NUONFrameLowering.cpp
   NUONInstrInfo.cpp
   NUONISelDAGToDAG.cpp
+  NUONInlineAsm.cpp
   NUONISelLowering.cpp
   NUONLoopCounter.cpp
   NUONPacketizer.cpp

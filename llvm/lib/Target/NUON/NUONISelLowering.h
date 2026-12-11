@@ -28,6 +28,8 @@ public:
   SDValue lowerMULHU(SDValue Op, SelectionDAG &DAG) const;
   SDValue lowerMinMax(SDValue Op, SelectionDAG &DAG) const;
   SDValue combineLoad(SDNode *N, DAGCombinerInfo &DCI) const;
+  SDValue combineMulShift(SDNode *N, SelectionDAG &DAG) const;
+  SDValue lowerSETCC(SDValue Op, SelectionDAG &DAG) const;
   // Two shifts are smaller than a shift and a 32-bit mask, unless the mask
   // goes away: a narrow load's value shifted down and up again.
   bool shouldFoldConstantShiftPairToMask(const SDNode *N) const override;

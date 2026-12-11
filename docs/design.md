@@ -537,7 +537,21 @@ Beyond the packets:
 - **Multiplication.** `mul Si,Sk,>>#32,Sk` gives the high word of a signed
   product; the unsigned one adds sign corrections, so division by a
   constant and 64-bit multiplication need no calls. Constants up to 31 are
-  immediates.
+  immediates. A fixed-point product, `(int)((long long)a * b >> n)` with n
+  below 32, is one `mul Si,Sk,>>#n,Sk`, and the factors may be swapped so
+  that it multiplies into the register that is free. The SDK's `FixMul`
+  (`nuon/mutil.h`) is that `mul` in inline assembly between two `nop`s,
+  which the SDK's assembler drops (`mgcc -mreopt`); `NUONInlineAsm.cpp`
+  turns exactly that assembly into the same multiply in IR, so that it is
+  scheduled with the rest.
+- **The carry.** A compare's carry is its first operand being below the
+  second, unsigned, and `addwc`/`subwc` add or subtract it: so `a <u b` is
+  `cmp` and `addwc #0` onto a zero, `a >=u b` `subwc #0` from a one, `x ==
+  0` is `x <u 1`, and `a == b` is `(a ^ b) == 0`, all without a branch
+  (signed comparisons with anything but zero still branch around a move).
+  64-bit sums and differences are `add` then `addwc`, `sub` then `subwc`.
+  The packetizer keeps other flag-setting instructions out from the
+  compare to its `addwc`.
 - **Clamps and selects.** A clamp to a signed n-bit range is `sat #n`, `abs`
   is `abs Sk`, and selects on the same compare share one branch. A select
   costs four instructions in the cost model, since there is no conditional
@@ -550,6 +564,12 @@ Beyond the packets:
   function is small (200, not 15000), since merging a large function into a
   loop raises the register pressure there; constants are rematerialized
   rather than kept in callee-saved registers, which cost a saved group.
+
+`-ffunction-sections` puts each function in a section `.text.NAME`, which
+`nuon-ld` gathers into `text`; `nuon-ld --symbol-ordering-file=FILE` then
+places the functions it lists first, in its order, to keep a program's
+hottest code together in the instruction cache (`perf/nuon-perf.py profile`
+shows which functions those are).
 
 `perf/` measures all this against the SDK's compiler and keeps the results;
 the wiki's Performance page shows them.

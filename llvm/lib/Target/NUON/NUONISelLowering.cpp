@@ -77,7 +77,12 @@ NUONTargetLowering::NUONTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::BR_JT, MVT::Other, Expand);
   // Branches on llvm.loop.decrement become dec rc0 and a counter branch.
   setTargetDAGCombine({ISD::BRCOND, ISD::BR_CC});
-  setOperationAction(ISD::SETCC, MVT::i32, Expand);
+  // Comparisons the carry answers are computed from it; the others become
+  // a branch around a move.
+  setOperationAction(ISD::SETCC, MVT::i32, Custom);
+  // 64-bit sums and differences carry from the low word to the high word.
+  for (unsigned Op : {ISD::ADDC, ISD::ADDE, ISD::SUBC, ISD::SUBE})
+    setOperationAction(Op, MVT::i32, Legal);
   setOperationAction(ISD::SELECT, MVT::i32, Expand);
   setOperationAction(ISD::SELECT_CC, MVT::i32, Custom);
 
@@ -89,6 +94,8 @@ NUONTargetLowering::NUONTargetLowering(const TargetMachine &TM,
   // abs Sk; a clamp to a signed range of n bits is sat #n.
   setOperationAction(ISD::ABS, MVT::i32, Legal);
   setTargetDAGCombine({ISD::SMIN, ISD::SMAX});
+  // A 64-bit product shifted right by less than 32 and truncated: one mul.
+  setTargetDAGCombine(ISD::OR);
   // Narrow loads fill the top of the register: the combiner sees that the
   // rest is zero.
   setTargetDAGCombine(ISD::LOAD);
@@ -96,7 +103,7 @@ NUONTargetLowering::NUONTargetLowering(const TargetMachine &TM,
   for (unsigned Op :
        {ISD::SDIVREM, ISD::UDIVREM, ISD::SMUL_LOHI, ISD::UMUL_LOHI, ISD::SHL_PARTS, ISD::SRA_PARTS, ISD::SRL_PARTS,
         ISD::CTLZ, ISD::CTTZ, ISD::CTPOP, ISD::BSWAP, ISD::BITREVERSE,
-        ISD::ADDC, ISD::ADDE, ISD::SUBC, ISD::SUBE, ISD::DYNAMIC_STACKALLOC})
+        ISD::DYNAMIC_STACKALLOC})
     setOperationAction(Op, MVT::i32, Expand);
   for (MVT VT : {MVT::i1, MVT::i8, MVT::i16})
     setOperationAction(ISD::SIGN_EXTEND_INREG, VT, Expand);
@@ -410,6 +417,8 @@ SDValue NUONTargetLowering::LowerOperation(SDValue Op,
     return lowerBR_CC(Op, DAG);
   case ISD::SELECT_CC:
     return lowerSELECT_CC(Op, DAG);
+  case ISD::SETCC:
+    return lowerSETCC(Op, DAG);
   case ISD::VASTART:
     return lowerVASTART(Op, DAG);
   case ISD::STORE:
@@ -504,6 +513,35 @@ SDValue NUONTargetLowering::lowerSELECT_CC(SDValue Op,
   return DAG.getNode(NUONISD::SELECT_CC, DL, MVT::i32, Op.getOperand(2),
                      Op.getOperand(3), DAG.getTargetConstant(Cond, DL, MVT::i32),
                      Glue);
+}
+
+// A compare sets the carry when its first operand is below the second,
+// unsigned; addwc and subwc turn the carry into 0 or 1 without a branch.
+// x == 0 is x <u 1, and a == b is (a ^ b) == 0. Signed comparisons (but
+// those with zero, which are shifts) are left to the branch.
+SDValue NUONTargetLowering::lowerSETCC(SDValue Op, SelectionDAG &DAG) const {
+  SDLoc DL(Op);
+  SDValue L = Op.getOperand(0), R = Op.getOperand(1);
+  ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(2))->get();
+  if (L.getValueType() != MVT::i32)
+    return SDValue();
+  if (CC == ISD::SETEQ || CC == ISD::SETNE) {
+    if (isNullConstant(L))
+      std::swap(L, R);
+    if (!isNullConstant(R))
+      L = DAG.getNode(ISD::XOR, DL, MVT::i32, L, R);
+    R = DAG.getConstant(1, DL, MVT::i32);
+    CC = CC == ISD::SETEQ ? ISD::SETULT : ISD::SETUGE;
+  }
+  if (CC == ISD::SETUGT || CC == ISD::SETULE) {
+    std::swap(L, R);
+    CC = ISD::getSetCCSwappedOperands(CC);
+  }
+  if (CC != ISD::SETULT && CC != ISD::SETUGE)
+    return SDValue();
+  SDValue Glue = DAG.getNode(NUONISD::CMP, DL, MVT::Glue, L, R);
+  return DAG.getNode(CC == ISD::SETULT ? NUONISD::CARRY : NUONISD::NOCARRY,
+                     DL, MVT::i32, Glue);
 }
 
 SDValue NUONTargetLowering::lowerVASTART(SDValue Op, SelectionDAG &DAG) const {
@@ -644,6 +682,8 @@ SDValue NUONTargetLowering::PerformDAGCombine(SDNode *N,
     return lowerMinMax(SDValue(N, 0), DCI.DAG);
   if (N->getOpcode() == ISD::LOAD)
     return combineLoad(N, DCI);
+  if (N->getOpcode() == ISD::OR)
+    return combineMulShift(N, DCI.DAG);
   if (N->getOpcode() != ISD::BRCOND && N->getOpcode() != ISD::BR_CC)
     return SDValue();
   SelectionDAG &DAG = DCI.DAG;
@@ -696,6 +736,35 @@ SDValue NUONTargetLowering::PerformDAGCombine(SDNode *N,
                      DAG.getTargetConstant(Invert ? NUON::CC_C0EQ
                                                   : NUON::CC_C0NE,
                                            DL, MVT::i32));
+}
+
+// (lo >> n) | (hi << (32 - n)), lo and hi the two words of one signed
+// 64-bit product, as the legalizer expands (i32)((i64)a * b >> n): mul
+// shifts the product as it forms it.
+SDValue NUONTargetLowering::combineMulShift(SDNode *N,
+                                            SelectionDAG &DAG) const {
+  if (N->getValueType(0) != MVT::i32)
+    return SDValue();
+  SDValue R = N->getOperand(0), L = N->getOperand(1);
+  if (R.getOpcode() != ISD::SRL)
+    std::swap(R, L);
+  if (R.getOpcode() != ISD::SRL || L.getOpcode() != ISD::SHL)
+    return SDValue();
+  auto *RC = dyn_cast<ConstantSDNode>(R.getOperand(1));
+  auto *LC = dyn_cast<ConstantSDNode>(L.getOperand(1));
+  if (!RC || !LC || RC->getZExtValue() == 0 ||
+      RC->getZExtValue() + LC->getZExtValue() != 32)
+    return SDValue();
+  SDValue Lo = R.getOperand(0), Hi = L.getOperand(0);
+  if (Lo.getOpcode() != ISD::MUL || Hi.getOpcode() != ISD::MULHS)
+    return SDValue();
+  SDValue A = Hi.getOperand(0), B = Hi.getOperand(1);
+  if (!((Lo.getOperand(0) == A && Lo.getOperand(1) == B) ||
+        (Lo.getOperand(0) == B && Lo.getOperand(1) == A)))
+    return SDValue();
+  SDLoc DL(N);
+  return DAG.getNode(NUONISD::MULSHR, DL, MVT::i32, A, B,
+                     DAG.getTargetConstant(RC->getZExtValue(), DL, MVT::i32));
 }
 
 // The high word of an unsigned product from the signed one: an operand
