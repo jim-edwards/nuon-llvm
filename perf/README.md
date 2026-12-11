@@ -30,7 +30,9 @@ page.
   SDK's older Linux build instead (cc1 of 28 March 2001).
 - nuon-llvm built (`--tools build/bin`).
 - Nuance's headless runner with the cycle model, `nuance-cli --perf`
-  (`--nuance-cli`).
+  (`--nuance-cli`), from the `perf-model` branch of
+  [jim-edwards/NuanceResurrection](https://github.com/jim-edwards/NuanceResurrection/tree/perf-model),
+  built with `-DNUANCE_BUILD_CLI=ON`.
 
 ## Running
 
