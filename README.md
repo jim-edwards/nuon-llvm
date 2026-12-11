@@ -18,7 +18,7 @@ format used by the NUON SDK, the NUON BIOS and the
 | C++ (`clang++ --target=nuon`) | C++ with clang's usual (Itanium) C++ ABI and LLVM's libc++, libc++abi and libunwind: exceptions, RTTI, static constructors, and the standard library without iostreams, threads, files or clocks. It is not the ABI of the VM Labs C++ compiler (`mg++`, GCC 2.95), so it cannot link with `mg++`'s C++ objects or the SDK's C++ libraries (AGL, Impulse); C functions can be called both ways. |
 | Assembler (`llvm-mc -triple=nuon`) | Accepts the syntax of the VM Labs assembler, llama: packets, local labels, equates, macros, `.origin` and the llama data directives. Picks the same encodings as llama. |
 | Disassembler (`llvm-objdump`, `llvm-mc --disassemble`) | Decodes every encoding llama produces and prints llama syntax that reassembles to the same bytes. |
-| Debugger (`lldb`) | LLDB knows the NUON: it reads programs built with `-g`, disassembles, and debugs them over the GDB remote protocol with source lines, variables, breakpoints, stepping and backtraces (from the DWARF call frame information, or from the frame layout both compilers use). In Nuance (`nuance-cli --gdb`) the four MPEs are its threads; on a real player (Samsung DVD-N501) it debugs the program on MPE3 through a USB adapter in controller port 1 and a debug monitor disc (`debugger/`). |
+| Debugger (`lldb`) | LLDB knows the NUON: it reads programs built with `-g`, disassembles, and debugs them over the GDB remote protocol with source lines, variables, breakpoints, stepping and backtraces (from the DWARF call frame information, or from the frame layout both compilers use). In Nuance (`--gdb PORT`) the four MPEs are its threads; on a real player (Samsung DVD-N501) it debugs the program on MPE3 through a USB adapter in controller port 1 and a debug monitor disc (`debugger/`). |
 | `nuon-elf2cof` | Writes relocatable COFF that the VM Labs linker (`vmld`) links, and executable COFF that Nuance loads. |
 | Linker (`ld.lld`, `nuon-ld`) | `ld.lld` applies every NUON relocation. `nuon-ld` takes `vmld`'s options and lays programs out as `vmld` does, linking ELF objects and the SDK's COFF objects and libraries. |
 | `nuon-cof2elf` | Converts the SDK's COFF objects and libraries to ELF (`nuon-ld` does this itself). |
@@ -257,9 +257,10 @@ clang --target=nuon -g -o game.cof game.o
 clang --target=nuon -g -o game.elf game.o -Wl,--elf
 ```
 
-Run the COFF program in Nuance's headless runner with its debug server, which
-stops before the first instruction and waits for a debugger, then attach
-LLDB with the ELF file:
+Run the COFF program in Nuance with its debug server (`--gdb PORT`: in the
+headless runner `nuance-cli`, the Windows and Linux builds, or the libretro
+core's core option), which stops before the first instruction and waits for a
+debugger, then attach LLDB with the ELF file:
 
 ```sh
 nuance-cli --gdb 5555 game.cof &
@@ -289,6 +290,15 @@ attach to the debug server with a configuration in `.vscode/launch.json`:
   ]
 }
 ```
+
+Nuance's debug server can also stop the program for crashes, watchpoints
+(`watchpoint set variable score`), BIOS calls, interrupts, comm bus packets,
+DMA and video fields, passes the program's `kprintf` output to the debugger,
+and has monitor commands (`process plugin packet monitor help` in LLDB; in VS
+Code's Debug Console the same after a backquote), among them one that writes
+the BIOS's symbols for LLDB. The
+[Debugging](https://github.com/jim-edwards/nuon-llvm/wiki/Debugging#more-than-breakpoints)
+wiki page has them all, with VS Code screenshots.
 
 On a real NUON player (tested on the Samsung DVD-N501): a USB adapter in
 controller port 1, a debug monitor disc that carries the program, and
