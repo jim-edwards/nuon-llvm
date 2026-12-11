@@ -288,9 +288,12 @@ controller port, and the HAL link to the PC with it.
   `rti (rzi1)` before any `rts` (it looks at the next 1 KB). The program's
   callbacks that the BIOS runs from its interrupt end with `rts` like any
   function, so they are not caught: keep breakpoints out of them.
-- **`mgcc`'s line numbers.** At a function's first line the arguments may
-  not be in their registers yet: `mgcc` schedules the copies into the
-  code after it. `next` once.
+- **`mgcc`'s debugging information** says where a variable is for its
+  whole block. At a function's first line the arguments may not be in
+  their registers yet (`mgcc` schedules the copies after it: `next`
+  once), and in optimized code a register variable shows whatever the
+  register holds after `mgcc` reused it (Doom's `R_RenderPlayerView`
+  shows `player` as NULL after its first call). Globals are always right.
 
 ## Why this shape
 
