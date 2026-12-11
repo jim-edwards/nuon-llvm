@@ -4,8 +4,9 @@
  * It shows the program the disc carries and waits: A or START on a
  * controller runs the program as it is, and the PC talking to the adapter
  * in controller port 1 (host/nuondbg.py) starts the debugger. Either way it
- * puts the resident part (nuonstub, from resident.c) at the top of SDRAM
- * and the program's file in SDRAM, closes its own graphics and hands over.
+ * puts the resident part (nuonstub, from resident.c) at MON_BASE in system
+ * RAM and the program's file in SDRAM, closes its own graphics and hands
+ * over.
  *
  * Copyright (c) 2026 Jim Edwards. BSD-3-Clause, see LICENSE.
  */
@@ -91,27 +92,6 @@ static void open_tty(void)
     }
 }
 
-/* The resident part goes in the top 64 KB of SDRAM, taken from the BIOS's
-   allocator so that the program's allocations never get it: blocks are
-   taken until that one comes, and the others given back. */
-static int reserve_resident(void)
-{
-    static void *blocks[160];
-    void *p;
-    int n = 0, got = 0;
-
-    while (n < 160 && (p = _MemAlloc(MON_SIZE, MON_SIZE, kMemSDRAM)) != 0) {
-        if ((unsigned long)p == MON_BASE) {
-            got = 1;
-            break;
-        }
-        blocks[n++] = p;
-    }
-    while (n > 0)
-        _MemFree(blocks[--n]);
-    return got;
-}
-
 static void clear_icache(void)
 {
     volatile unsigned long *tag = (volatile unsigned long *)0x20480000;
@@ -129,14 +109,15 @@ static const char *hand_over(int mode)
     unsigned char *file = 0;
     unsigned long i;
     long rc;
+    char here;
 
     if (mode == MON_RUN && !prog)
         return "there is no program on this disc";
+    /* The resident part goes in the top of the C stack's area (monitor.h),
+       under this program's own stack: that must not reach down to it. */
+    if ((unsigned long)&here < resident_end + 256)
+        return "the monitor's stack runs too deep";
     console_close();
-    if (!reserve_resident()) {
-        console_init();
-        return "could not reserve the top of SDRAM";
-    }
     for (i = 0; i < resident_size / 4; i++)
         ((volatile unsigned long *)resident_base)[i] = resident_image[i];
     for (i = resident_base + resident_size; i < resident_end; i++)
@@ -144,7 +125,6 @@ static const char *hand_over(int mode)
     if (prog) {
         file = _MemAlloc(prog->size, 16, kMemSDRAM);
         if (!file) {
-            _MemFree((void *)MON_BASE);
             console_init();
             return "not enough SDRAM for the program's file";
         }
@@ -164,7 +144,6 @@ static const char *hand_over(int mode)
 
     if (file)
         _MemFree(file);
-    _MemFree((void *)MON_BASE);
     console_init();
     msprintf(text, "the monitor could not start (%ld)", rc);
     console_line(text);

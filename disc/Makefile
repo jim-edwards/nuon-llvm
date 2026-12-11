@@ -49,13 +49,13 @@ $(O)/%.o: src/%.c src/*.h | $(O)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # The monitor's resident part: nuonstub, built with nuon-llvm's clang and
-# linked at the top of SDRAM, as a C array for the boot part to copy.
+# linked at MON_BASE (payload/monitor.h), as a C array for the boot part to copy.
 $(O)/nuonmon.o: ../payload/monitor.h
 $(O)/resident.c: ../payload/nuonstub.c ../payload/hallink.h ../payload/monitor.h ../host/elf2c.py | $(O)
 	$(NUON_LLVM)/clang --target=nuon -O2 -Wall -I$(VMLABS)/include -c ../payload/nuonstub.c -o $(O)/resident-stub.o
-	$(NUON_LLVM)/clang --target=nuon -nostartfiles -Wl,--elf -Wl,-B,0x407F0000 -Wl,-e,_mon_entry \
+	$(NUON_LLVM)/clang --target=nuon -nostartfiles -Wl,--elf -Wl,-B,0x80740000 -Wl,-e,_mon_entry \
 		$(O)/resident-stub.o -o $(O)/resident.elf
-	python3 ../host/elf2c.py $(O)/resident.elf 0x407F0000 0x10000 > $@
+	python3 ../host/elf2c.py $(O)/resident.elf 0x80740000 0x10000 > $@
 $(O)/resident.o: $(O)/resident.c
 	$(CC) -O0 -c $< -o $@
 

@@ -51,7 +51,7 @@
 #include "hallink.h"
 #include "monitor.h"
 
-#define STUB_VERSION "nuonstub 11"
+#define STUB_VERSION "nuonstub 12"
 #define NREGS   49
 #define REG_PC  32
 #define MAX_MSG 600     /* longest message from the PC */
@@ -649,7 +649,6 @@ static unsigned char poll_st[HL_LINE] HL_BUF;
 static void poll_done(long status, long ctx)
 {
     (void)ctx;
-    hl_in_sync(poll_st, 2);
     if (status == 0 && poll_st[0] >= 2)
         stub_break = 1;
     if (poll_on && !stub_break &&
@@ -663,7 +662,6 @@ static void poll_start(void)
     stub_break = 0;
     poll_on = 1;
     poll_busy = 1;
-    hl_in_sync(poll_st, 2);
     if (HAL_READ(HL_STATUS, poll_st, 2, 0, 0, hl_id, hl_port, poll_done, 0) != 1)
         poll_busy = 0;
 }
@@ -841,6 +839,29 @@ static const char *load_coff(const unsigned char *c, unsigned long size, unsigne
     return 0;
 }
 
+/* The SDK's C library keeps __heap_max (0x80750000) and __stack_top
+   (0x80760000) next to each other in its data. With the stub in the 64 KB
+   under 0x80750000, the heap has to stop below it: the stack, above, keeps
+   its place (moving __stack_top down made a sample program abort). Returns
+   1 if the program's __heap_max was lowered. */
+static int cap_heap(void)
+{
+    volatile unsigned long *w;
+    int i;
+
+    if (stub_lo < 0x80740000UL || stub_lo >= 0x80750000UL)
+        return 0;
+    for (i = 0; i < n_ranges; i++) {
+        unsigned long a = (ranges[i][0] + 3) & ~3UL, e = ranges[i][0] + ranges[i][1];
+        for (w = (volatile unsigned long *)a; (unsigned long)(w + 2) <= e; w++)
+            if (w[0] == 0x80750000UL && w[1] == 0x80760000UL) {
+                w[0] = stub_lo;
+                return 1;
+            }
+    }
+    return 0;
+}
+
 /* CRC-32 (IEEE), for the PC to see which blocks differ from its build */
 static unsigned long crc_table[256];
 
@@ -957,12 +978,15 @@ static void command(int cmd, const unsigned char *p, int n)
         diag();
         break;
     case 'P': {
-        /* the program from the disc: loaded, stopped at its entry point */
+        /* the program from the disc: loaded, stopped at its entry point;
+           then 1 if its heap was capped below the stub */
         unsigned long entry = 0;
+        int k;
         const char *why = prog_coff ? load_coff(prog_coff, prog_size, &entry, 0)
                         : "no program file (none on the disc, or it has run)";
         if (!why)
             load_coff(prog_coff, prog_size, &entry, 1);
+        k = why ? 0 : cap_heap();
         if (why) {
             for (i = 0; why[i]; i++)
                 ;
@@ -980,7 +1004,8 @@ static void command(int cmd, const unsigned char *p, int n)
             put32(reply + 5 + 8 * i, ranges[i][0]);
             put32(reply + 9 + 8 * i, ranges[i][1]);
         }
-        send_msg('P', reply, 5 + 8 * n_ranges);
+        reply[5 + 8 * n_ranges] = (unsigned char)k;
+        send_msg('P', reply, 6 + 8 * n_ranges);
         break;
     }
     case 'Q': {
@@ -993,14 +1018,11 @@ static void command(int cmd, const unsigned char *p, int n)
         for (i = 0; i < 80; i++)
             q[i] = 0xEE;
         hl_done_flag = 0;
-        hl_out_sync(q, sizeof q);
-        hl_in_sync(q, sizeof q);
         rc = HAL_READ(p[0], q, p[1], 0, 0, hl_id, hl_port, hl_on_done, 0);
         if (rc == 1)
             rc = hl_wait_done();
         else
             rc = -200 + rc;
-        hl_in_sync(q, sizeof q);
         put32(reply, (unsigned long)rc);
         for (i = 0; i < p[1] + 4; i++)
             reply[4 + i] = q[i];
@@ -1199,6 +1221,8 @@ long mon_main(const struct mon_boot *b)
             return -3;
         }
         load_coff(prog_coff, prog_size, &entry, 1);
+        if (!cap_heap())
+            tty_puts("nuonmon: the program's heap limit was not found; it may run over the monitor\r\n");
         run_program(entry);
     }
     if (hl_attach(b->hl_id, b->hl_port) != 0)

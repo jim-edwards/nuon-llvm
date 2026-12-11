@@ -192,6 +192,9 @@ class Stub:
         payload = msg[1]
         entry, n = struct.unpack(">I", payload[:4])[0], payload[4]
         ranges = [struct.unpack_from(">II", payload, 5 + 8 * i) for i in range(n)]
+        if len(payload) > 5 + 8 * n and not payload[5 + 8 * n]:
+            print("nuondbg: the program's heap limit was not found; its heap may run "
+                  "over the monitor", file=sys.stderr)
         return entry, ranges
 
     def crcs(self, addr, length, shift):

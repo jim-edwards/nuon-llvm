@@ -18,31 +18,10 @@
 #include <nuon/cache.h>
 #include <nuon/video.h>
 
-/* The HAL moves the link's bytes to and from the caller's buffers past the
-   data cache: with buffers in SDRAM, stale cache lines corrupted them (in
-   system RAM they did not). So the buffers own whole cache lines (64-byte
-   aligned and sized, HL_BUF), a buffer the HAL reads is written back first
-   (hl_out_sync), and one it writes is invalidated before and after
-   (hl_in_sync). Only those lines: a whole-cache flush, from a HAL callback
-   among others, lost the HAL's own writes and hung MPE3. */
+/* Keep this code and its buffers in system RAM: run from SDRAM, the link
+   lost and garbled data, whatever was done about the data cache. */
 #define HL_LINE 64
 #define HL_BUF __attribute__((aligned(HL_LINE)))
-
-static void hl_out_sync(const void *buf, long n)
-{
-    unsigned long a = (unsigned long)buf & ~(HL_LINE - 1UL);
-    unsigned long e = ((unsigned long)buf + n + HL_LINE - 1) & ~(HL_LINE - 1UL);
-
-    _DCacheSyncRegion((void *)a, (void *)e);
-}
-
-static void hl_in_sync(void *buf, long n)
-{
-    unsigned long a = (unsigned long)buf & ~(HL_LINE - 1UL);
-    unsigned long e = ((unsigned long)buf + n + HL_LINE - 1) & ~(HL_LINE - 1UL);
-
-    _DCacheInvalidateRegion((void *)a, (void *)e);
-}
 
 /* HAL routines (N501 HAL 1.3.52), reached through the HAL call table:
  *   read(reg, buf, count, 0, 0, id, port, done, ctx)
@@ -113,7 +92,6 @@ static long hl_read(int reg, unsigned char *buf, int count)
 
     for (t = 0; t < HL_TRIES; t++) {
         hl_done_flag = 0;
-        hl_in_sync(buf, count);
         rc = HAL_READ(reg, buf, count, 0, 0, hl_id, hl_port, hl_on_done, 0);
         if (rc != 1) {          /* the HAL refused it (its queue is full) */
             hl_refused++;
@@ -121,10 +99,8 @@ static long hl_read(int reg, unsigned char *buf, int count)
             hl_wait_field();
             continue;
         }
-        if ((rc = hl_wait_done()) == 0) {
-            hl_in_sync(buf, count);
+        if ((rc = hl_wait_done()) == 0)
             return 0;
-        }
         if (rc == -2)
             hl_retries++;
         else
@@ -164,7 +140,6 @@ static long hl_write(const unsigned char *buf, int count)
 
     for (t = 0; t < HL_TRIES; t++) {
         hl_done_flag = 0;
-        hl_out_sync(buf, count);
         rc = HAL_WRITE_MULTI((void *)buf, HL_WRITE, count, 0, 0, hl_id, hl_port, hl_on_done, 0);
         if (rc != 1) {          /* the HAL refused it (its queue is full) */
             hl_refused++;
@@ -277,7 +252,6 @@ static long hl_batch(const unsigned char *reg, const int *out, int n,
     for (t = 0; t < HL_TRIES; t++) {
         hl_bgen = (hl_bgen + 1) & 0xFFFF;
         hl_bdone = 0;
-        hl_in_sync(in, 4 * n);
         for (queued = 0; queued < n; queued++) {
             k = queued;
             hl_bstatus[k] = 1;
@@ -294,7 +268,6 @@ static long hl_batch(const unsigned char *reg, const int *out, int n,
                 return -100;
             }
         hl_ops += queued;
-        hl_in_sync(in, 4 * n);
         if (queued < n) {           /* the queue was full: a field, then again */
             hl_refused++;
             hl_wait_field();
