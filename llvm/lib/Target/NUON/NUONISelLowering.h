@@ -27,10 +27,10 @@ public:
   SDValue PerformDAGCombine(SDNode *N, DAGCombinerInfo &DCI) const override;
   SDValue lowerMULHU(SDValue Op, SelectionDAG &DAG) const;
   SDValue lowerMinMax(SDValue Op, SelectionDAG &DAG) const;
-  // Two shifts are smaller than a shift and a 32-bit mask.
-  bool shouldFoldConstantShiftPairToMask(const SDNode *N) const override {
-    return false;
-  }
+  SDValue combineLoad(SDNode *N, DAGCombinerInfo &DCI) const;
+  // Two shifts are smaller than a shift and a 32-bit mask, unless the mask
+  // goes away: a narrow load's value shifted down and up again.
+  bool shouldFoldConstantShiftPairToMask(const SDNode *N) const override;
   void computeKnownBitsForTargetNode(const SDValue Op, KnownBits &Known,
                                      const APInt &DemandedElts,
                                      const SelectionDAG &DAG,

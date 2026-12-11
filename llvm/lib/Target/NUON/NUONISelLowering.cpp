@@ -38,6 +38,7 @@
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/GlobalValue.h"
 #include "llvm/IR/Intrinsics.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/Support/KnownBits.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -88,6 +89,9 @@ NUONTargetLowering::NUONTargetLowering(const TargetMachine &TM,
   // abs Sk; a clamp to a signed range of n bits is sat #n.
   setOperationAction(ISD::ABS, MVT::i32, Legal);
   setTargetDAGCombine({ISD::SMIN, ISD::SMAX});
+  // Narrow loads fill the top of the register: the combiner sees that the
+  // rest is zero.
+  setTargetDAGCombine(ISD::LOAD);
   setOperationAction(ISD::MULHU, MVT::i32, Custom);
   for (unsigned Op :
        {ISD::SDIVREM, ISD::UDIVREM, ISD::SMUL_LOHI, ISD::UMUL_LOHI, ISD::SHL_PARTS, ISD::SRA_PARTS, ISD::SRL_PARTS,
@@ -563,6 +567,35 @@ SDValue NUONTargetLowering::lowerSTORE(SDValue Op, SelectionDAG &DAG) const {
           GEP->getSourceElementType()->isStructTy())
         BaseAlign = std::max(BaseAlign,
                              DLay.getABITypeAlign(GEP->getSourceElementType()));
+    // Or from another access through the same pointer: a word load or
+    // store at a multiple of four from it (p->x for p->flags) shows where
+    // its words start.
+    if (BaseAlign < Align(4) && !isa<Constant>(Base)) {
+      auto wordAccess = [&](const User *Acc, const Value *Ptr) {
+        if (auto *L = dyn_cast<LoadInst>(Acc))
+          return L->getPointerOperand() == Ptr && L->getAlign() >= Align(4);
+        if (auto *St = dyn_cast<StoreInst>(Acc))
+          return St->getPointerOperand() == Ptr && St->getAlign() >= Align(4);
+        return false;
+      };
+      for (const User *U : Base->users()) {
+        if (wordAccess(U, Base)) {
+          BaseAlign = Align(4);
+          break;
+        }
+        auto *G = dyn_cast<GEPOperator>(U);
+        APInt UOff(Off.getBitWidth(), 0);
+        if (!G || G->getPointerOperand() != Base ||
+            !G->accumulateConstantOffset(DLay, UOff) ||
+            (UOff.getZExtValue() & 3))
+          continue;
+        if (llvm::any_of(G->users(),
+                         [&](const User *A) { return wordAccess(A, G); })) {
+          BaseAlign = Align(4);
+          break;
+        }
+      }
+    }
     if (BaseAlign >= Align(4))
       Lane = (uint64_t)(Off.getSExtValue() + MMO->getOffset()) & 3;
   }
@@ -609,6 +642,8 @@ SDValue NUONTargetLowering::PerformDAGCombine(SDNode *N,
                                               DAGCombinerInfo &DCI) const {
   if (N->getOpcode() == ISD::SMIN || N->getOpcode() == ISD::SMAX)
     return lowerMinMax(SDValue(N, 0), DCI.DAG);
+  if (N->getOpcode() == ISD::LOAD)
+    return combineLoad(N, DCI);
   if (N->getOpcode() != ISD::BRCOND && N->getOpcode() != ISD::BR_CC)
     return SDValue();
   SelectionDAG &DAG = DCI.DAG;
@@ -705,11 +740,50 @@ SDValue NUONTargetLowering::lowerMinMax(SDValue Op, SelectionDAG &DAG) const {
                      DAG.getTargetConstant(Bits, DL, MVT::i32));
 }
 
+bool NUONTargetLowering::shouldFoldConstantShiftPairToMask(
+    const SDNode *N) const {
+  SDValue Inner = N->getOperand(0);
+  if (Inner.getNumOperands() < 1)
+    return false;
+  unsigned Opc = Inner.getOperand(0).getOpcode();
+  return Opc == NUONISD::LOADHI8 || Opc == NUONISD::LOADHI16;
+}
+
+// ld_b and ld_w put the byte or halfword in the top of the register and
+// zero the rest. A narrow load becomes that (LOADHI8, LOADHI16) shifted
+// down, so that a value shifted back up, as a byte store does, needs no
+// shifts at all.
+SDValue NUONTargetLowering::combineLoad(SDNode *N,
+                                        DAGCombinerInfo &DCI) const {
+  auto *LD = cast<LoadSDNode>(N);
+  if (LD->getExtensionType() == ISD::NON_EXTLOAD || !LD->isUnindexed() ||
+      LD->getValueType(0) != MVT::i32)
+    return SDValue();
+  unsigned Bits = LD->getMemoryVT().getSizeInBits();
+  if ((Bits != 8 && Bits != 16) || (Bits == 16 && LD->getAlign() < Align(2)))
+    return SDValue();
+  SelectionDAG &DAG = DCI.DAG;
+  SDLoc DL(N);
+  SDValue Hi = DAG.getMemIntrinsicNode(
+      Bits == 8 ? NUONISD::LOADHI8 : NUONISD::LOADHI16, DL,
+      DAG.getVTList(MVT::i32, MVT::Other), {LD->getChain(), LD->getBasePtr()},
+      LD->getMemoryVT(), LD->getMemOperand());
+  SDValue V = DAG.getNode(
+      LD->getExtensionType() == ISD::SEXTLOAD ? ISD::SRA : ISD::SRL, DL,
+      MVT::i32, Hi, DAG.getConstant(32 - Bits, DL, MVT::i32));
+  return DCI.CombineTo(N, V, Hi.getValue(1));
+}
+
 // A global's address has the global's alignment.
 void NUONTargetLowering::computeKnownBitsForTargetNode(
     const SDValue Op, KnownBits &Known, const APInt &DemandedElts,
     const SelectionDAG &DAG, unsigned Depth) const {
   Known.resetAll();
+  if (Op.getOpcode() == NUONISD::LOADHI8 ||
+      Op.getOpcode() == NUONISD::LOADHI16) {
+    Known.Zero.setLowBits(Op.getOpcode() == NUONISD::LOADHI8 ? 24 : 16);
+    return;
+  }
   if (Op.getOpcode() != NUONISD::WRAPPER)
     return;
   auto *GA = dyn_cast<GlobalAddressSDNode>(Op.getOperand(0));

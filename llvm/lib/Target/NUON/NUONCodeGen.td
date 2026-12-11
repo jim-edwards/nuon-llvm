@@ -54,6 +54,13 @@ def NUONbrcc : SDNode<"NUONISD::BR_CC", SDT_NUONBrCC,
 def NUONsat : SDNode<"NUONISD::SAT", SDTypeProfile<1, 2, [SDTCisVT<0, i32>,
                                                          SDTCisVT<1, i32>,
                                                          SDTCisVT<2, i32>]>>;
+// A byte or halfword loaded into the top of a register, the rest zero
+// (ld_b, ld_w).
+def SDT_NUONLoadHi : SDTypeProfile<1, 1, [SDTCisVT<0, i32>, SDTCisVT<1, i32>]>;
+def NUONloadhi8 : SDNode<"NUONISD::LOADHI8", SDT_NUONLoadHi,
+                         [SDNPHasChain, SDNPMayLoad, SDNPMemOperand]>;
+def NUONloadhi16 : SDNode<"NUONISD::LOADHI16", SDT_NUONLoadHi,
+                          [SDNPHasChain, SDNPMayLoad, SDNPMemOperand]>;
 // Decrement rc0 and branch on its counter flag.
 def NUONloopdecbr : SDNode<"NUONISD::LOOPDEC_BR", SDT_NUONBrCC,
                            [SDNPHasChain]>;
@@ -226,6 +233,8 @@ def : Pat<(NUONcmp GPR:$l, imm:$n), (CMP_ri48 imm:$n, GPR:$l)>;
 // Loads. Byte and halfword loads fill the top of the register.
 def : Pat<(i32 (load GPR:$p)), (LDS_ind16 GPR:$p)>;
 def : Pat<(i32 (NUONloadw GPR:$p)), (LDS_ind16 GPR:$p)>;
+def : Pat<(i32 (NUONloadhi8 GPR:$p)), (LDB_ind32 GPR:$p)>;
+def : Pat<(i32 (NUONloadhi16 GPR:$p)), (LDW_ind32 GPR:$p)>;
 def : Pat<(i32 (zextloadi8 GPR:$p)), (LSR_rir32 24, (LDB_ind32 GPR:$p))>;
 def : Pat<(i32 (extloadi8 GPR:$p)), (LSR_rir32 24, (LDB_ind32 GPR:$p))>;
 def : Pat<(i32 (sextloadi8 GPR:$p)), (ASR_rir32 24, (LDB_ind32 GPR:$p))>;
