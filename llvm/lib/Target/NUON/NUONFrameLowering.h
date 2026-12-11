@@ -44,6 +44,8 @@ public:
 
   StackOffset getFrameIndexReference(const MachineFunction &MF, int FI,
                                      Register &FrameReg) const override;
+  void orderFrameObjects(const MachineFunction &MF,
+                         SmallVectorImpl<int> &ObjectsToAllocate) const override;
 
   // The offset of a stack object from the frame pointer, which points 16
   // bytes below the stack pointer on entry.

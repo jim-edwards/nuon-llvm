@@ -42,9 +42,10 @@ define i32 @nonleaf(i32 %a) nounwind {
   ret i32 %t
 }
 
-; Locals are addressed from the frame pointer.
+; Locals are addressed from the stack pointer, which stays put after the
+; prologue.
 ; CHECK-LABEL: _local:
-; CHECK: sub #{{[0-9]+}},r30,r0
+; CHECK: mv_s r31,r0
 ; CHECK: jsr _use,nop
 declare void @use(ptr)
 define void @local() nounwind {
@@ -56,7 +57,7 @@ define void @local() nounwind {
 ; A negative constant offset from a stack object is folded into its address
 ; (it once tripped an assertion).
 ; CHECK-LABEL: _below:
-; CHECK: sub #{{[0-9]+}},r30,r0
+; CHECK: sub #{{[0-9]+}},r31,r0
 ; CHECK: rts
 define i8 @below() nounwind {
   %buf = alloca [16 x i8], align 4

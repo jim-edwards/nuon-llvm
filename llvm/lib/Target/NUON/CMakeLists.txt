@@ -26,6 +26,7 @@ add_llvm_target(NUONCodeGen
   NUONShrink.cpp
   NUONSubtarget.cpp
   NUONTargetMachine.cpp
+  NUONTargetTransformInfo.cpp
 
   LINK_COMPONENTS
   Analysis
@@ -40,6 +41,7 @@ add_llvm_target(NUONCodeGen
   Support
   Target
   TargetParser
+  TransformUtils
 
   ADD_TO_COMPONENT
   NUON

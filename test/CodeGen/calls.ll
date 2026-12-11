@@ -67,9 +67,9 @@ define void @callvar2() {
 }
 
 ; A variadic function finds its last named argument at the incoming stack
-; pointer, which is the frame pointer plus 16.
+; pointer: here, with no locals, the stack pointer plus 16.
 ; CHECK-LABEL: _named2:
-; CHECK: add #16,r30,[[Q:r[0-9]+]]
+; CHECK: add #16,r31,[[Q:r[0-9]+]]
 ; CHECK-NEXT: ld_s ([[Q]]),[[Q]]
 ; CHECK: add [[Q]],r0,r0
 define i32 @named2(i32 %a, i32 %b, ...) {
@@ -86,10 +86,11 @@ define i64 @ret64(i32 %a, i32 %b, i64 %c) {
   ret i64 %c
 }
 
-; Incoming stack arguments are 16 bytes above the frame pointer. No move
-; through the MEM unit may follow a load in the next packet.
+; Incoming stack arguments are 16 bytes above the frame pointer (here also
+; the stack pointer). No move through the MEM unit may follow a load in the
+; next packet.
 ; CHECK-LABEL: _arg11:
-; CHECK: add #16,r30,[[P:r[0-9]+]]
+; CHECK: add #16,r31,[[P:r[0-9]+]]
 ; CHECK-NEXT: ld_s ([[P]]),r0
 ; CHECK-NEXT: nop
 ; CHECK-NEXT: mv_s r30,r31

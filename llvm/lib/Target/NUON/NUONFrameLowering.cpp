@@ -48,11 +48,42 @@ int64_t NUONFrameLowering::getFPOffset(const MachineFunction &MF, int FI) {
   return MF.getFrameInfo().getObjectOffset(FI) + 16;
 }
 
+// Stack objects are addressed from the stack pointer, which stays put after
+// the prologue unless the function allocates on the stack: the spill slots
+// are laid out just above it (see orderFrameObjects), where the offsets fit
+// the short immediates. Otherwise from the frame pointer.
 StackOffset NUONFrameLowering::getFrameIndexReference(const MachineFunction &MF,
                                                       int FI,
                                                       Register &FrameReg) const {
+  const MachineFrameInfo &MFI = MF.getFrameInfo();
+  if (!MFI.hasVarSizedObjects()) {
+    FrameReg = NUON::R31;
+    return StackOffset::getFixed(MFI.getObjectOffset(FI) +
+                                 (int64_t)alignTo(MFI.getStackSize(), 16));
+  }
   FrameReg = NUON::R30;
   return StackOffset::getFixed(getFPOffset(MF, FI));
+}
+
+// Objects allocated last sit nearest the stack pointer. Spill slots go
+// last, the most used nearest, so that their offsets are small.
+void NUONFrameLowering::orderFrameObjects(
+    const MachineFunction &MF, SmallVectorImpl<int> &ObjectsToAllocate) const {
+  const MachineFrameInfo &MFI = MF.getFrameInfo();
+  DenseMap<int, unsigned> Uses;
+  for (const MachineBasicBlock &MBB : MF)
+    for (const MachineInstr &MI : MBB)
+      for (const MachineOperand &MO : MI.operands())
+        if (MO.isFI())
+          ++Uses[MO.getIndex()];
+  std::stable_sort(ObjectsToAllocate.begin(), ObjectsToAllocate.end(),
+                   [&](int A, int B) {
+                     bool SA = MFI.isSpillSlotObjectIndex(A);
+                     bool SB = MFI.isSpillSlotObjectIndex(B);
+                     if (SA != SB)
+                       return !SA;
+                     return Uses.lookup(A) < Uses.lookup(B);
+                   });
 }
 
 void NUONFrameLowering::determineCalleeSaves(MachineFunction &MF,

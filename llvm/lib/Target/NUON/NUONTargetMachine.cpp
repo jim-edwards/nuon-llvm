@@ -9,6 +9,7 @@
 #include "NUONTargetMachine.h"
 #include "NUON.h"
 #include "NUONMachineFunctionInfo.h"
+#include "NUONTargetTransformInfo.h"
 #include "TargetInfo/NUONTargetInfo.h"
 #include "llvm/BinaryFormat/ELF.h"
 #include "llvm/CodeGen/Passes.h"
@@ -116,6 +117,11 @@ public:
   }
 };
 } // namespace
+
+TargetTransformInfo
+NUONTargetMachine::getTargetTransformInfo(const Function &F) const {
+  return TargetTransformInfo(std::make_unique<NUONTTIImpl>(this, F));
+}
 
 TargetPassConfig *NUONTargetMachine::createPassConfig(PassManagerBase &PM) {
   return new NUONPassConfig(*this, PM);

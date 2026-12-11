@@ -19,6 +19,8 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
+#include "llvm/CodeGen/TargetFrameLowering.h"
+#include "MCTargetDesc/NUONBaseInfo.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/CodeGen/VirtRegMap.h"
@@ -123,11 +125,11 @@ bool NUONRegisterInfo::getRegAllocationHints(
   return Hard;
 }
 
-// Emits Dst = r30 + Offset.
+// Emits Dst = Base + Offset with an ALU instruction (which sets the flags).
 static void buildFrameAdd(MachineBasicBlock &MBB,
                           MachineBasicBlock::iterator II, const DebugLoc &DL,
                           const TargetInstrInfo &TII, Register Dst,
-                          int64_t Offset) {
+                          Register Base, int64_t Offset) {
   unsigned Opc;
   int64_t Imm = Offset;
   if (Offset >= 0) {
@@ -136,21 +138,57 @@ static void buildFrameAdd(MachineBasicBlock &MBB,
     Imm = -Offset;
     Opc = Imm < 32 ? NUON::SUB_irr32 : NUON::SUB_irr64;
   }
-  BuildMI(MBB, II, DL, TII.get(Opc), Dst).addImm(Imm).addReg(NUON::R30);
+  BuildMI(MBB, II, DL, TII.get(Opc), Dst).addImm(Imm).addReg(Base);
 }
 
-// Emits r29 = r30 + Offset without touching the condition codes.
-static void buildSlotAddress(MachineBasicBlock &MBB,
-                             MachineBasicBlock::iterator II,
-                             const DebugLoc &DL, const TargetInstrInfo &TII,
-                             int64_t Offset) {
+// Emits Dst = Base + Offset without touching the condition codes: mv_s and
+// the multiplier's addm.
+static void buildFrameAddKeepFlags(MachineBasicBlock &MBB,
+                                   MachineBasicBlock::iterator II,
+                                   const DebugLoc &DL,
+                                   const TargetInstrInfo &TII, Register Dst,
+                                   Register Base, int64_t Offset) {
   unsigned Opc = isInt<5>(Offset)    ? NUON::MVS_ri16
                  : isInt<12>(Offset) ? NUON::MVS_ri32
                                      : NUON::MVS_ri48;
-  BuildMI(MBB, II, DL, TII.get(Opc), NUON::R29).addImm(Offset);
-  BuildMI(MBB, II, DL, TII.get(NUON::ADDM_rrr32), NUON::R29)
-      .addReg(NUON::R29)
-      .addReg(NUON::R30);
+  BuildMI(MBB, II, DL, TII.get(Opc), Dst).addImm(Offset);
+  BuildMI(MBB, II, DL, TII.get(NUON::ADDM_rrr32), Dst)
+      .addReg(Dst)
+      .addReg(Base);
+}
+
+static bool readsFlags(const MachineInstr &MI) {
+  return MI.readsRegister(NUON::CC, nullptr);
+}
+
+static bool writesFlags(const MachineInstr &MI) {
+  if (MI.isCall() || MI.isInlineAsm())
+    return true;
+  return NUON::getUnit(MI.getDesc()) == NUON::UnitALU &&
+         MI.modifiesRegister(NUON::CC, nullptr);
+}
+
+// Whether the condition codes hold nothing anyone reads after MI.
+static bool flagsDeadAfter(const MachineInstr &MI) {
+  const MachineBasicBlock &MBB = *MI.getParent();
+  for (auto I = std::next(MI.getIterator()); I != MBB.end(); ++I) {
+    if (I->isDebugInstr())
+      continue;
+    if (readsFlags(*I))
+      return false;
+    if (writesFlags(*I))
+      return true;
+  }
+  for (const MachineBasicBlock *S : MBB.successors())
+    for (const MachineInstr &SI : *S) {
+      if (SI.isDebugInstr())
+        continue;
+      if (readsFlags(SI))
+        return false;
+      if (writesFlags(SI))
+        break;
+    }
+  return true;
 }
 
 bool NUONRegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
@@ -163,30 +201,56 @@ bool NUONRegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
   DebugLoc DL = MI.getDebugLoc();
 
   int FI = MI.getOperand(FIOperandNum).getIndex();
-  int64_t Offset = NUONFrameLowering::getFPOffset(MF, FI) +
+  Register Base;
+  int64_t Offset = MF.getSubtarget()
+                       .getFrameLowering()
+                       ->getFrameIndexReference(MF, FI, Base)
+                       .getFixed() +
                    MI.getOperand(FIOperandNum + 1).getImm();
+
+  // The address of a slot into Reg, then the access through it.
+  auto address = [&](Register Reg) -> Register {
+    if (Offset == 0)
+      return Base;
+    if (flagsDeadAfter(MI))
+      buildFrameAdd(MBB, II, DL, TII, Reg, Base, Offset);
+    else
+      buildFrameAddKeepFlags(MBB, II, DL, TII, Reg, Base, Offset);
+    return Reg;
+  };
 
   switch (MI.getOpcode()) {
   case NUON::FRAMEADDR:
-    buildFrameAdd(MBB, II, DL, TII, MI.getOperand(0).getReg(), Offset);
+    if (Offset == 0)
+      BuildMI(MBB, II, DL, TII.get(NUON::MVS_rr16), MI.getOperand(0).getReg())
+          .addReg(Base);
+    else
+      buildFrameAdd(MBB, II, DL, TII, MI.getOperand(0).getReg(), Base,
+                    Offset);
     break;
-  case NUON::LDS_FI:
-    buildSlotAddress(MBB, II, DL, TII, Offset);
-    BuildMI(MBB, II, DL, TII.get(NUON::LDS_ind16), MI.getOperand(0).getReg())
-        .addReg(NUON::R29, RegState::Kill);
+  case NUON::LDS_FI: {
+    // The loaded register holds the address first.
+    Register Dst = MI.getOperand(0).getReg();
+    Register Addr = address(Dst);
+    BuildMI(MBB, II, DL, TII.get(NUON::LDS_ind16), Dst)
+        .addReg(Addr, getKillRegState(Addr != Base))
+        .cloneMemRefs(MI);
     break;
-  case NUON::STS_FI:
-    buildSlotAddress(MBB, II, DL, TII, Offset);
+  }
+  case NUON::STS_FI: {
+    Register Addr = address(NUON::R29);
     BuildMI(MBB, II, DL, TII.get(NUON::STS_ind16))
         .addReg(MI.getOperand(0).getReg(),
                 getKillRegState(MI.getOperand(0).isKill()))
-        .addReg(NUON::R29, RegState::Kill);
+        .addReg(Addr, getKillRegState(Addr != Base))
+        .cloneMemRefs(MI);
     break;
+  }
   default:
     // DBG_VALUE and the like.
     if (!MI.isDebugInstr())
       report_fatal_error("unexpected frame index operand");
-    MI.getOperand(FIOperandNum).ChangeToRegister(NUON::R30, false);
+    MI.getOperand(FIOperandNum).ChangeToRegister(Base, false);
     MI.getOperand(FIOperandNum + 1).ChangeToImmediate(Offset);
     return false;
   }

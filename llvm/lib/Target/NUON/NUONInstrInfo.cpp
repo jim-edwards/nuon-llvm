@@ -67,11 +67,16 @@ void NUONInstrInfo::storeRegToStackSlot(
     MachineInstr::MIFlag Flags) const {
   if (RC != &NUON::GPRRegClass)
     report_fatal_error("cannot spill this NUON register class");
+  MachineFunction &MF = *MBB.getParent();
+  MachineMemOperand *MMO = MF.getMachineMemOperand(
+      MachinePointerInfo::getFixedStack(MF, FrameIndex),
+      MachineMemOperand::MOStore, 4, Align(4));
   BuildMI(MBB, I, I != MBB.end() ? I->getDebugLoc() : DebugLoc(),
           get(NUON::STS_FI))
       .addReg(SrcReg, getKillRegState(IsKill))
       .addFrameIndex(FrameIndex)
       .addImm(0)
+      .addMemOperand(MMO)
       .setMIFlag(Flags);
 }
 
@@ -81,10 +86,15 @@ void NUONInstrInfo::loadRegFromStackSlot(
     unsigned SubReg, MachineInstr::MIFlag Flags) const {
   if (RC != &NUON::GPRRegClass)
     report_fatal_error("cannot reload this NUON register class");
+  MachineFunction &MF = *MBB.getParent();
+  MachineMemOperand *MMO = MF.getMachineMemOperand(
+      MachinePointerInfo::getFixedStack(MF, FrameIndex),
+      MachineMemOperand::MOLoad, 4, Align(4));
   BuildMI(MBB, I, I != MBB.end() ? I->getDebugLoc() : DebugLoc(),
           get(NUON::LDS_FI), DestReg)
       .addFrameIndex(FrameIndex)
       .addImm(0)
+      .addMemOperand(MMO)
       .setMIFlag(Flags);
 }
 
