@@ -270,17 +270,24 @@ controller port, and the HAL link to the PC with it.
 - **`breakpoint`.** Find out whether it halts MPE3 whatever `excephalten`
   says, or loops. Other exceptions reach the vector (the `X` test), so it
   is this instruction alone. Loop traps make it unnecessary.
-- **Catching faults.** Clear more `excephalten` bits while the program
-  runs, so a crash stops in the debugger instead of halting MPE3.
+- **Faults seen on the player.** While the program runs, `halt` and the
+  errors (`excephalten` bits 0 and 4-12) stop MPE3 in the debugger:
+  SIGILL for a register file conflict or a coprocessor error, SIGSEGV for
+  an address or DMA error, SIGABRT for `halt`. Only the register file
+  conflict has been seen on the player; the others are untested there. A
+  fault on MPEs 0-2 halts that MPE, and the debugger reports it as SIGILL
+  at its next look.
 - **Break-in in BIOS code.** A program that spends a long time inside one
   BIOS call is stopped only when it returns to its own code.
 - **Code in local memory.** Break-in stops only programs in main memory.
 - **Breakpoint hits on MPEs 0-2 are found by polling**, which stops MPE3
   for a moment three times a second while there are such breakpoints.
-- **Breakpoints in level-1 interrupt handlers on MPE3** (code ending in
-  `rti (rzi1)`, and probably the program's callbacks that the BIOS runs
-  from its interrupt): the stub cannot stop there, and the trap, a branch
-  to itself, would spin with interrupts held off. Untested; avoid them.
+- **Breakpoints in level-1 interrupt handlers on MPE3**: the stub cannot
+  stop there, and the trap, a branch to itself, would spin with interrupts
+  held off. The server refuses a breakpoint whose code returns with
+  `rti (rzi1)` before any `rts` (it looks at the next 1 KB). The program's
+  callbacks that the BIOS runs from its interrupt end with `rts` like any
+  function, so they are not caught: keep breakpoints out of them.
 - Programs loaded from COFF (SDK) files: relink their objects with clang
   `-Wl,--elf` for now.
 

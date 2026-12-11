@@ -102,6 +102,7 @@ EXCEP_BREAKPOINT = 0x4
 MPE_ALLOC_USER, MPE_ALLOC_BIOS = 0x1000000, 0x2000000
 MAIN_TID = 4                            # thread n + 1 is MPE n
 POLL_EVERY = 0.3                        # seconds between looks at MPEs 0-2 while running
+HANDLER_SCAN = 1024                     # bytes after a breakpoint looked at for rti
 READ_MAX = 512
 WRITE_MAX = 512
 WRITE_WINDOW = 4    # writes in flight
@@ -526,6 +527,20 @@ class Target(Wanted):
     def patch(self, length):
         return self.trap + NOP * ((length - len(self.trap)) // 2)
 
+    def in_handler(self, addr):
+        """True if the code from addr returns with rti (rzi1) before any rts:
+        a level-1 interrupt handler. The stub stops the program at a level-1
+        interrupt, which cannot come while one runs, so a loop trap there
+        would spin with interrupts held off."""
+        for _a, _length, insns in self.disasm.packets(self.read(addr, HANDLER_SCAN), addr):
+            for mnem, ops in insns:
+                base = mnem.split(".")[0]
+                if base == "rts":
+                    return False
+                if base == "rti":
+                    return "rzi2" not in ops
+        return False
+
     def insert(self, addr):
         if addr in self.breakpoints:
             return
@@ -535,6 +550,9 @@ class Target(Wanted):
             if addr < bp + len(orig) and bp < addr + length:
                 # a trap longer than its packet covers the next one
                 raise RuntimeError("%08x is too close to the breakpoint at %08x" % (addr, bp))
+        if self.exact and self.in_handler(addr):
+            raise RuntimeError("it is in a level-1 interrupt handler (the code after it "
+                               "returns with rti), where MPE3 cannot stop")
         orig = self.stub.read(addr, length)
         self.breakpoints[addr] = orig
         self.stub.write(addr, self.patch(length))
