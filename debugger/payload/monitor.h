@@ -1,7 +1,7 @@
 /*
- * The debug monitor disc: what its boot part (disc/src/nuonmon.c, built
- * with the VM Labs SDK) and its resident part (payload/nuonstub.c, built
- * with clang) share.
+ * The debug monitor disc: what its boot part (disc/src/nuonmon.c, a
+ * program with the SDK's crt0 and mml2d) and its resident part
+ * (payload/nuonstub.c, no crt0) share. Both are built with nuon-llvm.
  *
  * The boot part is the disc's cd_app.cof. The disc builder
  * (host/mkdebugdisc.py) adds the program to debug to it as one more

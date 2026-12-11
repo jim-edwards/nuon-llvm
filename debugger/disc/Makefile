@@ -18,20 +18,17 @@ SDK ?= $(abspath $(VMLABS)/..)
 NUON_LLVM ?= $(patsubst %/,%,$(dir $(shell command -v nuon-createcd)))
 NUANCE_CLI ?= nuance-cli
 
-export NUONSDK := $(SDK)
 export VMLABS
-export VMBLESSDIR := $(SDK)/bless
-export VMHOSTARCH := i386
-export BUILDHOST := LINUX
-export PATH := $(PATH):$(SDK)/bin/linux:$(VMLABS)/bin/linux
 
-include $(VMLABS)/util/nuon_build_tools.mk
+# Everything is built with nuon-llvm; the SDK gives its headers, libraries
+# and crt0.
+CC := $(NUON_LLVM)/clang --target=nuon
 
 PROG ?= linkboot
 B ?= ../build/$(PROG)
 O := $(B)/obj
 
-CFLAGS = -O2 -g -mreopt -Wall
+CFLAGS = -O2 -g -Wall
 LIBS = -lmml2d -lmutil
 
 OBJ := $(O)/$(PROG).o $(O)/console.o
@@ -46,8 +43,8 @@ $(B)/NUON.CD: $(B)/cd_app.cof
 	cd $(B) && rm -f NUON.CD && $(NUON_LLVM)/nuon-createcd cd_app.cof
 
 $(B)/cd_app.cof: $(B)/$(PROG).cof
-	vmstrip -F -o $(B)/$(PROG).stripped.cof $<
-	coffpack -o $@ $(B)/$(PROG).stripped.cof
+	$(NUON_LLVM)/nuon-vmstrip -F -o $(B)/$(PROG).stripped.cof $<
+	$(NUON_LLVM)/nuon-coffpack -o $@ $(B)/$(PROG).stripped.cof
 
 $(B)/$(PROG).cof: $(OBJ)
 	$(CC) -o $@ $(OBJ) $(LIBS)
@@ -55,12 +52,11 @@ $(B)/$(PROG).cof: $(OBJ)
 $(O)/%.o: src/%.c src/*.h | $(O)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-# The monitor's resident part: nuonstub, built with nuon-llvm's clang and
-# linked at MON_BASE (payload/monitor.h), as a C array for the boot part to copy.
+# The monitor's resident part: nuonstub, linked at MON_BASE (payload/monitor.h), as a C array for the boot part to copy.
 $(O)/nuonmon.o: ../payload/monitor.h
 $(O)/resident.c: ../payload/nuonstub.c ../payload/hallink.h ../payload/monitor.h ../host/elf2c.py | $(O)
-	$(NUON_LLVM)/clang --target=nuon -O2 -Wall -I$(VMLABS)/include -c ../payload/nuonstub.c -o $(O)/resident-stub.o
-	$(NUON_LLVM)/clang --target=nuon -nostartfiles -Wl,--elf -Wl,-B,0x80740000 -Wl,-e,_mon_entry \
+	$(CC) -O2 -Wall -c ../payload/nuonstub.c -o $(O)/resident-stub.o
+	$(CC) -nostartfiles -Wl,--elf -Wl,-B,0x80740000 -Wl,-e,_mon_entry \
 		$(O)/resident-stub.o -o $(O)/resident.elf
 	python3 ../host/elf2c.py $(O)/resident.elf 0x80740000 0x10000 > $@
 $(O)/resident.o: $(O)/resident.c

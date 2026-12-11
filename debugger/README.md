@@ -12,7 +12,7 @@ places in that BIOS, so other players need those addresses found first.
 
 ## What is here
 
-- `disc/` — the discs, built with the VM Labs SDK and nuon-llvm:
+- `disc/` — the discs, built with nuon-llvm against the SDK's libraries:
   - `nuonmon`, the **debug monitor**: a disc that carries the program to
     debug. **A or START** on a controller runs the program; the PC
     connecting starts the debugger with the program stopped at its entry.

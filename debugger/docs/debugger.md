@@ -21,7 +21,7 @@ reconnect).
 The usual way in: a CD-R that carries the program to debug.
 
 ```sh
-make -C disc PROG=nuonmon                     # the monitor (VM Labs SDK and nuon-llvm)
+make -C disc PROG=nuonmon                     # the monitor (nuon-llvm, VMLABS set)
 VMLABS=path/to/nuon-sdk/vmlabs python3 host/mkdebugdisc.py prog.cof \
     --data path/to/the/program/disc --iso debug.iso
 ```
@@ -50,7 +50,8 @@ monitor shows the program's name and waits:
   functions).
 
 What the monitor is (`payload/monitor.h`): the disc's `cd_app.cof` is the
-boot part (`disc/src/nuonmon.c`, VM Labs SDK), with the program added by
+boot part (`disc/src/nuonmon.c`, built with clang against the SDK's crt0
+and mml2d), with the program added by
 `mkdebugdisc.py` as a section at `0x80200000` (up to 5 MB). The boot
 part copies the resident part (`nuonstub`, built with clang and embedded
 by `host/elf2c.py`) to `0x80740000`, the 64 KB under the C stack, and the
