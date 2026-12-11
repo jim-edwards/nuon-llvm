@@ -130,8 +130,9 @@ controller port, and the HAL link to the PC with it.
   program runs, so the vector stops it there instead of passing the
   interrupt on. The interrupt stays pending and reaches the BIOS as soon
   as the stub runs. The stop is a few milliseconds late and exactly at the
-  trap. A program's own `for (;;);` is the same branch, so a program idling
-  in one stops there too.
+  trap. `nuondbg.py` tells the stub where its traps are (`Z`, nuonstub
+  14), so a program idling in its own `for (;;);`, the same branch, is not
+  taken for one.
   - `st_s #1,intsrc` (`--trap intsrc`, nuonstub 1) raises the exception
     interrupt directly, but the packet after it runs before the interrupt
     is taken: harmless when the trap's packet is 6 bytes or more (the

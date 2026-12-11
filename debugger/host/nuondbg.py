@@ -132,7 +132,16 @@ class Stub:
             return msg[1]
 
     def version(self):
-        return self.call("V").decode(errors="replace")
+        v = self.call("V").decode(errors="replace")
+        m = re.match(r"nuonstub (\d+)", v)
+        self.number = int(m.group(1)) if m else 0
+        return v
+
+    def set_traps(self, addrs):
+        """Tells nuonstub 14 or later where the loop traps are, so a
+        program's own branch to itself does not stop it."""
+        if getattr(self, "number", 0) >= 14:
+            self.call("Z", b"".join(struct.pack(">I", a) for a in addrs[:32]))
 
     def stop_info(self):
         t = self.call("?")
@@ -380,6 +389,8 @@ class Target:
 
     def resume(self):
         """Runs until the next stop; the caller waits for it."""
+        if self.exact:
+            self.stub.set_traps(sorted(self.breakpoints))
         self.stub.sync_caches()
         self.stub.cont()
 

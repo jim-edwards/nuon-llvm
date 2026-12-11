@@ -37,6 +37,7 @@
  *   H addr len k  -> H crcs                 CRC-32s of the blocks of 2^k bytes
  *   Q reg count   -> Q status bytes         one HAL read of the serial device (a test)
  *   Y             -> Y words                the stub's address, the program file, tty
+ *   Z addr...     -> Z                      the loop traps planted (up to 32)
  *   L             -> T, then after c: R     run into a loop trap in the stub (a test)
  *
  * Registers, as 32-bit words: r0-r31, pc, cc, rc0, rc1, rx, ry, ru, rv,
@@ -53,7 +54,7 @@
 #include "hallink.h"
 #include "monitor.h"
 
-#define STUB_VERSION "nuonstub 13"
+#define STUB_VERSION "nuonstub 14"
 #define NREGS   49
 #define REG_PC  32
 #define MAX_MSG 600     /* longest message from the PC */
@@ -66,6 +67,9 @@ unsigned long stub_resuming;    /* set: the next exception is the stub resuming 
 unsigned long stub_armed;       /* set: the program runs, loop traps stop it */
 unsigned long stub_break;       /* set: the PC asked to stop the running program */
 unsigned long stub_lo;          /* the stub's own 64 KB, where a break never stops */
+#define MAX_TRAPS 32
+unsigned long stub_traps[MAX_TRAPS];    /* the loop traps planted (Z) */
+unsigned long stub_ntraps;              /* how many, or -1: no table, look at the code */
 unsigned long stub_orig_vec;    /* the BIOS's level-1 handler */
 unsigned long stub_test;        /* tests: go back after 1 nothing, 2 saving r1-r31,
                                    3 and reading control registers, 4 a full
@@ -113,7 +117,9 @@ __asm__(
 /* Not an exception. While the program runs, a loop trap (a branch to
    itself, 92 20 b8 00) stops it here: the next interrupt finds rzi1 at
    the trap. The interrupt itself stays pending, and reaches the BIOS as
-   soon as the stub runs. */
+   soon as the stub runs. With a table of the traps from the PC (Z), rzi1
+   has to be one of them, so a program's own for (;;); does not stop it;
+   without one (stub_ntraps -1), the branch at rzi1 is looked at. */
 "	mv_s	#_stub_armed,r0\n"
 "	ld_s	(r0),r0\n"
 "	nop\n"
@@ -126,6 +132,24 @@ __asm__(
 "	bits	#7,>>#24,r5\n"
 "	cmp	#$80,r5\n"
 "	bra	ne,`notloop,nop\n"
+"	mv_s	#_stub_ntraps,r5\n"
+"	ld_s	(r5),r5\n"
+"	nop\n"
+"	cmp	#-1,r5\n"
+"	bra	eq,`bytes,nop\n"
+"	cmp	#0,r5\n"
+"	bra	eq,`notloop,nop\n"
+"	mv_s	#_stub_traps,r6\n"
+"`tloop:\n"
+"	ld_s	(r6),r7\n"
+"	nop\n"
+"	cmp	r7,r4\n"
+"	bra	eq,`brk,nop\n"
+"	add	#4,r6\n"
+"	sub	#1,r5\n"
+"	bra	ne,`tloop,nop\n"
+"	bra	`notloop,nop\n"
+"`bytes:\n"
 "	ld_w	(r4),r5\n"
 "	nop\n"
 "	nop\n"
@@ -1048,6 +1072,13 @@ static void command(int cmd, const unsigned char *p, int n)
         send_msg('Q', reply, 8 + p[1]);
         break;
     }
+    case 'Z':
+        /* the addresses of the loop traps planted in the program */
+        for (i = 0; i < MAX_TRAPS && 4 * i + 4 <= n; i++)
+            stub_traps[i] = get32(p + 4 * i);
+        stub_ntraps = (unsigned long)i;
+        send_msg('Z', 0, 0);
+        break;
     case 'Y':
         /* where the stub is and the program file it has: for a new stub
            swapped in (host/nuondbg.py swap) */
@@ -1194,6 +1225,7 @@ static void reset_state(long tty)
     started = 0;
     stub_resuming = 0;
     stub_armed = 0;
+    stub_ntraps = ~0UL;
     stub_break = 0;
     poll_on = poll_busy = 0;
     stub_lo = (unsigned long)stub_vec;
