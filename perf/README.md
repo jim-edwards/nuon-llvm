@@ -12,6 +12,8 @@ page.
 - `tests/*.c`: the tests. Each defines `perf_setup`, which prepares its
   input, and `perf_run`, the timed part, which returns a checksum of
   everything it computed (`harness/perf.h`).
+- `games/NAME/`: the harness of a real game whose source is in the NUON
+  homebrew collection (below).
 - `harness/`: `main.c` runs `perf_run` twice, with the caches cold and then
   warm, between calls of `perf_mark` (`marks.c`, kept apart so that no
   compiler inlines it), and prints both checksums with `kprintf`. Built for
@@ -64,8 +66,9 @@ Other commands:
 - `report RESULTS --wiki DIR --history perf/results` writes
   `DIR/Performance.md` and `DIR/images/perf/*.svg`.
 - `compare OLD NEW` shows how clang's numbers changed between two runs.
-- `profile TEST [--compiler clang] [--level O2]` runs one test with a
-  profile and prints the cycles spent in each function.
+- `profile TEST [--compiler clang] [--level O2]` runs one test (or game,
+  with `--games-src`) with a profile and prints the cycles, packets and
+  instruction and data cache stalls of each function.
 - `expect [--tests a,b]` computes each test's checksum on the host and
   writes it into the test's `PERF_EXPECT` line.
 
@@ -96,6 +99,10 @@ the compiler made of the test, without the harness or the libraries.
 checked against the SDK's `-O0` build instead, since the SDK's software
 floating point truncates where the host rounds.
 
+`--perf-option NAME=VALUE` passes an option to the cycle model, for
+experiments: `--perf-option icache=0x302` gives a 4-way instruction cache,
+which takes most of the layout's effect out of a game's time.
+
 ## Adding a test
 
 Write `tests/NAME.c` with `perf_setup` and `perf_run` in the C both
@@ -105,6 +112,32 @@ arithmetic where values wrap, and no undefined behaviour (the tests are
 built with `-fsanitize=address,undefined` on the host now and then). Add
 `/* PERF_EXPECT 0 */`, then run `nuon-perf.py expect --tests NAME`. Keep the
 timed part between about 50,000 and 2,000,000 cycles.
+
+## Games
+
+`--games-src DIR` adds the games to a run, built from their source archives
+as the homebrew collection has them (`DIR` holds the zip files; nothing of
+them is kept in this repository). `--games doom` picks games, and
+`--tests ''` leaves the small tests out.
+
+- **Doom**: VM Labs' port of Doom (`Doom - Source Code.zip`), with the
+  shareware `doom1.wad` from `Doom.zip`, playing demo1 with `-timedemo`.
+  `games/doom/doomperf.c` takes the place of the port's platform code: the
+  WAD is linked in where the port's CD loader put it, there is no sound or
+  display, the timer counts frames, and the columns and spans the renderer
+  asks the helper MPEs to draw (`blit.s`, hand-written assembly) go into a
+  checksum instead, with the first and last texels of each, which is about
+  what sending them costs MPE 3. The first timed region is the start-up up
+  to the end of the first frame, the second the 199 frames after it. Both
+  checksums must be the SDK's `-O0` build's. Size is the code of the game's
+  own objects. The SDK build uses the port's flags apart from `-O`; clang's
+  adds `-std=gnu89` and keeps 1990s C's implicit declarations as warnings.
+
+A game is 230 KB of code against a 4 KB direct-mapped instruction cache, so
+where each function lands changes its time by as much as a tenth. Each
+build is therefore linked in several orders (the makefile's, then fixed
+shuffles; `--layouts` sets how many, default 8) and its time is the mean;
+`layouts` in the results has each one.
 
 ## Fuzzing
 

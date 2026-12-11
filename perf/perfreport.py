@@ -118,23 +118,28 @@ def geomean(xs):
     return math.exp(sum(math.log(x) for x in xs) / len(xs)) if xs else None
 
 
-def index(data):
+def index(data, games=False):
+    """The results that passed, of the tests (or of the games)."""
     return {(r["test"], r["compiler"], r["level"]): r
-            for r in data["results"] if "error" not in r and r.get("ok")}
+            for r in data["results"]
+            if "error" not in r and r.get("ok")
+            and bool(r.get("game")) == games}
 
 
-def ratios(data, base="sdk", other="clang"):
-    """{level: {test: (speed, size)}} for the tests both builds passed."""
-    idx = index(data)
-    tests = sorted({r["test"] for r in data["results"]})
+def ratios(data, base="sdk", other="clang", games=False, phase="warm"):
+    """{level: {test: (speed, size)}} for the tests (or games) both builds
+    passed."""
+    idx = index(data, games)
+    tests = sorted({r["test"] for r in data["results"]
+                    if bool(r.get("game")) == games})
     out = {}
     for level in data["meta"]["levels"]:
         row = {}
         for t in tests:
             a, b = idx.get((t, base, level)), idx.get((t, other, level))
             if a and b:
-                row[t] = ((a["warm"]["cycles"] / b["warm"]["cycles"])
-                          if "warm" in b else None,
+                row[t] = ((a[phase]["cycles"] / b[phase]["cycles"])
+                          if phase in b else None,
                           a["size"]["code"] / b["size"]["code"])
         out[level] = row
     return out
@@ -150,10 +155,13 @@ def summary(data, other="clang"):
 # Charts
 # ---------------------------------------------------------------------------
 
-def chart_levels(summ, local=None):
+def chart_levels(summ, local=None, names=None,
+                 title="nuon-llvm clang over the SDK's mgcc, by level",
+                 subtitle="geometric mean over the tests; above 1x clang's "
+                 "code is faster (warm cycles) or smaller (code bytes)"):
     """Speed and code size over the SDK's, per level: bars from 1x, and
-    the size of -mlocal code when there is one."""
-    names = ["speed", "code size"]
+    the size of -mlocal code when there is one (or the series in names)."""
+    names = list(names or ["speed", "code size"])
     if local:
         summ = {l: summ[l] + ((local[l][1] if l in local else None),)
                 for l in summ}
@@ -165,11 +173,8 @@ def chart_levels(summ, local=None):
     hi = max(1.2, math.ceil(max(vals) * 10) / 10 + 0.05)
     ph = h - top - bottom
     y = lambda v: top + ph * (hi - v) / (hi - lo)
-    body = [text(24, 30, "nuon-llvm clang over the SDK's mgcc, by level",
-                 size=15, weight="600"),
-            text(24, 50, "geometric mean over the tests; above 1x clang's "
-                 "code is faster (warm cycles) or smaller (code bytes)",
-                 "ink2", 12)]
+    body = [text(24, 30, title, size=15, weight="600"),
+            text(24, 50, subtitle, "ink2", 12)]
     # Legend, on a row of its own under the title.
     lx = 24
     for i, name in enumerate(names):
@@ -203,8 +208,7 @@ def chart_levels(summ, local=None):
                              "middle"))
         body.append(text(cx, h - bottom + 22, "-" + level, "ink2", 12,
                          "middle"))
-    return svg(w, h, "".join(body),
-               "clang over the SDK's mgcc: speed and code size by level")
+    return svg(w, h, "".join(body), title)
 
 
 def cell_class(v):
@@ -317,12 +321,17 @@ def chart_history(history, which, title):
     return svg(w, h, "".join(body), title)
 
 
-def chart_cycles(data, levels=("O2", "Os")):
+def chart_cycles(data, levels=("O2", "Os"), games=False,
+                 title="Where the cycles go",
+                 subtitle="warm runs of all the tests both compilers pass, "
+                 "in millions of cycles"):
+    """Where the warm runs' cycles go, summed over the tests (or games):
+    packets issued, dead cycles of taken nop-form branches, cache
+    misses."""
     data = dict(data, results=[r for r in data["results"]
-                               if r["compiler"] in ("sdk", "clang")])
-    """Where the warm runs' cycles go, summed over the tests: packets
-    issued, dead cycles of taken nop-form branches, cache misses."""
-    idx = index(data)
+                               if r["compiler"] in ("sdk", "clang")
+                               and bool(r.get("game")) == games])
+    idx = index(data, games)
     tests = sorted({r["test"] for r in data["results"]})
     rows = []
     for level in levels:
@@ -351,9 +360,8 @@ def chart_cycles(data, levels=("O2", "Os")):
     h = top + len(rows) * (bh + gapy) + 30
     mx = max(sum(t.values()) for _, t in rows)
     pw = w - left - right - 60
-    body = [text(24, 30, "Where the cycles go", size=15, weight="600"),
-            text(24, 50, "warm runs of all the tests both compilers pass, "
-                 "in millions of cycles", "ink2", 12)]
+    body = [text(24, 30, title, size=15, weight="600"),
+            text(24, 50, subtitle, "ink2", 12)]
     lx = 24
     for k, (name, _) in enumerate(parts):
         body.append('<rect class="f-s%d" x="%d" y="64" width="12" height="12" '
@@ -378,7 +386,7 @@ def chart_cycles(data, levels=("O2", "Os")):
             xx += seg
         body.append(text(xx + 6, yy + 16, "%.2f" % (sum(tot.values()) / 1e6),
                          "ink", 12))
-    return svg(w, h, "".join(body), "Where the cycles go"), rows, parts
+    return svg(w, h, "".join(body), title), rows, parts
 
 
 def diagram():
@@ -450,6 +458,24 @@ def main(args):
     cyc, rows, parts = chart_cycles(data)
     write("cycles.svg", cyc)
     write("measure.svg", diagram())
+    games = sorted({x["test"] for x in data["results"] if x.get("game")})
+    gidx = index(data, games=True)
+    for g in games:
+        frames = ratios(data, games=True)
+        start = ratios(data, games=True, phase="cold")
+        gs = {l: (frames[l][g][0], start[l][g][0], frames[l][g][1])
+              for l in LEVELS if l in frames and g in frames[l]}
+        write("game-%s.svg" % g, chart_levels(
+            gs, names=["frames", "start-up", "code size"],
+            title="%s: nuon-llvm clang over the SDK's mgcc" % g.capitalize(),
+            subtitle="above 1x clang's build runs faster (cycles, the mean "
+            "over the link orders) or its code is smaller"))
+    if games:
+        gcyc, grows, gparts = chart_cycles(
+            data, games=True, title="%s: where the cycles go"
+            % ", ".join(g.capitalize() for g in games), subtitle="the frames after the first, the mean "
+            "over the link orders, in millions of cycles")
+        write("game-cycles.svg", gcyc)
     history = load_history(args.history) if args.history else []
     if len(history) > 1:
         write("history-speed.svg",
@@ -498,6 +524,50 @@ def main(args):
             if level in local and local[level][1]:
                 a("| -%s | %.2f× |" % (level, local[level][1]))
         a("")
+
+    if games:
+        a("## Games\n")
+        a("Real programs, built from source that the NUON homebrew "
+          "collection has, with a harness of ours in place of their "
+          "platform code (`perf/games`): the same build by each compiler at "
+          "each level, a fixed workload, checksums that every build must "
+          "match.\n")
+        about = meta.get("games", {})
+        for g in games:
+            a("### %s\n" % g.capitalize())
+            if g in about:
+                a("%s.\n" % about[g])
+            a("![%s by level](images/perf/game-%s.svg)\n" % (g, g))
+            a("| Level | SDK frames | clang frames | Frames | Start-up | "
+              "SDK bytes | clang bytes | Size | Frames, by link order |")
+            a("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
+            for level in LEVELS:
+                sd, cl = gidx.get((g, "sdk", level)), gidx.get((g, "clang", level))
+                if not sd or not cl:
+                    continue
+                spread = [x["warm"]["cycles"] / y["warm"]["cycles"]
+                          for x, y in zip(sd.get("layouts", []),
+                                          cl.get("layouts", []))]
+                a("| -%s | %.1fM | %.1fM | %.2f× | %.2f× | %d | %d | %.2f× | %s |"
+                  % (level, sd["warm"]["cycles"] / 1e6,
+                     cl["warm"]["cycles"] / 1e6,
+                     sd["warm"]["cycles"] / cl["warm"]["cycles"],
+                     sd["cold"]["cycles"] / cl["cold"]["cycles"],
+                     sd["size"]["code"], cl["size"]["code"],
+                     sd["size"]["code"] / cl["size"]["code"],
+                     " ".join("%.2f" % v for v in spread)))
+            a("")
+        a("A game's code is far larger than MPE 3's 4 KB direct-mapped "
+          "instruction cache, so where each function lands matters: the same "
+          "build runs up to a tenth faster or slower when its objects are "
+          "linked in another order. Each build is linked in the makefile's "
+          "order and in seven fixed shuffles of it, and its time is the "
+          "mean (the last column has each order's ratio, the SDK's link "
+          "order against clang's same order).\n")
+        a("![Where the cycles go, Doom](images/perf/game-cycles.svg)\n")
+        a("Most of a frame waits for the caches, the same for both "
+          "compilers: the game walks far more data and code than the "
+          "caches hold. clang issues fewer packets.\n")
 
     a("## How it is measured\n")
     a("![How a test is measured](images/perf/measure.svg)\n")
