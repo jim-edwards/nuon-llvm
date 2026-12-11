@@ -190,7 +190,10 @@ controller port, and the HAL link to the PC with it.
 - **Breakpoints next to each other on MPE3.** The loop trap is 4 bytes, so
   on a 2-byte packet it covers the start of the next packet. A breakpoint
   there is refused (LLDB warns that it could not set it); removing the two
-  in the wrong order used to leave trap bytes in the program.
+  in the wrong order used to leave trap bytes in the program. When the
+  program is stopped on such a covered packet (LLDB's `finish` steps off a
+  breakpoint, then plants it again), `continue` steps first, so the
+  program never runs the trap's second half.
 - **Caches.** After writing code the stub flushes the data cache and zeroes
   the instruction cache tags (`0x20480000`, 512 bytes on MPE3).
 - **Transport.** The HAL link (`payload/hallink.h`, `docs/linkboot.md`).

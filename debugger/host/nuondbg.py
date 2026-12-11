@@ -582,13 +582,18 @@ class Target(Wanted):
         self.fix_pc()
         return True
 
+    def covering(self, pc):
+        """The breakpoints whose traps cover pc's packet: one at pc, and one
+        just before it whose trap is longer than its own packet."""
+        return [bp for bp, orig in self.breakpoints.items() if bp <= pc < bp + len(orig)]
+
     def step(self):
         """Runs one packet (a branch with its delay slots)."""
         pc = self.regs[REG_PC]
         targets = self.disasm.next_pcs(self.read, pc, self.regs)
-        here = self.breakpoints.get(pc)
-        if here is not None:
-            self.stub.write(pc, here)       # the real packet runs
+        lifted = self.covering(pc)
+        for a in lifted:
+            self.stub.write(a, self.breakpoints[a])     # the real packet runs
         # temporary traps may cover the start of the packet after them, even
         # a breakpoint's: what they cover goes back as it was, newest first
         temp = []
@@ -602,8 +607,8 @@ class Target(Wanted):
         self.fix_pc(temp)
         for a, raw in reversed(temp):
             self.stub.write(a, raw)
-        if here is not None:
-            self.stub.write(pc, self.patch(len(here)))
+        for a in lifted:
+            self.stub.write(a, self.patch(len(self.breakpoints[a])))
 
 
 class OtherMpe(Wanted):
@@ -1071,8 +1076,10 @@ class RspServer:
             t.step()
             self.event = (MAIN_TID, None)
             return self.stop_reply()
-        # breakpoints at the pcs, if any, are stepped over first
-        if t.regs[REG_PC] in t.breakpoints:
+        # breakpoints at the pcs, if any, are stepped over first, and on MPE3
+        # a trap that covers the pc's packet (after a step from the packet
+        # before it): the program would run the trap's second half
+        while t.covering(t.regs[REG_PC]):
             t.step()
             if t.signal != 5 or t.regs[REG_PC] in t.breakpoints:
                 self.event = (MAIN_TID, None)
