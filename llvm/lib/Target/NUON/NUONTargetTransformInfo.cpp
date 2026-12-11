@@ -8,6 +8,7 @@
 
 #include "NUONTargetTransformInfo.h"
 #include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/ScalarEvolutionExpressions.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/Support/CommandLine.h"
@@ -90,6 +91,19 @@ bool NUONTTIImpl::isHardwareLoopProfitable(Loop *L, ScalarEvolution &SE,
     return false;
   unsigned Max = SE.getSmallConstantMaxTripCount(L);
   if (Max == 0 || Max > HardwareLoopMax)
+    return false;
+  // The count is computed before the loop: not when that takes a division
+  // (a library call) or a multiplication, as a loop stepping by a variable
+  // amount would need.
+  const SCEV *Count = SE.getSymbolicMaxBackedgeTakenCount(L);
+  if (isa<SCEVCouldNotCompute>(Count) ||
+      SCEVExprContains(Count, [](const SCEV *S) {
+        if (isa<SCEVUDivExpr>(S))
+          return true;
+        if (auto *M = dyn_cast<SCEVMulExpr>(S))
+          return !isa<SCEVConstant>(M->getOperand(0));
+        return false;
+      }))
     return false;
   LLVMContext &C = L->getHeader()->getContext();
   HWLoopInfo.CountType = Type::getInt32Ty(C);

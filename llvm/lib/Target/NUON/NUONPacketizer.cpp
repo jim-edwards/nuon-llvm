@@ -237,6 +237,7 @@ private:
                       unsigned Lat);
   int scheduleSegment(std::vector<Node> &Nodes, int Start);
   bool fits(const Packet &P, int Cycle, const Node &N) const;
+  bool tryAsCopy(Node &N, int Cycle);
   void place(Node &N, int Cycle);
   Packet &packetAt(int Cycle);
   struct EnderPlan {
@@ -482,6 +483,29 @@ bool NUONPacketizer::fits(const Packet &P, int Cycle, const Node &N) const {
   return true;
 }
 
+// A register move is a MEM unit instruction (mv_s) or an ALU one (copy,
+// which sets the flags). When the MEM unit is taken, or a load in the
+// packet before has its write port, the ALU may do it.
+bool NUONPacketizer::tryAsCopy(Node &N, int Cycle) {
+  if (!Pack || N.MI->getOpcode() != NUON::MVS_rr16)
+    return false;
+  Node Alt = N;
+  Alt.Unit = NUON::UnitALU;
+  Alt.MemMove = false;
+  Alt.DeadCCDef = true;
+  if (!fits(packetAt(Cycle), Cycle, Alt))
+    return false;
+  N.MI->setDesc(TII->get(NUON::COPY16));
+  N.MI->addOperand(MachineOperand::CreateReg(NUON::CC, /*isDef=*/true,
+                                             /*isImp=*/true,
+                                             /*isKill=*/false,
+                                             /*isDead=*/true));
+  N.Unit = Alt.Unit;
+  N.MemMove = false;
+  N.DeadCCDef = true;
+  return true;
+}
+
 void NUONPacketizer::place(Node &N, int Cycle) {
   N.Cycle = Cycle;
   Packet &P = packetAt(Cycle);
@@ -592,7 +616,7 @@ int NUONPacketizer::scheduleSegment(std::vector<Node> &Nodes, int Start) {
           continue;
         if ((int)Ready[K] == BranchCC && !ccReady())
           continue;
-        if (!fits(packetAt(Cycle), Cycle, Nd))
+        if (!fits(packetAt(Cycle), Cycle, Nd) && !tryAsCopy(Nd, Cycle))
           continue;
         place(Nd, Cycle);
         End = std::max(End, Cycle + 1);
