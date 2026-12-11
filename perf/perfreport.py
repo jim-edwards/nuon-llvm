@@ -15,6 +15,7 @@ import html
 import json
 import math
 import os
+import re
 
 LEVELS = ["O0", "O1", "O2", "O3", "Os"]
 FONT = 'system-ui,-apple-system,&quot;Segoe UI&quot;,sans-serif'
@@ -157,8 +158,8 @@ def chart_levels(summ, local=None):
         summ = {l: summ[l] + ((local[l][1] if l in local else None),)
                 for l in summ}
         names.append("code size, -mlocal")
-    w, h = 720, 340
-    left, right, top, bottom = 70, 24, 70, 50
+    w, h = 720, 360
+    left, right, top, bottom = 70, 24, 96, 50
     vals = [v for l in LEVELS if l in summ for v in summ[l] if v]
     lo = min(0.8, math.floor(min(vals) * 10) / 10)
     hi = max(1.2, math.ceil(max(vals) * 10) / 10 + 0.05)
@@ -169,12 +170,12 @@ def chart_levels(summ, local=None):
             text(24, 50, "geometric mean over the tests; above 1x clang's "
                  "code is faster (warm cycles) or smaller (code bytes)",
                  "ink2", 12)]
-    # Legend.
-    lx = w - 24 - sum(40 + 7 * len(n) for n in names)
+    # Legend, on a row of its own under the title.
+    lx = 24
     for i, name in enumerate(names):
-        body.append('<rect class="f-s%d" x="%d" y="22" width="12" height="12" '
+        body.append('<rect class="f-s%d" x="%d" y="64" width="12" height="12" '
                     'rx="2"/>' % (i + 1, lx))
-        body.append(text(lx + 18, 32, name, "ink2", 12))
+        body.append(text(lx + 18, 74, name, "ink2", 12))
         lx += 40 + 7 * len(name)
     # Grid and axis.
     v = math.ceil(lo * 10) / 10
@@ -513,7 +514,9 @@ def main(args):
       "2001, llama of 20 September 2001), run with Wine, with `-mreopt`, "
       "which has the assembler pack instructions into packets as the SDK's "
       "sample makefiles do. clang is nuon-llvm's (`%s`)." % (
-          ", ".join(meta["compilers"].values()), meta.get("clang", "")))
+          ", ".join(meta["compilers"].values()),
+          # Not the source path the version names.
+          re.sub(r" \(.*\)$", "", meta.get("clang", ""))))
     a("- **Correctness.** Both runs of each program must return the "
       "checksum the same program computes on the host (for the "
       "floating-point test, the SDK's `-O0` build's: its software floating "

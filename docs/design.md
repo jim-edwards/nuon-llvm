@@ -544,8 +544,9 @@ Beyond the packets:
   move, so the optimizers keep an `if`'s branch instead of a branch for each
   value it sets.
 - **Size against the 4 KB instruction cache.** Loops are unrolled only a
-  little, and not at all when they call out (floating point and division by
-  a variable are calls); the inliner's bonus for the last call of a static
+  little, at `-O3` too (more made the tests both bigger and slower), and
+  not at all when they call out (floating point and division by a variable
+  are calls); the inliner's bonus for the last call of a static
   function is small (200, not 15000), since merging a large function into a
   loop raises the register pressure there; constants are rematerialized
   rather than kept in callee-saved registers, which cost a saved group.
