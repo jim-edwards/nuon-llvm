@@ -92,8 +92,11 @@ python3 host/nuondbg.py --llvm-mc path/to/llvm-mc \
 lldb prog.elf -o 'gdb-remote 5555'
 ```
 
-`--sp` sets r31 for code without a `crt0`. `nuondbg.py version`, `regs`
-and `read ADDR LEN` are quick checks without LLDB.
+`--sp` sets r31 for code without a `crt0`. A program built with the SDK's
+C library gets its heap limit (`__heap_max`) lowered to the stub's
+address, as the monitor does for the program on its disc: its heap grows
+to the limit at the start. `nuondbg.py version`, `regs` and `read ADDR
+LEN` are quick checks without LLDB.
 
 A running stub (nuonstub 13 or later) can be replaced without a reboot:
 link the new one at another free 64 KB with its entry at `mon_entry`, and

@@ -80,7 +80,6 @@ REG_NAMES = (["r%d" % i for i in range(32)] +
 # start of the next one too.
 TRAPS = {"breakpoint": b"\x83\x00", "intsrc": b"\x95\xa1\xbe\x00", "loop": b"\x92\x20\xb8\x00"}
 NOP = b"\x81\x00"
-STUB_AREA = (0x80740000, 0x80750000)
 # MPEs 0-2 (nuonstub 18): local addresses, each MPE's control registers
 # (16 bytes apart, as other MPEs see them) and the registers of REG_NAMES
 # among them. The program's MPEs are those _MPEStatus says it allocated.
@@ -276,6 +275,11 @@ class Stub:
 
     def cont(self):
         self.call("c")
+
+    def base(self):
+        """Where the stub's 64 KB start: intvec1 points at its vector there
+        while the program is stopped."""
+        return struct.unpack(">I", self.call("D")[:4])[0]
 
     def mpe_status(self):
         """_MPEStatus of MPEs 0-3 (nuonstub 18; zeros before it)."""
@@ -1130,10 +1134,11 @@ def elf_segments(path):
 
 def load(target, path, sp):
     segs, entry = elf_segments(path)
+    lo = target.stub.base()
     for addr, data, memsz in segs:
-        if addr < STUB_AREA[1] and STUB_AREA[0] < addr + memsz:
+        if addr < lo + 0x10000 and lo < addr + memsz:
             raise SystemExit("%s: %08x-%08x overlaps the stub at %08x-%08x" % (
-                path, addr, addr + memsz, STUB_AREA[0], STUB_AREA[1]))
+                path, addr, addr + memsz, lo, lo + 0x10000))
     start = time.time()
     total = 0
     for addr, data, memsz in segs:
@@ -1143,12 +1148,32 @@ def load(target, path, sp):
             target.local_ranges.append((addr, memsz))
     print("nuondbg: loaded %d bytes in %.1f s, entry %08x" % (total, time.time() - start, entry),
           file=sys.stderr)
+    cap_heap(target, segs, lo)
     target.regs = target.stub.regs()
     target.regs[REG_PC] = entry
     if sp:
         target.regs[REG_SP] = sp
     target.stub.set_regs(target.regs)
     target.stub.sync_caches()
+
+
+def cap_heap(target, segs, lo):
+    """The SDK's C library keeps __heap_max (0x80750000) and __stack_top
+    (0x80760000) together in its data, and its heap grows all the way at
+    the start: below the stub's 64 KB, it has to stop at the stub."""
+    if not 0x80100000 <= lo < 0x80750000:
+        return
+    pair = struct.pack(">II", 0x80750000, 0x80760000)
+    for addr, data, _ in segs:
+        i = data.find(pair)
+        while i >= 0 and (addr + i) % 4:
+            i = data.find(pair, i + 1)
+        if i >= 0:
+            target.write(addr + i, struct.pack(">I", lo))
+            print("nuondbg: the program's heap stops at the stub, %08x" % lo, file=sys.stderr)
+            return
+    print("nuondbg: the program's heap limit was not found; it may run over the stub at %08x" % lo,
+          file=sys.stderr)
 
 
 def from_disc(target, update):
