@@ -535,6 +535,8 @@ def MVS_rr16 : MEM16<0b10110, (outs GPR:$sk), (ins GPR:$si),
 }
 def MVS_ri16 : MEM16<0b10111, (outs GPR:$sk), (ins s5imm:$n),
                      "mv_s\t$n,$sk"> {
+  let isReMaterializable = 1;
+  let isAsCheapAsAMove = 1;
   bits<5> n;
   bits<5> sk;
   let Inst{9-5} = sk;
@@ -542,6 +544,7 @@ def MVS_ri16 : MEM16<0b10111, (outs GPR:$sk), (ins s5imm:$n),
 }
 def MVS_ri48 : MEM48<0b10111, (outs GPR:$sk), (ins imm32_mvs:$imm),
                      "mv_s\t$imm,$sk"> {
+  let isReMaterializable = 1;
   bits<32> imm;
   bits<5> sk;
   let Inst{42-16} = imm{31-5};
@@ -729,6 +732,8 @@ def MIRROR32 : MEM32<0x5, (outs GPR:$sk), (ins GPR:$sj), "mirror\t$sj,$sk"> {
 
 // mv_s #nnn,Sk: nnn[11:5] in bits 6-0, nnn[4:0] in b.
 def MVS_ri32 : MEM32<0x6, (outs GPR:$sk), (ins s12imm:$n), "mv_s\t$n,$sk"> {
+  let isReMaterializable = 1;
+  let isAsCheapAsAMove = 1;
   bits<12> n;
   bits<5> sk;
   let Inst{25-21} = sk;

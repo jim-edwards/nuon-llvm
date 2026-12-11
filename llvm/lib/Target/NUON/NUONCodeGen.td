@@ -196,8 +196,11 @@ def : Pat<(rotl GPR:$x, immRotl5:$n), (ROT_rir32 (RotlToRotr imm:$n), GPR:$x)>;
 def : Pat<(rotr GPR:$x, GPR:$n), (ROT_rrr32 GPR:$n, GPR:$x)>;
 def : Pat<(rotl GPR:$x, GPR:$n), (ROT_rrr32 (SUB_rir32 GPR:$n, 0), GPR:$x)>;
 
-// The multiplier forms the full product; shift it by nothing.
+// The multiplier forms the full product; shift it by nothing. Small
+// constants are immediates.
 def : Pat<(mul GPR:$x, GPR:$y), (MUL_rshr32 GPR:$y, GPR:$x, 0)>;
+let AddedComplexity = 1 in
+def : Pat<(mul GPR:$x, immU5:$n), (MUL_ishr32 imm:$n, GPR:$x, 0)>;
 
 // Compares.
 def : Pat<(NUONcmp GPR:$l, GPR:$r), (CMP_rr16 GPR:$r, GPR:$l)>;
