@@ -37,8 +37,13 @@
  *   H addr len k  -> H crcs                 CRC-32s of the blocks of 2^k bytes
  *   Q reg count   -> Q status bytes         one HAL read of the serial device (a test)
  *   Y             -> Y words                the stub's address, the program file (handed over), tty
- *   Z addr...     -> Z                      the loop traps planted (up to 32)
+ *   Z addr...     -> Z                      the loop traps planted (up to 128; one
+ *                                          word -1: no table, look at the code)
  *   L             -> T, then after c: R     run into a loop trap in the stub (a test)
+ *   O n 0 addr k  -> O words               read k words (k <= 128) of MPE n (0-2): its local
+ *                                          memory or control registers (0x20xxxxxx)
+ *   O n 1 addr w..-> O                     write words there (E for an MPE the BIOS owns)
+ *   U             -> U words               _MPEStatus of MPEs 0-3
  *
  * Registers, as 32-bit words: r0-r31, pc, cc, rc0, rc1, rx, ry, ru, rv,
  * rz, rzi1, rzi2, xyctl, uvctl, xyrange, uvrange, acshift, svshift (the
@@ -54,7 +59,7 @@
 #include "hallink.h"
 #include "monitor.h"
 
-#define STUB_VERSION "nuonstub 17"
+#define STUB_VERSION "nuonstub 18"
 #define NREGS   49
 #define REG_PC  32
 #define MAX_MSG 600     /* longest message from the PC */
@@ -67,7 +72,7 @@ unsigned long stub_resuming;    /* set: the next exception is the stub resuming 
 unsigned long stub_armed;       /* set: the program runs, loop traps stop it */
 unsigned long stub_break;       /* set: the PC asked to stop the running program */
 unsigned long stub_lo;          /* the stub's own 64 KB, where a break never stops */
-#define MAX_TRAPS 32
+#define MAX_TRAPS 128
 unsigned long stub_traps[MAX_TRAPS];    /* the loop traps planted (Z) */
 unsigned long stub_ntraps;              /* how many, or -1: no table, look at the code */
 unsigned long stub_orig_vec;    /* the BIOS's level-1 handler */
@@ -1081,11 +1086,46 @@ static void command(int cmd, const unsigned char *p, int n)
         send_msg('Q', reply, 8 + p[1]);
         break;
     }
+    case 'O': {
+        /* Other MPEs, through the BIOS: each word is one DMA from address
+           + (n << 23), the MPE's window on the main bus */
+        int mpe;
+        if (n < 6 || p[0] > 2) {
+            /* MPE3 is this one: a DMA into its own window locks the bus
+               (DATA held low until the player is switched off) */
+            send_msg('E', 0, 0);
+            break;
+        }
+        mpe = p[0];
+        addr = get32(p + 2) & ~3UL;
+        if (p[1] == 0) {
+            len = n >= 8 ? (unsigned long)p[6] << 8 | p[7] : 1;
+            if (len > MAX_READ / 4)
+                len = MAX_READ / 4;
+            for (i = 0; i < (int)len; i++)
+                put32(reply + 4 * i, (unsigned long)_MPEReadRegister(mpe, (void *)(addr + 4 * i)));
+            send_msg('O', reply, 4 * (int)len);
+        } else {
+            if (_MPEStatus(mpe) & MPE_ALLOC_BIOS) {
+                send_msg('E', 0, 0);
+                break;
+            }
+            for (i = 6; i + 4 <= n; i += 4)
+                _MPEWriteRegister(mpe, (void *)(addr + i - 6), (long)get32(p + i));
+            send_msg('O', 0, 0);
+        }
+        break;
+    }
+    case 'U':
+        for (i = 0; i < 4; i++)
+            put32(reply + 4 * i, (unsigned long)_MPEStatus(i));
+        send_msg('U', reply, 16);
+        break;
     case 'Z':
         /* the addresses of the loop traps planted in the program */
         for (i = 0; i < MAX_TRAPS && 4 * i + 4 <= n; i++)
             stub_traps[i] = get32(p + 4 * i);
-        stub_ntraps = (unsigned long)i;
+        stub_ntraps = n == 4 && get32(p) == ~0UL ? ~0UL : (unsigned long)i;
         send_msg('Z', 0, 0);
         break;
     case 'Y':

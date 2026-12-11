@@ -156,6 +156,30 @@ controller port, and the HAL link to the PC with it.
 - **Stepping.** The PC decodes the packet at the pc with `llvm-mc`, plants
   temporary traps on every way out of it (both delay slots of a branch),
   resumes, and removes them at the stop.
+- **Delay slots.** clang fills them (about 60% of life's branches), so a
+  line breakpoint can fall in one, where a trap would be a branch in a
+  delay slot. Packets do not say where they start, so `nuondbg.py` decodes
+  the 24 bytes before the address from each halfword, takes the furthest
+  start whose packets meet the address exactly, and if one of the two
+  packets before it is a branch without `,nop`, puts the trap on the
+  branch: the program stops there, before its slots.
+- **MPEs 0-2** (nuonstub 18). MPE3 reaches another MPE through its window
+  on the main bus, `0x20000000 + (n << 23)`: the BIOS's own
+  `_MPEReadRegister` and `_MPEWriteRegister` are a one-word DMA from or to
+  that address, so the stub's `O` command uses them for both local memory
+  and control registers (r0-r31 at `0x20500300 + 16 * k`, `pcexec` at
+  `0x20500070`, `mpectl` at `0x20500000`). The BIOS stops an MPE by
+  writing 5 to `mpectl`, and starts one by writing the pc to `pcfetch`,
+  then `0x09800002` to `mpectl` (go, with the cycle type). Threads,
+  breakpoints and stepping on them are in `nuondbg.py`'s header. MPE0
+  belongs to the BIOS on the N501 (running); MPE1 and MPE2 sit halted in
+  the mini-BIOS until a program allocates them. Breakpoints there are the
+  `breakpoint` instruction, which halts that MPE alone; see the hardware
+  facts below for how it runs again.
+- **Breakpoints next to each other on MPE3.** The loop trap is 4 bytes, so
+  on a 2-byte packet it covers the start of the next packet. A breakpoint
+  there is refused (LLDB warns that it could not set it); removing the two
+  in the wrong order used to leave trap bytes in the program.
 - **Caches.** After writing code the stub flushes the data cache and zeroes
   the instruction cache tags (`0x20480000`, 512 bytes on MPE3).
 - **Transport.** The HAL link (`payload/hallink.h`, `docs/linkboot.md`).
@@ -189,6 +213,24 @@ controller port, and the HAL link to the PC with it.
 - A store to `intsrc` takes effect a packet late: the packet after
   `st_s #1,intsrc` runs, and the interrupt arrives with `rzi1` at the one
   after that.
+- **Never DMA from MPE3 to MPE3's own window** (`0x21800000`): reading
+  MPE3's control registers that way locked the bus, DATA held low, until
+  the player was switched off. The stub refuses MPE3 in `O`.
+- **An MPE's pipeline holds two packets** (at `pcexec` and `pcroute`)
+  that run when it goes again, whatever is written to the pc registers;
+  fetching goes on from `pcfetch`. After `halt`, `pcexec` is the packet
+  after it. Writing 2 (go) to `mpectl` keeps those packets, which is right
+  after a stop from outside (`mpectl` 5), even in a branch's delay slots.
+  Writing `0x09800002`, as `_MPERun` does, empties the pipeline and
+  starts at `pcfetch`: measured with a run of `add` packets that each set
+  their own bit on MPE1.
+- **`breakpoint` on MPEs 0-2** (with its `excephalten` bit 2 set) halts
+  with `pcexec` on the breakpoint, `excepsrc` 4, and the cycle type in
+  `mpectl` cleared. Go (2) then only halts again at once, even with the
+  code restored and every pc register written; `0x09800002` with `pcfetch`
+  at the breakpoint runs the restored packet. Without writing `pcfetch`,
+  it starts wherever `pcfetch` was (two packets on), which once sent MPE1
+  into the rest of its instruction RAM.
 - A real fault with its `excephalten` bit cleared (the port conflict
   above, `excepsrc` 0x10) reaches the vector as the exception interrupt,
   with `rzi1` at the packet after the fault, and resumes normally. The
@@ -205,7 +247,12 @@ controller port, and the HAL link to the PC with it.
 - **Break-in in BIOS code.** A program that spends a long time inside one
   BIOS call is stopped only when it returns to its own code.
 - **Code in local memory.** Break-in stops only programs in main memory.
-- Breakpoints in delay slots, and stepping through `rti`.
+- Stepping through `rti`.
+- **Breakpoint hits on MPEs 0-2 are found by polling**, which stops MPE3
+  for a moment three times a second while there are such breakpoints.
+- **Stepping an MPE 0-2 that was stopped from outside in a branch's delay
+  slots** restarts it at the slot and loses the branch (a step empties the
+  pipeline so that its temporary breakpoint is fetched). Continue is fine.
 - Programs loaded from COFF (SDK) files: relink their objects with clang
   `-Wl,--elf` for now.
 

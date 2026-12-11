@@ -31,7 +31,20 @@ stops exactly at the breakpoint. It needs nuonstub 2; `--trap intsrc`
 works with nuonstub 1 but lets the next packet run first. The stub has no single step:
 the bridge decodes the packet at the pc with nuon-llvm's llvm-mc and puts
 temporary breakpoints where it can go next. A branch steps together with
-its two delay slots.
+its two delay slots, and a breakpoint in a delay slot is put on its
+branch.
+
+With nuonstub 18, the MPEs among 0-2 that the program has allocated
+(_MPEStatus) are threads too: thread n + 1 is MPE n, thread 4 the program
+on MPE3. Their registers are their control registers, and memory reads of
+local addresses (0x20000000-0x207FFFFF) go to the selected thread's MPE.
+A breakpoint at a local address that is not the program's own MPE3 code
+goes into each of the program's MPEs, now and when they appear, as the
+breakpoint instruction, which halts only that MPE. All-stop: when the
+program stops, its MPEs are halted, and continue runs them again; while
+they have breakpoints, nuondbg stops the program about three times a
+second to see whether one was hit. A step on an MPE's thread runs that
+MPE alone.
 
 Copyright (c) 2026 Jim Edwards. BSD-3-Clause, see LICENSE.
 """
@@ -66,6 +79,24 @@ REG_NAMES = (["r%d" % i for i in range(32)] +
 TRAPS = {"breakpoint": b"\x83\x00", "intsrc": b"\x95\xa1\xbe\x00", "loop": b"\x92\x20\xb8\x00"}
 NOP = b"\x81\x00"
 STUB_AREA = (0x80740000, 0x80750000)
+# MPEs 0-2 (nuonstub 18): local addresses, each MPE's control registers
+# (16 bytes apart, as other MPEs see them) and the registers of REG_NAMES
+# among them. The program's MPEs are those _MPEStatus says it allocated.
+LOCAL = (0x20000000, 0x20800000)
+CTRL = 0x20500000
+CTRL_OFFSETS = ([0x300 + 16 * i for i in range(32)] +
+                [0x70, 0x40, 0x1E0, 0x1F0, 0x200, 0x210, 0x250, 0x260, 0x80, 0x90, 0xA0,
+                 0x240, 0x290, 0x220, 0x270, 0x2D0, 0x2C0])
+MPECTL, EXCEPSRC, EXCEPCLR, EXCEPHALTEN, PCFETCH = 0x00, 0x10, 0x20, 0x30, 0x50
+MPE_GO, MPE_STOP = 0x2, 0x5             # mpectl writes: go; stop and no single step
+# go as _MPERun writes it, with the cycle type: this also empties the
+# pipeline, so the MPE starts at pcfetch. A plain go first runs the two
+# packets already in it, and after a breakpoint that is the breakpoint again.
+MPE_GO_FETCH = 0x09800002
+EXCEP_BREAKPOINT = 0x4
+MPE_ALLOC_USER, MPE_ALLOC_BIOS = 0x1000000, 0x2000000
+MAIN_TID = 4                            # thread n + 1 is MPE n
+POLL_EVERY = 0.3                        # seconds between looks at MPEs 0-2 while running
 READ_MAX = 512
 WRITE_MAX = 512
 WRITE_WINDOW = 4    # writes in flight
@@ -139,9 +170,22 @@ class Stub:
 
     def set_traps(self, addrs):
         """Tells nuonstub 14 or later where the loop traps are, so a
-        program's own branch to itself does not stop it."""
-        if getattr(self, "number", 0) >= 14:
-            self.call("Z", b"".join(struct.pack(">I", a) for a in addrs[:32]))
+        program's own branch to itself does not stop it. It takes 32 (128
+        from nuonstub 18); with more, it looks at the code instead."""
+        number = getattr(self, "number", 0)
+        if number < 14:
+            return
+        most = 128 if number >= 18 else 32
+        if len(addrs) > most:
+            if number < 18:
+                raise SystemExit("nuondbg: more than 32 breakpoints need nuonstub 18")
+            if not getattr(self, "warned_traps", False):
+                print("nuondbg: more than %d breakpoints: a branch to itself in the program "
+                      "stops it too" % most, file=sys.stderr)
+                self.warned_traps = True
+            self.call("Z", struct.pack(">I", 0xFFFFFFFF))
+            return
+        self.call("Z", b"".join(struct.pack(">I", a) for a in addrs))
 
     def stop_info(self):
         t = self.call("?")
@@ -227,6 +271,28 @@ class Stub:
     def cont(self):
         self.call("c")
 
+    def mpe_status(self):
+        """_MPEStatus of MPEs 0-3 (nuonstub 18; zeros before it)."""
+        if getattr(self, "number", 0) < 18:
+            return [0] * 4
+        return list(struct.unpack(">4I", self.call("U")))
+
+    def mpe_read(self, n, addr, count):
+        """count words of MPE n (0-2) from addr: local memory or control
+        registers."""
+        out = []
+        while count > 0:
+            k = min(count, 128)
+            out += struct.unpack(">%dI" % k, self.call("O", bytes([n, 0]) + struct.pack(">IH", addr, k)))
+            addr += 4 * k
+            count -= k
+        return out
+
+    def mpe_write(self, n, addr, words):
+        for i in range(0, len(words), 128):
+            chunk = words[i:i + 128]
+            self.call("O", bytes([n, 1]) + struct.pack(">I%dI" % len(chunk), addr + 4 * i, *chunk))
+
     def interrupt(self):
         """Asks nuonstub 3 to stop the running program: any bytes do, and
         two zeros are padding it then drops."""
@@ -273,6 +339,44 @@ class Disassembler:
                 return length, insns, text
         raise RuntimeError("cannot decode the packet at %08x: %s" % (pc, hexes[:60]))
 
+    def packets(self, data, base):
+        """[(address, length, [(mnemonic, operands)])] of the packets in data."""
+        hexes = " ".join("0x%02x" % b for b in data)
+        r = subprocess.run([self.llvm_mc, "--disassemble", "-triple=nuon", "--show-encoding"],
+                           input=hexes, capture_output=True, text=True)
+        out, insns, addr = [], [], base
+        for line in r.stdout.splitlines():
+            code = line.split(";")[0].strip()
+            if code and code not in ("{", "}") and not code.startswith("."):
+                parts = code.split(None, 1)
+                insns.append((parts[0], parts[1].replace(" ", "") if len(parts) > 1 else ""))
+            m = re.search(r"encoding: \[([^\]]*)\]", line)
+            if m:
+                length = len(m.group(1).split(","))
+                out.append((addr, length, insns))
+                addr += length
+                insns = []
+        return out
+
+    def delay_slot_of(self, read, addr):
+        """The branch whose delay slots addr is in, or None. Packets do not
+        say where they start, so the code before addr is decoded from each
+        of the 12 halfwords back; the furthest start whose packets meet
+        addr exactly is taken."""
+        back = 24
+        before = read(addr - back, back)
+        for start in range(addr - back, addr, 2):
+            pk = self.packets(before[start - (addr - back):], start)
+            if not pk or pk[-1][0] + pk[-1][1] != addr:
+                continue
+            # the packet just before addr (slot 1), or the one before it (slot 2)
+            for a, _length, insns in pk[-2:]:
+                if any(mnem.split(".")[0] in self.BRANCHES and not ops.endswith("nop")
+                       for mnem, ops in insns):
+                    return a
+            return None
+        return None
+
     def next_pcs(self, read, pc, regs):
         """Where the packet at pc can go next: its branch target and the
         packet after it. A branch without ,nop takes its two delay slots
@@ -314,7 +418,26 @@ class Disassembler:
         return sorted(set(a & ~1 for a in nxt))
 
 
-class Target:
+class Wanted:
+    """The breakpoints LLDB asked for. One in a branch's delay slots is put
+    on the branch: the slots run together with it, so the program stops at
+    the branch instead."""
+
+    def want(self, addr):
+        at = self.disasm.delay_slot_of(self.read, addr)
+        if at is not None:
+            print("nuondbg: %08x is in the delay slots of the branch at %08x: it stops there"
+                  % (addr, at), file=sys.stderr)
+        self.insert(addr if at is None else at)
+        self.wanted[addr] = addr if at is None else at
+
+    def unwant(self, addr):
+        at = self.wanted.pop(addr, None)
+        if at is not None and at not in self.wanted.values():
+            self.remove(at)
+
+
+class Target(Wanted):
     """The program on the player, as the debugger sees it: breakpoints are
     hidden from memory reads, and a stop at one reports its address."""
 
@@ -324,9 +447,51 @@ class Target:
         self.trap = TRAPS[trap]
         self.exact = trap == "loop"     # the stop is at the trap itself
         self.breakpoints = {}     # address -> original bytes under the patch
+        self.wanted = {}          # address LLDB gave -> where the breakpoint is
         self.regs = None
         self.signal = 0
         self.excep = 0
+        self.local_ranges = []    # the program's own code and data in MPE3's local memory
+        self.mpes = {}            # n -> OtherMpe: the program's MPEs among 0-2
+        self.local_bps = set()    # breakpoints in MPEs 0-2's local memory
+
+    def is_mpe3_local(self, addr):
+        return any(a <= addr < a + n for a, n in self.local_ranges)
+
+    def scan_mpes(self):
+        """Finds the MPEs the program has allocated, and plants the local
+        breakpoints in new ones."""
+        status = self.stub.mpe_status()
+        for n in range(3):
+            mine = status[n] & MPE_ALLOC_USER and not status[n] & MPE_ALLOC_BIOS
+            if mine and n not in self.mpes:
+                self.mpes[n] = OtherMpe(self.stub, self.disasm, n)
+                for a in self.local_bps:
+                    self.mpes[n].want(a)
+            elif not mine and n in self.mpes:
+                del self.mpes[n]
+
+    def stop_mpes(self):
+        """All-stop: halts the program's MPEs that run (and runs them again
+        on continue). Returns the MPE that stopped by itself since the last
+        continue, at a breakpoint first, or None."""
+        self.scan_mpes()
+        hit = None
+        for n, m in sorted(self.mpes.items()):
+            if m.running():
+                m.halt()
+                m.resume = True
+                m.refresh()
+            else:
+                m.refresh()
+                if m.started and m.stale():
+                    m.resume = True
+                elif m.started:   # it stopped by itself (else: as it was)
+                    m.resume = m.hit = m.at_breakpoint()
+                    if hit is None or (m.at_breakpoint() and not hit.at_breakpoint()):
+                        hit = m
+            m.started = False
+        return hit
 
     def read(self, addr, length):
         data = bytearray(self.stub.read(addr, length))
@@ -356,6 +521,10 @@ class Target:
             return
         length = self.disasm.packet(self.read(addr, 16), addr)[0]
         length = max(length, len(self.trap))
+        for bp, orig in self.breakpoints.items():
+            if addr < bp + len(orig) and bp < addr + length:
+                # a trap longer than its packet covers the next one
+                raise RuntimeError("%08x is too close to the breakpoint at %08x" % (addr, bp))
         orig = self.stub.read(addr, length)
         self.breakpoints[addr] = orig
         self.stub.write(addr, self.patch(length))
@@ -370,14 +539,14 @@ class Target:
         self.regs = self.stub.regs()
         self.fix_pc()
 
-    def fix_pc(self):
+    def fix_pc(self, temp=()):
         """At a breakpoint the stub reports the address after its first
         halfword (or later in the packet): report the breakpoint's. A loop
         trap stops at its own address already."""
         if self.exact:
             return
         pc = self.regs[REG_PC]
-        for bp, orig in self.breakpoints.items():
+        for bp, orig in list(self.breakpoints.items()) + list(temp):
             if bp < pc <= bp + len(orig):
                 self.regs[REG_PC] = bp
                 self.stub.set_regs(self.regs)
@@ -387,10 +556,10 @@ class Target:
         self.regs[n] = value & 0xFFFFFFFF
         self.stub.set_regs(self.regs)
 
-    def resume(self):
+    def resume(self, temp=()):
         """Runs until the next stop; the caller waits for it."""
         if self.exact:
-            self.stub.set_traps(sorted(self.breakpoints))
+            self.stub.set_traps(sorted(list(self.breakpoints) + list(temp)))
         self.stub.sync_caches()
         self.stub.cont()
 
@@ -410,18 +579,172 @@ class Target:
         here = self.breakpoints.get(pc)
         if here is not None:
             self.stub.write(pc, here)       # the real packet runs
+        # temporary traps may cover the start of the packet after them, even
+        # a breakpoint's: what they cover goes back as it was, newest first
         temp = []
         for a in targets:
             if a not in self.breakpoints and a != pc:
-                self.insert(a)
-                temp.append(a)
-        self.resume()
+                length = max(self.disasm.packet(self.read(a, 16), a)[0], len(self.trap))
+                temp.append((a, self.stub.read(a, length)))
+                self.stub.write(a, self.patch(length))
+        self.resume([a for a, _ in temp])
         self.wait()
-        # wait() has moved the pc back to the breakpoint it stopped at
+        self.fix_pc(temp)
+        for a, raw in reversed(temp):
+            self.stub.write(a, raw)
+        if here is not None:
+            self.stub.write(pc, self.patch(len(here)))
+
+
+class OtherMpe(Wanted):
+    """MPE 0, 1 or 2 running part of the program, through nuonstub 18: its
+    registers are its control registers, its memory is its local memory.
+    MPEs 0-2 run code from their instruction RAM only. Breakpoints plant
+    the breakpoint instruction, which halts this MPE and nothing else, with
+    pcexec on it. The MPE is run and stopped through mpectl: after a halt
+    it goes on with the packets in its pipeline, after a breakpoint (or a
+    new pc) it starts again at pcfetch."""
+
+    def __init__(self, stub, disasm, n):
+        self.stub = stub
+        self.disasm = disasm
+        self.n = n
+        self.breakpoints = {}
+        self.wanted = {}
+        self.regs = None
+        self.excep = 0
+        self.resume = False     # it ran when the program stopped: run it again
+        self.started = False    # it has run since the last stop
+        self.pc_set = False     # the debugger gave it a new pc
+        self.hit = False        # it stopped at a breakpoint by itself
+
+    def ctrl(self, off):
+        return self.stub.mpe_read(self.n, CTRL + off, 1)[0]
+
+    def set_ctrl(self, off, value):
+        self.stub.mpe_write(self.n, CTRL + off, [value & 0xFFFFFFFF])
+
+    def running(self):
+        return bool(self.ctrl(MPECTL) & MPE_GO)
+
+    def halt(self):
+        self.set_ctrl(MPECTL, MPE_STOP)
+
+    def read_raw(self, addr, length):
+        first = addr & ~3
+        words = self.stub.mpe_read(self.n, first, (addr + length - first + 3) // 4)
+        return b"".join(struct.pack(">I", w) for w in words)[addr - first:addr - first + length]
+
+    def write_raw(self, addr, data):
+        first, end = addr & ~3, (addr + len(data) + 3) & ~3
+        if first == addr and end == addr + len(data):
+            buf = bytearray(data)
+        else:
+            buf = bytearray(self.read_raw(first, end - first))
+            buf[addr - first:addr - first + len(data)] = data
+        self.stub.mpe_write(self.n, first, list(struct.unpack(">%dI" % (len(buf) // 4), bytes(buf))))
+
+    def read(self, addr, length):
+        data = bytearray(self.read_raw(addr, length))
+        for bp, orig in self.breakpoints.items():
+            for i, b in enumerate(orig):
+                if addr <= bp + i < addr + length:
+                    data[bp + i - addr] = b
+        return bytes(data)
+
+    def write(self, addr, data):
+        self.write_raw(addr, data)
+        for bp in list(self.breakpoints):
+            if addr < bp + len(self.breakpoints[bp]) and bp < addr + len(data):
+                orig = bytearray(self.breakpoints[bp])
+                for i in range(len(orig)):
+                    if addr <= bp + i < addr + len(data):
+                        orig[i] = data[bp + i - addr]
+                self.breakpoints[bp] = bytes(orig)
+                self.write_raw(bp, self.patch(len(orig)))
+
+    def patch(self, length):
+        return TRAPS["breakpoint"] + NOP * ((length - 2) // 2)
+
+    def insert(self, addr):
+        if addr in self.breakpoints:
+            return
+        length = self.disasm.packet(self.read(addr, 16), addr)[0]
+        self.breakpoints[addr] = self.read_raw(addr, length)
+        self.write_raw(addr, self.patch(length))
+        self.set_ctrl(EXCEPHALTEN, self.ctrl(EXCEPHALTEN) | EXCEP_BREAKPOINT)
+
+    def remove(self, addr):
+        orig = self.breakpoints.pop(addr, None)
+        if orig is not None:
+            self.write_raw(addr, orig)
+
+    def refresh(self):
+        block = self.stub.mpe_read(self.n, CTRL, 0x500 // 4)
+        self.regs = [block[off // 4] for off in CTRL_OFFSETS]
+        self.excep = block[EXCEPSRC // 4]
+
+    def set_reg(self, n, value):
+        self.regs[n] = value & 0xFFFFFFFF
+        if n == REG_PC:         # it starts there when it runs again
+            self.pc_set = True
+        else:
+            self.set_ctrl(CTRL_OFFSETS[n], value)
+
+    def at_breakpoint(self):
+        return self.regs is not None and self.regs[REG_PC] in self.breakpoints
+
+    def stale(self):
+        """Stopped by a breakpoint that was removed while it was in the
+        pipeline."""
+        return (self.excep & EXCEP_BREAKPOINT and not self.at_breakpoint()
+                and self.read_raw(self.regs[REG_PC], 2) != TRAPS["breakpoint"])
+
+    def restart_if_stale(self):
+        self.refresh()
+        if self.stale():
+            self.go()
+            return True
+        return False
+
+    def go(self):
+        """Runs from the pc in regs."""
+        self.set_ctrl(EXCEPCLR, 0xFFFFFFFF)
+        if self.pc_set or self.excep & EXCEP_BREAKPOINT or self.at_breakpoint():
+            self.set_ctrl(PCFETCH, self.regs[REG_PC])
+            self.set_ctrl(MPECTL, MPE_GO_FETCH)
+        else:
+            self.set_ctrl(MPECTL, MPE_GO)
+        self.pc_set = False
+        self.excep = 0
+        self.hit = False
+        self.started = True
+
+    def step(self, timeout=2.0):
+        """Runs one packet (a branch with its delay slots) on this MPE
+        alone; False if it did not stop where it could go."""
+        pc = self.regs[REG_PC]
+        targets = self.disasm.next_pcs(self.read, pc, self.regs)
+        here = self.breakpoints.get(pc)
+        if here is not None:
+            self.write_raw(pc, here)
+        temp = [a for a in targets if a not in self.breakpoints and a != pc]
+        for a in temp:
+            self.insert(a)
+        self.pc_set = True      # the next packet may be in the pipeline already
+        self.go()
+        end = time.time() + timeout
+        while self.running() and time.time() < end:
+            pass
+        stopped = not self.running()
+        if not stopped:
+            self.halt()
+        self.refresh()
         for a in temp:
             self.remove(a)
         if here is not None:
-            self.stub.write(pc, self.patch(len(here)))
+            self.write_raw(pc, self.patch(len(here)))
+        return stopped
 
 
 def hex32(v):
@@ -433,7 +756,9 @@ def checksum(data):
 
 
 class RspServer:
-    """The GDB remote serial protocol, for LLDB: one thread (MPE3's program)."""
+    """The GDB remote serial protocol, for LLDB. Thread 4 is the program on
+    MPE3; thread n + 1 is MPE n (0-2) while the program has it. All-stop:
+    when one stops, the others are halted, and continue runs them all."""
 
     def __init__(self, target, port):
         self.target = target
@@ -445,8 +770,11 @@ class RspServer:
         self.buf = b""
         self.no_ack = False
         self.at_breakpoint = False
+        self.thread = MAIN_TID      # for registers and local memory (Hg)
+        self.event = (MAIN_TID, None)   # the thread that stopped, and its signal
 
     def serve(self):
+        self.stopped()
         print("nuondbg: waiting for the debugger on port %d" % self.listener.getsockname()[1],
               file=sys.stderr)
         while True:
@@ -454,6 +782,7 @@ class RspServer:
             self.buf = b""
             self.no_ack = False
             print("nuondbg: debugger connected", file=sys.stderr)
+            self.clear_breakpoints()
             try:
                 if not self.session():
                     return
@@ -487,10 +816,57 @@ class RspServer:
         data = body.encode("latin-1")
         self.conn.sendall(b"$" + data + b"#%02x" % checksum(data))
 
-    def stop_reply(self):
+    def clear_breakpoints(self):
+        """Removes every breakpoint: at detach, and when a debugger connects
+        (one that went away without detaching left its own planted)."""
         t = self.target
-        reason = "swbreak:;" if t.regs[REG_PC] in t.breakpoints else ""
-        return "T%02xthread:1;%02x:%s;%s" % (t.signal or 5, REG_PC, hex32(t.regs[REG_PC]), reason)
+        for a in list(t.breakpoints):
+            t.remove(a)
+        t.wanted.clear()
+        for other in t.mpes.values():
+            for a in list(other.breakpoints):
+                other.remove(a)
+            other.wanted.clear()
+            other.hit = False
+        t.local_bps.clear()
+        t.stub.sync_caches()
+
+    def mpe(self, tid):
+        """The OtherMpe of a thread, or None for MPE3's."""
+        return self.target.mpes.get(tid - 1)
+
+    def regs_of(self, tid):
+        m = self.mpe(tid)
+        return m.regs if m else self.target.regs
+
+    def threads(self):
+        return [MAIN_TID] + [n + 1 for n in sorted(self.target.mpes)]
+
+    def stop_reply(self, tid=None):
+        t = self.target
+        tid = self.event[0] if tid is None else tid
+        m = self.mpe(tid)
+        regs = self.regs_of(tid)
+        if m:
+            at = m.at_breakpoint()
+            sig = (self.event[1] or 5) if tid == self.event[0] else 5 if m.hit else 0
+        else:
+            at = t.regs[REG_PC] in t.breakpoints
+            sig = t.signal or 5 if tid == self.event[0] else 0
+        reason = "swbreak:;" if at and sig == 5 else ""
+        return "T%02xthread:%x;%02x:%s;%s" % (sig, tid, REG_PC, hex32(regs[REG_PC]), reason)
+
+    def stopped(self):
+        """After the program stopped on MPE3: halts the others, and picks the
+        thread to report (an MPE at a breakpoint before MPE3's interrupt)."""
+        t = self.target
+        hit = t.stop_mpes()
+        if hit and t.signal == 2:
+            self.event = (hit.n + 1, 5 if hit.at_breakpoint() else 4)
+        else:
+            self.event = (MAIN_TID, None)
+        if self.mpe(self.thread) is None:
+            self.thread = MAIN_TID
 
     def register_info(self, n):
         name = REG_NAMES[n]
@@ -540,11 +916,14 @@ class RspServer:
             n = int(p[13:], 16)
             return self.register_info(n) if n < NREGS else "E45"
         if p == "qfThreadInfo":
-            return "m1"
+            return "m" + ",".join("%x" % i for i in self.threads())
         if p == "qsThreadInfo":
             return "l"
         if p == "qC":
-            return "QC1"
+            return "QC%x" % self.event[0]
+        if p.startswith("qThreadStopInfo"):
+            tid = int(p[15:], 16)
+            return self.stop_reply(tid) if tid in self.threads() else "E10"
         if p == "qAttached":
             return "1"
         if p == "qOffsets":
@@ -552,84 +931,147 @@ class RspServer:
         if p == "qSymbol::":
             return "OK"
         if p.startswith("qThreadExtraInfo"):
-            return "MPE3 program".encode().hex()
+            tid = int(p.split(",")[1], 16)
+            return ("MPE%d" % (tid - 1) if self.mpe(tid) else "MPE3 program").encode().hex()
+        if p.startswith("Hg"):
+            tid = int(p[2:], 16) if p[2:] not in ("", "-1") else 0
+            if tid in self.threads():
+                self.thread = tid
+            return "OK"
         if p[0] in "HT":
             return "OK"
+        m = self.mpe(self.thread)
+        regs = self.regs_of(self.thread)
         if p == "g":
-            return "".join(hex32(v) for v in t.regs)
+            return "".join(hex32(v) for v in regs)
         if p[0] == "G":
-            regs = [int(p[1 + 8 * i:9 + 8 * i], 16) for i in range(NREGS) if 9 + 8 * i <= len(p)]
-            t.regs[:len(regs)] = regs
-            t.stub.set_regs(t.regs)
+            new = [int(p[1 + 8 * i:9 + 8 * i], 16) for i in range(NREGS) if 9 + 8 * i <= len(p)]
+            for i, v in enumerate(new):
+                if m and v != regs[i]:
+                    m.set_reg(i, v)
+            if not m:
+                t.regs[:len(new)] = new
+                t.stub.set_regs(t.regs)
             return "OK"
         if p[0] == "p":
             n = int(p[1:].split(";")[0], 16)
-            return hex32(t.regs[n]) if n < NREGS else "E45"
+            return hex32(regs[n]) if n < NREGS else "E45"
         if p[0] == "P":
             n, v = p[1:].split(";")[0].split("=")
             n = int(n, 16)
             if n >= NREGS:
                 return "E45"
-            t.set_reg(n, int(v, 16))
+            (m or t).set_reg(n, int(v, 16))
             return "OK"
-        if p[0] == "m":
-            a, n = p[1:].split(",")
-            return t.read(int(a, 16), min(int(n, 16), 0x1000)).hex()
-        if p[0] == "M":
-            head, data = p[1:].split(":")
-            t.write(int(head.split(",")[0], 16), bytes.fromhex(data))
+        if p[0] in "mM":
+            head, _, data = p[1:].partition(":")
+            a, n = head.split(",")
+            a = int(a, 16)
+            where = m if m and LOCAL[0] <= a < LOCAL[1] else t
+            if p[0] == "m":
+                return where.read(a, min(int(n, 16), 0x1000)).hex()
+            where.write(a, bytes.fromhex(data))
             return "OK"
         if p[0] in "Zz" and len(p) > 1:
             if p[1] != "0":
                 return ""                   # hardware breakpoints, watchpoints: not yet
             a = int(p[3:].split(",")[0], 16)
-            if p[0] == "Z":
-                t.insert(a)
-            else:
-                t.remove(a)
+            try:
+                if LOCAL[0] <= a < LOCAL[1] and not t.is_mpe3_local(a):
+                    # code for MPEs 0-2: in each of the program's, now and later
+                    if p[0] == "Z":
+                        t.local_bps.add(a)
+                    else:
+                        t.local_bps.discard(a)
+                    for other in t.mpes.values():
+                        other.want(a) if p[0] == "Z" else other.unwant(a)
+                elif p[0] == "Z":
+                    t.want(a)
+                else:
+                    t.unwant(a)
+            except RuntimeError as e:
+                print("nuondbg: no breakpoint at %08x: %s" % (a, e), file=sys.stderr)
+                return "E01"
             return "OK"
         if p == "vCont?":
             return "vCont;c;C;s;S"
         if p.startswith("vCont;"):
-            step = any(a[:1] in "sS" for a in p[6:].split(";"))
-            return self.run(step)
+            for action in p[6:].split(";"):
+                if action[:1] in "sS":
+                    tid = int(action.split(":")[1], 16) if ":" in action else self.thread
+                    return self.run(True, tid)
+            return self.run(False)
         if p[0] in "cC":
             return self.run(False)
         if p[0] in "sS":
-            return self.run(True)
+            return self.run(True, self.thread)
         if p == "D" or p.startswith("D;"):
-            for a in list(t.breakpoints):
-                t.remove(a)
-            t.stub.sync_caches()
+            self.clear_breakpoints()
+            for other in t.mpes.values():
+                if other.resume:
+                    other.go()
             t.resume()
             return "OK"
         if p == "k" or p.startswith("vKill"):
             return False
         return ""
 
-    def run(self, step):
+    def run(self, step, tid=MAIN_TID):
         t = self.target
+        m = self.mpe(tid)
+        if step and m:
+            # the MPE alone; MPE3 and the others stay stopped
+            ok = m.step()
+            m.started = False
+            self.event = (tid, 5 if ok else 2)
+            return self.stop_reply()
         if step:
             t.step()
-        else:
-            # the breakpoint at the pc, if any, is stepped over first
-            if t.regs[REG_PC] in t.breakpoints:
-                t.step()
-                if t.signal != 5 or t.regs[REG_PC] in t.breakpoints:
+            self.event = (MAIN_TID, None)
+            return self.stop_reply()
+        # breakpoints at the pcs, if any, are stepped over first
+        if t.regs[REG_PC] in t.breakpoints:
+            t.step()
+            if t.signal != 5 or t.regs[REG_PC] in t.breakpoints:
+                self.event = (MAIN_TID, None)
+                return self.stop_reply()
+        for n, other in sorted(t.mpes.items()):
+            if other.resume and other.at_breakpoint():
+                if not other.step() or other.at_breakpoint():
+                    self.event = (n + 1, 5)
                     return self.stop_reply()
-            t.resume()
-            interrupted = False
-            while not t.wait(0.2):
-                r = select.select([self.conn], [], [], 0)[0]
-                if r:
-                    data = self.conn.recv(65536)
-                    if not data:
-                        raise ConnectionError("debugger went away")
-                    if b"\x03" in data and not interrupted:
-                        t.stub.interrupt()
-                        interrupted = True
-            if interrupted and t.signal == 5 and t.regs[REG_PC] not in t.breakpoints:
-                t.signal = 2        # SIGINT: stopped on request
+        for other in t.mpes.values():
+            if other.resume:
+                other.go()
+        t.resume()
+        interrupted = False
+        poll = time.time() + POLL_EVERY
+        while True:
+            if t.wait(0.1):
+                if interrupted or t.signal != 5 or t.regs[REG_PC] in t.breakpoints:
+                    break
+                # stopped to look at the other MPEs
+                t.scan_mpes()
+                if any(other.started and not other.running() and not other.restart_if_stale()
+                       for other in t.mpes.values()):
+                    break
+                t.resume()
+                poll = time.time() + POLL_EVERY
+                continue
+            r = select.select([self.conn], [], [], 0)[0]
+            if r:
+                data = self.conn.recv(65536)
+                if not data:
+                    raise ConnectionError("debugger went away")
+                if b"\x03" in data and not interrupted:
+                    t.stub.interrupt()
+                    interrupted = True
+            elif time.time() > poll and any(other.breakpoints for other in t.mpes.values()):
+                t.stub.interrupt()
+                poll = float("inf")
+        if t.signal == 5 and t.regs[REG_PC] not in t.breakpoints:
+            t.signal = 2        # SIGINT: stopped on request (or to look at the MPEs)
+        self.stopped()
         return self.stop_reply()
 
 
@@ -659,6 +1101,8 @@ def load(target, path, sp):
     for addr, data, memsz in segs:
         target.write(addr, data)
         total += len(data)
+        if LOCAL[0] <= addr < LOCAL[1]:
+            target.local_ranges.append((addr, memsz))
     print("nuondbg: loaded %d bytes in %.1f s, entry %08x" % (total, time.time() - start, entry),
           file=sys.stderr)
     target.regs = target.stub.regs()
@@ -673,6 +1117,7 @@ def from_disc(target, update):
     """The debug monitor loads the program on its disc; with update (an
     ELF file of a newer build), the blocks that differ are sent over."""
     entry, ranges = target.stub.prepare()
+    target.local_ranges = [(a, n) for a, n in ranges if LOCAL[0] <= a < LOCAL[1]]
     print("nuondbg: the monitor loaded the disc's program: entry %08x, %s" % (
         entry, ", ".join("%08x+%x" % r for r in ranges)), file=sys.stderr)
     if update:
