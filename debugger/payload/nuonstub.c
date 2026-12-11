@@ -36,7 +36,7 @@
  *   P             -> P entry n ranges       load the disc's program (debug monitor)
  *   H addr len k  -> H crcs                 CRC-32s of the blocks of 2^k bytes
  *   Q reg count   -> Q status bytes         one HAL read of the serial device (a test)
- *   Y             -> Y words                the stub's address, the program file, tty
+ *   Y             -> Y words                the stub's address, the program file (handed over), tty
  *   Z addr...     -> Z                      the loop traps planted (up to 32)
  *   L             -> T, then after c: R     run into a loop trap in the stub (a test)
  *
@@ -54,7 +54,7 @@
 #include "hallink.h"
 #include "monitor.h"
 
-#define STUB_VERSION "nuonstub 14"
+#define STUB_VERSION "nuonstub 16"
 #define NREGS   49
 #define REG_PC  32
 #define MAX_MSG 600     /* longest message from the PC */
@@ -594,6 +594,7 @@ static const unsigned char *prog_coff;  /* the program from the disc, in SDRAM *
 static unsigned long prog_size;
 static int prog_free;                   /* free prog_coff once the program runs */
 static void free_program_file(void);
+static int cap_heap(void);
 
 static unsigned long get32(const unsigned char *p)
 {
@@ -724,6 +725,10 @@ static void trap_failed(const char *what)
 
 static void resume(void)
 {
+    /* The heap's limit again: nuondbg serve --update may have written the
+       program's original data over it since P. */
+    if (!started)
+        cap_heap();
     free_program_file();
     caches_sync();
     started = 1;
@@ -1080,13 +1085,16 @@ static void command(int cmd, const unsigned char *p, int n)
         send_msg('Z', 0, 0);
         break;
     case 'Y':
-        /* where the stub is and the program file it has: for a new stub
-           swapped in (host/nuondbg.py swap) */
+        /* where the stub is, and the program file it had, handed over to
+           a new stub swapped in (host/nuondbg.py swap): this stub forgets
+           it, so its resume into the new stub does not free it */
         put32(reply, stub_lo);
         put32(reply + 4, (unsigned long)prog_coff);
         put32(reply + 8, prog_size);
         put32(reply + 12, (unsigned long)tty_fd);
         put32(reply + 16, (unsigned long)prog_free);
+        prog_coff = 0;
+        prog_free = 0;
         send_msg('Y', reply, 20);
         break;
     case 'H':

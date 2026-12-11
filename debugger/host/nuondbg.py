@@ -680,6 +680,7 @@ def from_disc(target, update):
         shift = 10
         block = 1 << shift
         sent = same = 0
+        blocks = []
         start = time.time()
         for addr, data, _memsz in segs:
             if not data:
@@ -693,9 +694,14 @@ def from_disc(target, update):
                     same += len(chunk)
                     continue
                 target.stub.write(first + i * block, chunk)
+                if target.stub.crcs(first + i * block, len(chunk), shift)[0] != zlib.crc32(chunk):
+                    raise SystemExit("nuondbg: the block at %08x did not come out right" % (
+                        first + i * block))
                 sent += len(chunk)
-        print("nuondbg: %s: sent %d bytes that differ, %d the same (%.1f s)" % (
-            update, sent, same, time.time() - start), file=sys.stderr)
+                blocks.append(first + i * block)
+        print("nuondbg: %s: sent %d bytes that differ, %d the same (%.1f s): %s" % (
+            update, sent, same, time.time() - start, " ".join("%08x" % a for a in blocks[:16])),
+            file=sys.stderr)
         entry = new_entry
     target.regs = target.stub.regs()
     target.regs[REG_PC] = entry
@@ -721,10 +727,13 @@ def swap(stub, path):
     is nuonstub linked at a free 64 KB (not the running stub's) with its
     entry at mon_entry; it takes over in debug mode with the program file
     the running one had."""
+    stub.version()
     try:
         old_lo, coff, size, tty, free = struct.unpack(">5I", stub.call("Y"))
     except SystemExit:
         raise SystemExit("nuondbg: the running stub cannot be swapped (nuonstub 13 or later can)")
+    if stub.number < 16:
+        free = 0    # it frees the program file itself when it resumes into the new stub
     segs, entry = elf_segments(path)
     lo = min(a for a, _, _ in segs)
     hi = max(a + m for a, _, m in segs)
