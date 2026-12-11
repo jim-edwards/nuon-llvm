@@ -42,6 +42,7 @@ typedef long (*hal_write_multi_fn)(void *buf, long reg, long count, long r3, lon
 
 /* The adapter's HAL link registers (joypad-os nuonlink) */
 #define HL_STATUS 0x40  /* read 2: bytes waiting, last commit sequence */
+#define HL_RECV   0x41  /* read 2-64: the status, then the bytes waiting (newer adapters) */
 #define HL_WRITE  0x42  /* write: sequence byte, then bytes for the PC */
 #define HL_COMMIT 0x43  /* write: sequence << 5 | pairs consumed */
 #define HL_PEEK   0x50  /* 0x50..0x5f, read 2: bytes at 2 * (reg - 0x50) */
@@ -52,6 +53,8 @@ typedef long (*hal_write_multi_fn)(void *buf, long reg, long count, long r3, lon
 static volatile long hl_done_flag, hl_done_status;
 static long hl_id, hl_port;
 static int hl_cseq, hl_wseq;
+static int hl_fast;     /* the adapter has HL_RECV */
+static int hl_pend;     /* pairs hl_recv passed on, not committed yet */
 static unsigned long hl_ops, hl_retries, hl_refused, hl_timeouts, hl_failed;
 
 /* Waits for the next video field. */
@@ -187,6 +190,23 @@ static long hl_commit(int pairs)
     return -300;
 }
 
+/* Whether the adapter has HL_RECV. One without it does not answer at all,
+   so each try costs the HAL's wait for an answer (about 20 ms). */
+static void hl_probe(void)
+{
+    static unsigned char b[HL_LINE] HL_BUF;
+    int t;
+
+    hl_fast = 0;
+    for (t = 0; t < 3 && !hl_fast; t++) {
+        hl_done_flag = 0;
+        if (HAL_READ(HL_RECV, b, 4, 0, 0, hl_id, hl_port, hl_on_done, 0) == 1)
+            hl_fast = hl_wait_done() == 0;
+        else
+            hl_wait_field();
+    }
+}
+
 /* Sets up the link for device id on a port (0 = controller port 1) and
    drops what an earlier run left in the adapter. */
 static long hl_init(long id, long port)
@@ -199,6 +219,8 @@ static long hl_init(long id, long port)
     hl_ops = hl_retries = 0;
     hl_done_flag = 0;
     hl_wseq = -1;       /* the first write has sequence 0: a new start */
+    hl_pend = 0;
+    hl_probe();
     for (;;) {
         if ((rc = hl_status(&waiting, &hl_cseq)) != 0)
             return rc;
@@ -221,6 +243,8 @@ static long hl_attach(long id, long port)
     hl_ops = hl_retries = 0;
     hl_done_flag = 0;
     hl_wseq = -1;
+    hl_pend = 0;
+    hl_probe();
     return hl_status(&waiting, &hl_cseq);
 }
 
@@ -287,11 +311,97 @@ static long hl_batch(const unsigned char *reg, const int *out, int n,
     return rc;
 }
 
-/* Receives up to 30 bytes (an even number) from the PC into buf: the
+/* With HL_RECV, a round is two transfers queued at once: the commit of
+   the bytes the last round passed on (if any), then one read of the
+   status and up to 62 bytes. The status shows whether the commit was
+   carried out; if not, the round is done again (the bytes it read are
+   still waiting). Without a commit the sequence is not checked: a
+   reflashed adapter starts with none. r gets the status, then the bytes. */
+static long hl_round(unsigned char *r)
+{
+    long rc = 0, start;
+    int k, t, n, queued;
+
+    for (t = 0; t < HL_TRIES; t++) {
+        hl_bgen = (hl_bgen + 1) & 0xFFFF;
+        hl_bdone = 0;
+        n = queued = 0;
+        if (hl_pend) {
+            hl_bstatus[n] = 1;
+            if (HAL_WRITE(hl_cseq << 5 | hl_pend, HL_COMMIT, 1, 0, 0, hl_id, hl_port,
+                          hl_on_batch, hl_bgen << 8 | n) == 1)
+                queued++;
+            n++;
+        }
+        if (queued == n) {
+            hl_bstatus[n] = 1;
+            if (HAL_READ(HL_RECV, r, HL_LINE, 0, 0, hl_id, hl_port,
+                         hl_on_batch, hl_bgen << 8 | n) == 1)
+                queued++;
+            n++;
+        }
+        start = _VidSync(-1);
+        while (hl_bdone < queued)
+            if (_VidSync(-1) - start > 30) {
+                hl_timeouts++;
+                return -100;
+            }
+        hl_ops += queued;
+        if (queued < n) {
+            hl_refused++;
+            hl_wait_field();
+            continue;
+        }
+        rc = 0;
+        for (k = 0; k < n; k++)
+            if (hl_bstatus[k] != 0)
+                rc = hl_bstatus[k];
+        if (rc == 0 && (!hl_pend || r[1] == hl_cseq)) {
+            hl_pend = 0;
+            return 0;
+        }
+        if (rc == 0 || rc == -2)
+            hl_retries++;
+        else
+            hl_failed++;
+    }
+    return rc ? rc : -300;
+}
+
+/* Commits what hl_recv passed on: before anything else reads the status
+   (the break-in poll), which would count those bytes as still waiting. */
+static long hl_settle(void)
+{
+    static unsigned char r[HL_LINE] HL_BUF;
+
+    return hl_pend ? hl_round(r) : 0;
+}
+
+static long hl_recv_fast(unsigned char *buf)
+{
+    static unsigned char r[HL_LINE] HL_BUF;
+    int pairs, k;
+    long rc;
+
+    if ((rc = hl_round(r)) != 0)
+        return rc;
+    pairs = r[0] / 2 > (HL_LINE - 2) / 2 ? (HL_LINE - 2) / 2 : r[0] / 2;
+    for (k = 0; k < 2 * pairs; k++)
+        buf[k] = r[2 + k];
+    if (pairs) {
+        hl_cseq = (hl_cseq + 1) & 7;
+        hl_pend = pairs;
+    }
+    return 2 * pairs;
+}
+
+/* Receives up to 62 bytes (an even number) from the PC into buf: the
    count, 0 if none are waiting, or a negative status. An odd last byte
-   waits for its partner. Idle, it reads the status alone; while bytes keep
-   coming, the status and 15 peeks go in one batch, and the commit with the
-   status read that checks it in another. */
+   waits for its partner. With an adapter that has HL_RECV, each call is
+   one round of hl_recv_fast; otherwise, idle, it reads the status alone,
+   and while bytes keep coming, the status and 15 peeks (30 bytes) go in
+   one batch, and the commit with the status read that checks it in
+   another. */
 static long hl_recv(unsigned char *buf)
 {
     static unsigned char reg[HL_BATCH];
@@ -301,6 +411,8 @@ static long hl_recv(unsigned char *buf)
     int waiting, pairs, k, t;
     long rc;
 
+    if (hl_fast)
+        return hl_recv_fast(buf);
     if (!streaming) {
         if ((rc = hl_status(&waiting, &k)) != 0)
             return rc;

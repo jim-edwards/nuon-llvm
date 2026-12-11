@@ -54,7 +54,7 @@
 #include "hallink.h"
 #include "monitor.h"
 
-#define STUB_VERSION "nuonstub 16"
+#define STUB_VERSION "nuonstub 17"
 #define NREGS   49
 #define REG_PC  32
 #define MAX_MSG 600     /* longest message from the PC */
@@ -732,6 +732,7 @@ static void resume(void)
     free_program_file();
     caches_sync();
     started = 1;
+    hl_settle();
     poll_start();
     ST_CTRL(excephalten, halt_enable & ~FAULT_BITS);
     stub_armed = 1;
@@ -982,8 +983,11 @@ static void command(int cmd, const unsigned char *p, int n)
 
     switch (cmd) {
     case 'V': {
-        static const char v[] = STUB_VERSION;
-        send_msg('V', v, sizeof v - 1);
+        static const char v[] = STUB_VERSION, vf[] = STUB_VERSION " (fast link)";
+        if (hl_fast)
+            send_msg('V', vf, sizeof vf - 1);
+        else
+            send_msg('V', v, sizeof v - 1);
         break;
     }
     case '?':
@@ -1140,7 +1144,7 @@ static void command(int cmd, const unsigned char *p, int n)
 static void serve(void) __attribute__((noreturn));
 static void serve(void)
 {
-    static unsigned char in[40];
+    static unsigned char in[HL_LINE];
     int have = 0, need, i;
     long n, last = _VidSync(-1);
 

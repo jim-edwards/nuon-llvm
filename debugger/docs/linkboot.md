@@ -65,9 +65,23 @@ answers these registers of the serial device:
 | Register | | |
 |---|---|---|
 | `0x40` | read 2 | bytes waiting from the PC (up to 255), sequence of the last commit |
+| `0x41` | read 2-64 | the same 2 bytes, then the waiting bytes, without consuming them (adapter firmware 4c73593 and later) |
 | `0x42` | write | a sequence byte, then bytes for the PC; a repeated sequence is dropped (0 always passes: a new start) |
 | `0x43` | write 1 | `seq << 5 \| pairs`: consume `2 * pairs` bytes, once per sequence |
-| `0x50`-`0x5F` | read 2 | the waiting bytes at `2 * (reg - 0x50)`, without consuming them |
+| `0x50`-`0x5F` | read 2 (2-64 with 4c73593) | the waiting bytes from `2 * (reg - 0x50)`, without consuming them |
+
+A read of more than 2 bytes is one command frame; the device answers it
+with `ceil((S + 2) / 4)` answer words in a row (2 clock cycles apart on
+the N501): the bytes, then their CRC-16, packed from the top of each
+word. The HAL checks the CRC. Before 4c73593 the adapter answered one word
+and the HAL gave up with -1 after about 20 ms.
+
+Only the player knows whether a write arrived intact (it compares the
+CRC the adapter answers with its own) and it sends a garbled block again
+with the same sequence byte. From 4c73593 the adapter holds each block
+until the player's next link transfer, so the second copy replaces the
+first; before, the second was dropped as a repeat and the garbled one went
+to the PC (seen once in 3 MB).
 
 The payload peeks up to 32 bytes (all peeks queued at once), commits them,
 checks the commit through the status register, and writes them back. The

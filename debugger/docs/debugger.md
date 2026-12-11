@@ -158,8 +158,17 @@ controller port, and the HAL link to the PC with it.
   resumes, and removes them at the stop.
 - **Caches.** After writing code the stub flushes the data cache and zeroes
   the instruction cache tags (`0x20480000`, 512 bytes on MPE3).
-- **Transport.** The HAL link (`payload/hallink.h`, `docs/linkboot.md`):
-  messages of a command byte, a 16-bit big-endian length and the payload;
+- **Transport.** The HAL link (`payload/hallink.h`, `docs/linkboot.md`).
+  With adapter firmware that has register `0x41` (joypad-os 4c73593 and
+  later; nuonstub 17 checks when it starts and `version` then says "fast
+  link"), each round of taking bytes from the PC is two transfers queued
+  at once: the commit of the last round's bytes and one read of the status
+  and up to 62 bytes. On the N501 that moves about 17 KB/s each way; the
+  older way (15 two-byte peeks, then a commit and a status read, for 30
+  bytes) about 0.8 KB/s from the PC. The stub commits the last round
+  before the program resumes, as the break-in poll would take uncommitted
+  bytes for new ones. Messages are a command byte, a 16-bit big-endian
+  length and the payload;
   a 0 byte between messages is padding. The command list is at the top of
   `payload/nuonstub.c`. Bytes that are not the PC's (once, probably a
   serial port probe after the adapter reconnected) used to hold up every
