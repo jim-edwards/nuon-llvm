@@ -56,8 +56,8 @@ part copies the resident part (`nuonstub`, built with clang and embedded
 by `host/elf2c.py`) to `0x80740000`, the 64 KB under the C stack, and the
 program's file to SDRAM; then it gives back its own screen memory and
 calls the resident part. That loads the COFF file as the BIOS does
-(checked before anything is overwritten: main memory only, no MPE local
-memory sections yet), lowers the program's heap limit (`__heap_max`, the
+(checked before anything is overwritten; a section whose load address is
+in MPE local memory goes to MPE3's through the BIOS's MPELoad), lowers the program's heap limit (`__heap_max`, the
 SDK C library's word before `__stack_top`) to `0x80740000` so the heap
 stops under the monitor, and either jumps to the entry point or installs
 the stub with the program stopped there.

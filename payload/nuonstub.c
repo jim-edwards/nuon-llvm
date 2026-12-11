@@ -48,6 +48,7 @@
  */
 #include <nuon/bios.h>
 #include <nuon/cache.h>
+#include <nuon/mpe.h>
 #include "hallink.h"
 #include "monitor.h"
 
@@ -765,9 +766,10 @@ static void self_stop(int how, int mode)
  * point is the first word of the optional header, and each 44-byte section
  * header has the load address at 8, the size at 16, the file offset at 20
  * and the flags at 40. Every section but NOLOAD and INFO ones goes to its
- * load address, .bss (0x80) cleared. Main memory only, outside the stub and
- * the file itself: sections for MPE local memory are not supported yet.
- * With copy 0 it only checks. Returns 0, or what is wrong.
+ * load address, .bss (0x80) cleared: in main memory, outside the stub and
+ * the file itself, or in MPE3's local memory (0x20000000-0x207fffff),
+ * through the BIOS's MPELoad as its loader does. With copy 0 it only
+ * checks. Returns 0, or what is wrong.
  */
 #define STYP_NOLOAD 0x02
 #define STYP_BSS    0x80
@@ -804,8 +806,23 @@ static const char *load_coff(const unsigned char *c, unsigned long size, unsigne
         flags = get32(h + 40);
         if ((flags & (STYP_NOLOAD | STYP_INFO)) || len == 0)
             continue;
-        if ((addr >> 24) == 0x20)
-            return "a section in MPE local memory (not supported yet)";
+        if ((addr >> 24) == 0x20) {
+            static unsigned char zeros[512] __attribute__((aligned(16)));
+            if (addr + len > 0x20800000)
+                return "a section past MPE local memory";
+            if (!(flags & STYP_BSS) && off + len > size)
+                return "section data outside the file";
+            if (copy) {
+                _DCacheFlush();
+                if (!(flags & STYP_BSS))
+                    _MPELoad(3, (void *)addr, (void *)(c + off), (long)len);
+                else
+                    for (k = 0; k < len; k += sizeof zeros)
+                        _MPELoad(3, (void *)(addr + k), zeros,
+                                 (long)(len - k < sizeof zeros ? len - k : sizeof zeros));
+            }
+            continue;
+        }
         if (!(addr >= 0x80010000 && addr + len <= 0x80760000) &&
             !(addr >= 0x40000000 && addr + len <= 0x40800000))
             return "a section outside main memory";
