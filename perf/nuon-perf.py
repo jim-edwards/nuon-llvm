@@ -361,6 +361,34 @@ GAMES = {
 }
 
 
+# Games compared for size only: their time goes to waiting for the display
+# and to the SDK's libraries, which both builds share. Source archives from
+# the homebrew collection, or the SDK's own samples ("sdk": a directory of
+# $VMLABS). The flags are their makefiles' apart from -O and -g.
+SIZE_GAMES = {
+    "bomb": ("BOMB", {"archives": {"BOMB - Source Code with Audio.zip": ""}},
+             "bomb wave tga2 grafix sound"),
+    "breakout": ("Breakout", {"archives": {"Breakout - Source Code.zip":
+                                           "breakout/"}},
+                 "breakout wave"),
+    "chomp14e": ("Chomp 14E", {"archives": {"Chomp 14E - Source Code.zip": ""}},
+                 "chomp wave"),
+    "snake": ("Snake", {"archives": {"Snake - Source Code.zip": ""}},
+              "test2 wave"),
+    "samegame": ("SameGame (SDK sample)", {"sdk": "sample/Games/SameGame"},
+                 "sg tga2 animate delete_group demo determine_group game "
+                 "gamestats hilight initialize mycopy mycopy2 togglecolour "
+                 "pause parser playagain score sound titlescreen auxvid2"),
+    "chomp": ("Chomp (SDK sample)", {"sdk": "sample/Games/Chomp"},
+              "chomp wave"),
+}
+for _name, (_title, _src, _sources) in SIZE_GAMES.items():
+    GAMES[_name] = dict(_src, title=_title, size_only=True,
+                        about="%s: code size only" % _title,
+                        sources=_sources.split(), harness=[],
+                        clang_flags=GAMES["doom"]["clang_flags"])
+
+
 def game_names():
     return sorted(GAMES)
 
@@ -374,6 +402,13 @@ def prepare_game(tc, games_src, out_dir, name):
     d = os.path.join(out_dir, "games", name)
     src = os.path.join(d, "src")
     stamp = os.path.join(src, ".extracted")
+    if "sdk" in g:
+        # An SDK sample: copied, since the SDK's path may hold spaces.
+        if not os.path.exists(stamp):
+            shutil.copytree(os.path.join(tc.vmlabs, g["sdk"]), src,
+                            dirs_exist_ok=True)
+            open(stamp, "w").close()
+        return src, {}
     if not os.path.exists(stamp):
         os.makedirs(src, exist_ok=True)
         for archive, prefix in g["archives"].items():
@@ -427,7 +462,8 @@ def build_game(tc, out_dir, name, compiler, level, prepared, layouts=None):
     os.makedirs(d, exist_ok=True)
     units = [(os.path.join(src, s + ".c"), True) for s in g["sources"]]
     units += [(os.path.join(GAMES_DIR, name, h), False) for h in g["harness"]]
-    units.append((os.path.join(HARNESS, "marks.c"), False))
+    if not g.get("size_only"):
+        units.append((os.path.join(HARNESS, "marks.c"), False))
     objs = []
     size = {"code": 0, "data": 0, "bss": 0}
     for path, counts in units:
@@ -447,6 +483,8 @@ def build_game(tc, out_dir, name, compiler, level, prepared, layouts=None):
     import random
     data_objs = [data[sec][0 if kind == "clang" else 1] for sec in data]
     cofs = []
+    if g.get("size_only"):
+        return None, size, None
     for layout in range(layouts or g.get("layouts", 1)):
         order = list(objs)
         if layout:
@@ -583,8 +621,10 @@ def cmd_run(args):
             r["error"] = err
             return r
         r["size"] = size
-        if COMPILERS[j[1]].get("size_only"):
-            # Code for local memory cannot run where the tests link.
+        if COMPILERS[j[1]].get("size_only") or (game and
+                                                 GAMES[j[0]].get("size_only")):
+            # Code for local memory cannot run where the tests link; some
+            # games are compared for size only.
             r["size_only"] = True
             return r
         if not game:
@@ -705,7 +745,8 @@ def comparisons(data, base="sdk", other="clang", phase="warm", games=False):
             a, b = idx.get((t, base, level)), idx.get((t, other, level))
             if not a or not b:
                 continue
-            rows[t] = (a[phase]["cycles"] / b[phase]["cycles"],
+            rows[t] = (a[phase]["cycles"] / b[phase]["cycles"]
+                       if phase in a and phase in b else None,
                        a["size"]["code"] / b["size"]["code"],
                        a, b)
         out[level] = rows
@@ -739,14 +780,15 @@ def print_summary(data, base="sdk", other="clang"):
             for level, rows in comp.items():
                 if t in rows:
                     s, z, a, b = rows[t]
-                    line += "  %5.2f %5.2f%s " % (s, z, " " if b.get("ok") else "!")
+                    line += ("  %5.2f" % s if s else "      -") + " %5.2f%s " % (
+                        z, " " if b.get("ok") else "!")
                 else:
                     line += "  %-13s" % "-"
             print(line)
-            if games:
+            if games and any(rows.get(t, (None,))[0] for rows in comp.values()):
                 line = "%-12s" % "  start-up"
                 for level, rows in comp.items():
-                    if t in rows:
+                    if t in rows and rows[t][0]:
                         a, b = rows[t][2], rows[t][3]
                         line += "  %5.2f       " % (a["cold"]["cycles"]
                                                      / b["cold"]["cycles"])

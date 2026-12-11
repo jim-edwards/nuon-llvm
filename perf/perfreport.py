@@ -330,7 +330,8 @@ def chart_cycles(data, levels=("O2", "Os"), games=False,
     misses."""
     data = dict(data, results=[r for r in data["results"]
                                if r["compiler"] in ("sdk", "clang")
-                               and bool(r.get("game")) == games])
+                               and bool(r.get("game")) == games
+                               and not r.get("size_only")])
     idx = index(data, games)
     tests = sorted({r["test"] for r in data["results"]})
     rows = []
@@ -458,7 +459,10 @@ def main(args):
     cyc, rows, parts = chart_cycles(data)
     write("cycles.svg", cyc)
     write("measure.svg", diagram())
-    games = sorted({x["test"] for x in data["results"] if x.get("game")})
+    allgames = sorted({x["test"] for x in data["results"] if x.get("game")})
+    games = [g for g in allgames if any(
+        "warm" in x for x in data["results"] if x["test"] == g)]
+    size_games = [g for g in allgames if g not in games]
     gidx = index(data, games=True)
     for g in games:
         frames = ratios(data, games=True)
@@ -557,17 +561,56 @@ def main(args):
                      sd["size"]["code"] / cl["size"]["code"],
                      " ".join("%.2f" % v for v in spread)))
             a("")
+        if "doom" in games:
+            a("clang's Doom is faster at every level. Its code is smaller at "
+              "`-O0` and within 3% of the SDK's at `-Os`, but larger at "
+              "`-O1` to `-O3`: there LLVM inlines functions that GCC 2.95 "
+              "leaves as calls (a lower inlining limit shrinks Doom but makes "
+              "the small tests bigger and slower). With `-mcache-line=64`, "
+              "for programs that keep the BIOS's 64-byte instruction cache "
+              "lines, Doom's code is about 4% smaller at `-O2` and `-Os`.\n")
         a("A game's code is far larger than MPE 3's 4 KB direct-mapped "
           "instruction cache, so where each function lands matters: the same "
           "build runs up to a tenth faster or slower when its objects are "
           "linked in another order. Each build is linked in the makefile's "
           "order and in seven fixed shuffles of it, and its time is the "
           "mean (the last column has each order's ratio, the SDK's link "
-          "order against clang's same order).\n")
+          "order against clang's same order). Even so a ratio is only good "
+          "to about 5%.\n")
         a("![Where the cycles go, Doom](images/perf/game-cycles.svg)\n")
         a("Most of a frame waits for the caches, the same for both "
           "compilers: the game walks far more data and code than the "
           "caches hold. clang issues fewer packets.\n")
+    if size_games:
+        a("### Code size of other games\n")
+        a("2D games, whose frames go to waiting for the display and to the "
+          "SDK's libraries, which both builds share: the code their C "
+          "compiles to, the SDK's bytes over clang's (above 1×, clang's is "
+          "smaller).\n")
+        a("| Game | " + " | ".join("-" + l for l in LEVELS) + " |")
+        a("| --- |" + " ---: |" * len(LEVELS))
+        about = meta.get("games", {})
+        for g in size_games:
+            cells = []
+            for level in LEVELS:
+                sd = gidx.get((g, "sdk", level))
+                cl = gidx.get((g, "clang", level))
+                if sd and cl:
+                    cells.append("%.2f×" % (sd["size"]["code"] /
+                                            cl["size"]["code"]))
+                elif cl and any(x["test"] == g and x["compiler"] == "sdk" and
+                                x["level"] == level and "error" in x
+                                for x in data["results"]):
+                    cells.append("SDK fails")
+                else:
+                    cells.append("-")
+            name = about.get(g, g).split(":")[0]
+            a("| %s | %s |" % (name, " | ".join(cells)))
+        a("")
+        if any("SDK fails" in line for line in L[-len(size_games) - 1:]):
+            a("SDK fails: the SDK's assembler rejects packets it formed "
+              "itself (`mgcc -Os -mreopt`; see \"Bugs in the original SDK\" "
+              "in the repository's README).\n")
 
     a("## How it is measured\n")
     a("![How a test is measured](images/perf/measure.svg)\n")
