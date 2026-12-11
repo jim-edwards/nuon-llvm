@@ -36,8 +36,11 @@ using namespace llvm;
 
 #define DEBUG_TYPE "asm-printer"
 
-// The instruction cache line, as llama -c assumes.
-static constexpr unsigned CacheLine = 32;
+// The instruction cache line: 32 bytes, as llama -c assumes, unless
+// -nuon-cache gives another (the driver's -mcache-line).
+static unsigned cacheLine() {
+  return NUON::cacheLineGiven() && NUON::cacheLine() ? NUON::cacheLine() : 32;
+}
 
 // Code that runs from an MPE's local instruction memory (-mlocal) has no
 // cache lines to keep packets off, so it needs no padding for them.
@@ -248,9 +251,9 @@ void NUONAsmPrinter::emitInstruction(const MachineInstr *MI) {
   if (!Err.empty())
     report_fatal_error(Twine("bad NUON packet: ") + Err);
   // Packets span at most two aligned 64-bit blocks wherever the code runs.
-  Packet.setFlags(LocalCode ? 0 : CacheLine);
+  Packet.setFlags(LocalCode ? 0 : cacheLine());
   if (MCSection *Sec = OutStreamer->getCurrentSectionOnly())
-    Sec->ensureMinAlignment(Align(LocalCode ? 8 : CacheLine));
+    Sec->ensureMinAlignment(Align(LocalCode ? 8 : cacheLine()));
   // The streamer only sees the packet's own operands.
   for (unsigned I = 0, E = NUON::getNumPacketInsts(Packet); I != E; ++I)
     for (const MCOperand &Op : NUON::getPacketInst(Packet, I))

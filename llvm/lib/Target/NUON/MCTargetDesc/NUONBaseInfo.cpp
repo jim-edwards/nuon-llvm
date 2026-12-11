@@ -21,6 +21,16 @@ static cl::opt<bool> ExactEncoding(
 
 bool NUON::useExactEncoding() { return ExactEncoding; }
 
+static cl::opt<unsigned> CacheLine(
+    "nuon-cache",
+    cl::desc("Pad code to run from the instruction cache, with lines of this "
+             "many bytes, like llama -c# (llama's -c is -nuon-cache=32). "
+             ".cache and .nocache switch it on and off in assembly"),
+    cl::init(0));
+
+unsigned NUON::cacheLine() { return CacheLine; }
+bool NUON::cacheLineGiven() { return CacheLine.getNumOccurrences() != 0; }
+
 StringRef NUON::getUnitName(unsigned Unit) {
   switch (Unit) {
   case UnitECU:

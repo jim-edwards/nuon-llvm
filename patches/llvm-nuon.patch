@@ -40,10 +40,10 @@ index 3aba4d26..1f2d13c3 100644
    /// unless its alignment is explicitly reduced via attributes. If \param
    /// HasNonWeakDef is true, this concerns a VarDecl which has a definition
 diff --git a/clang/include/clang/Options/Options.td b/clang/include/clang/Options/Options.td
-index a7b94639..5abcc773 100644
+index a7b94639..b3f5b3ae 100644
 --- a/clang/include/clang/Options/Options.td
 +++ b/clang/include/clang/Options/Options.td
-@@ -5480,6 +5480,28 @@ def mguard_EQ : Joined<["-"], "mguard=">, Group<m_Group>,
+@@ -5480,6 +5480,31 @@ def mguard_EQ : Joined<["-"], "mguard=">, Group<m_Group>,
    HelpText<"Enable or disable Control Flow Guard checks and guard tables emission">,
    Values<"none,cf,cf-nochecks">;
  def mmcu_EQ : Joined<["-"], "mmcu=">, Group<m_Group>;
@@ -57,6 +57,9 @@ index a7b94639..5abcc773 100644
 +def mlocal : Flag<["-"], "mlocal">, Group<m_Group>,
 +  HelpText<"NUON code that runs from an MPE's local instruction memory, "
 +           "not the instruction cache">;
++def mcache_line_EQ : Joined<["-"], "mcache-line=">, Group<m_Group>,
++  HelpText<"NUON code for an instruction cache with lines of this many "
++           "bytes or more (default 32, as llama -c)">;
 +def mpe0 : Flag<["-"], "mpe0">, Group<m_Group>,
 +  HelpText<"Link a NUON program to run on MPE 0">;
 +foreach N = ["1", "2", "3"] in

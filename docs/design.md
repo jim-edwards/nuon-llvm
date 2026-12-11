@@ -511,6 +511,19 @@ llama `-c` places them: none crosses a 32-byte cache line, and code sections
 are aligned to 32 bytes. The driver turns this on for the compiler and the
 assembler (`-mllvm -nuon-cache=32`).
 
+`-mcache-line=N` (16, 32, 64 or 128) lays code out for lines of N bytes,
+as llama `-cN` does. Code laid out for a line length runs with any line at least
+that long, not with shorter ones. The BIOS sets MPE 3's instruction cache to
+64-byte blocks, but programs may set others: an SDK sample
+(`mml2d/speedclut`) sets 32-byte blocks, and so does MML2D's
+`execprim.c`. So 32 stays the default, and 64 is for programs that keep
+the BIOS's setting. It saves about four
+per cent of the code (Doom at `-Os` and `-O2`).
+
+The assembler reads sections in the ELF form clang writes with `-S`
+(`.section rodata,"a",@progbits`), so `-S` and `-save-temps` output
+assembles to the same code.
+
 `-mlocal` is for code that runs from an MPE's local instruction memory (the
 4 KB of MPEs 1 to 3, or MPE 0's 8 KB): there are no lines to keep packets
 off, only the rule that a packet spans at most two aligned 64-bit blocks,

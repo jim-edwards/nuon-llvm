@@ -55,13 +55,6 @@ static cl::opt<bool> JumpExtern(
              "external memory, like llama -jextern"),
     cl::init(false));
 
-static cl::opt<unsigned> CacheLine(
-    "nuon-cache",
-    cl::desc("Pad code to run from the instruction cache, with lines of this "
-             "many bytes, like llama -c# (llama's -c is -nuon-cache=32). "
-             ".cache and .nocache switch it on and off"),
-    cl::init(0));
-
 namespace {
 
 class NUONOperand;
@@ -78,7 +71,7 @@ class NUONAsmParser : public MCTargetAsmParser {
   // Code runs from the instruction cache (-nuon-cache or .cache): packets may
   // not cross a cache line, and external jmp/jsr targets use the 64-bit
   // form.
-  bool CacheMode = CacheLine != 0;
+  bool CacheMode = NUON::cacheLine() != 0;
   // A size marker on the current instruction (see NUONPacket.h).
   NUON::SizeMarker ForcedSize = NUON::SizeMarker::None;
   unsigned LabelScope = 0;
@@ -103,7 +96,9 @@ class NUONAsmParser : public MCTargetAsmParser {
   void onLabelParsed(MCSymbol *Symbol) override;
   void onBeginOfFile() override;
   void onEndOfFile() override;
-  void switchToSection(StringRef Name);
+  void switchToSection(StringRef Name,
+                       std::optional<std::pair<unsigned, unsigned>> ELFForm =
+                           std::nullopt);
   // llama's predefined local memory sections and their default origins.
   SmallVector<std::pair<MCSection *, int64_t>, 4> DefaultOrigins;
   // Sections created by llama section directives.
@@ -1279,7 +1274,7 @@ bool NUONAsmParser::emitPacket(MCInst &P, SMLoc Loc, MCStreamer &Out) {
     return Error(Loc, Err);
   // Packet placement assumes code starts on an 8-byte boundary, or on a cache
   // line for cached code.
-  unsigned Line = CacheMode ? (CacheLine ? unsigned(CacheLine) : 32) : 0;
+  unsigned Line = CacheMode ? (NUON::cacheLine() ? NUON::cacheLine() : 32) : 0;
   P.setFlags(Line);
   if (MCSection *Sec = Out.getCurrentSectionOnly())
     Sec->ensureMinAlignment(llvm::Align(std::max(Line, 8u)));
@@ -1562,8 +1557,35 @@ bool NUONAsmParser::parseSectionDirective(StringRef Directive) {
   }
   if (Name.empty())
     return Error(Loc, "expected section name");
-  // Optional maximum size, not checked for relocatable output.
-  if (getLexer().is(AsmToken::Comma)) {
+  // The ELF form, as the compiler writes it (clang -S): "flags" and a type,
+  // .section rodata,"a",@progbits.
+  std::optional<std::pair<unsigned, unsigned>> ELFForm;
+  if (getLexer().is(AsmToken::Comma) &&
+      getLexer().peekTok().is(AsmToken::String)) {
+    Lex();
+    unsigned Flags = 0, Type = ELF::SHT_PROGBITS;
+    for (char C : getTok().getStringContents()) {
+      if (C == 'a')
+        Flags |= ELF::SHF_ALLOC;
+      else if (C == 'w')
+        Flags |= ELF::SHF_WRITE;
+      else if (C == 'x')
+        Flags |= ELF::SHF_EXECINSTR;
+    }
+    Lex();
+    if (getLexer().is(AsmToken::Comma)) {
+      Lex();
+      if (getLexer().is(AsmToken::At) || getLexer().is(AsmToken::Percent))
+        Lex();
+      if (getTok().getIdentifier() == "nobits")
+        Type = ELF::SHT_NOBITS;
+      // The rest (entry size, group) does not apply.
+      while (getLexer().isNot(AsmToken::EndOfStatement))
+        Lex();
+    }
+    ELFForm = {Type, Flags};
+  } else if (getLexer().is(AsmToken::Comma)) {
+    // Optional maximum size, not checked for relocatable output.
     Lex();
     int64_t Max;
     if (getParser().parseAbsoluteExpression(Max))
@@ -1572,13 +1594,14 @@ bool NUONAsmParser::parseSectionDirective(StringRef Directive) {
   if (getParser().parseEOL())
     return true;
 
-  switchToSection(Name);
+  switchToSection(Name, ELFForm);
   (void)Directive;
   (void)Out;
   return false;
 }
 
-void NUONAsmParser::switchToSection(StringRef Name) {
+void NUONAsmParser::switchToSection(
+    StringRef Name, std::optional<std::pair<unsigned, unsigned>> ELFForm) {
   MCStreamer &Out = getParser().getStreamer();
   std::string N = StringSwitch<std::string>(Name)
                       .Case("instruction ram", "iram")
@@ -1598,6 +1621,8 @@ void NUONAsmParser::switchToSection(StringRef Name) {
     Flags |= ELF::SHF_EXECINSTR;
   if (N == ".text")
     Flags = ELF::SHF_ALLOC | ELF::SHF_EXECINSTR;
+  if (ELFForm)
+    std::tie(Type, Flags) = *ELFForm;
   MCSectionELF *Sec = getContext().getELFSection(N, Type, Flags);
   Out.switchSection(Sec);
   if (N[0] != '.' && !llvm::is_contained(NamedSections, Sec))

@@ -54,6 +54,12 @@ StringRef getUnitName(unsigned Unit);
 // words, so that disassembled code reassembles byte for byte.
 bool useExactEncoding();
 
+// -nuon-cache=N: code runs from an instruction cache of N-byte lines (0:
+// not from a cache), which no packet may cross. Code that runs with lines
+// of N bytes or more works.
+unsigned cacheLine();
+bool cacheLineGiven();
+
 // Condition codes (5-bit ECU field).
 enum CondCode : unsigned {
   CC_NE = 0,

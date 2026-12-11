@@ -108,6 +108,23 @@ void NUONToolChain::AddCXXStdlibLibArgs(const ArgList &Args,
   CmdArgs.push_back("-lm");
 }
 
+// The instruction cache line that code is laid out for: 32 bytes, as
+// llama -c, unless -mcache-line gives more. Code laid out for a line runs
+// with any line at least as long; the BIOS sets up 64-byte lines, but
+// programs and libraries may set shorter ones.
+static unsigned cacheLine(const Driver &D, const ArgList &Args) {
+  const Arg *A = Args.getLastArg(options::OPT_mcache_line_EQ);
+  if (!A)
+    return 32;
+  unsigned N;
+  StringRef V = A->getValue();
+  if (V.getAsInteger(10, N) || (N != 16 && N != 32 && N != 64 && N != 128)) {
+    D.Diag(diag::err_drv_invalid_value) << A->getAsString(Args) << V;
+    return 32;
+  }
+  return N;
+}
+
 void NUONToolChain::addClangTargetOptions(const ArgList &DriverArgs,
                                           ArgStringList &CC1Args, BoundArch,
                                           Action::OffloadKind) const {
@@ -117,7 +134,8 @@ void NUONToolChain::addClangTargetOptions(const ArgList &DriverArgs,
   // With -mlocal it runs from an MPE's local memory, which has no lines.
   bool Local = DriverArgs.hasArg(options::OPT_mlocal);
   CC1Args.push_back("-mllvm");
-  CC1Args.push_back(Local ? "-nuon-cache=0" : "-nuon-cache=32");
+  CC1Args.push_back(DriverArgs.MakeArgString(
+      "-nuon-cache=" + Twine(Local ? 0 : cacheLine(getDriver(), DriverArgs))));
   if (Local) {
     CC1Args.push_back("-mllvm");
     CC1Args.push_back("-nuon-local-code");
@@ -143,8 +161,10 @@ void NUONToolChain::addClangCC1ASTargetOptions(const ArgList &Args,
   // Assembly through the compiler driver is in cache mode, as mgcc runs
   // llama -c, unless it runs from local memory (-mlocal).
   CC1ASArgs.push_back("-mllvm");
-  CC1ASArgs.push_back(Args.hasArg(options::OPT_mlocal) ? "-nuon-cache=0"
-                                                       : "-nuon-cache=32");
+  CC1ASArgs.push_back(Args.MakeArgString(
+      "-nuon-cache=" + Twine(Args.hasArg(options::OPT_mlocal)
+                                 ? 0
+                                 : cacheLine(getDriver(), Args))));
 }
 
 Tool *NUONToolChain::buildLinker() const { return new nuon::Linker(*this); }
