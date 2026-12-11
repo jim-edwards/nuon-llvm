@@ -2,7 +2,7 @@
 ; pointer with the return address in place of r29, r30 pointing at it, used
 ; callee-saved groups saved below, locals below those. (C functions are
 ; nounwind; cfi.ll has the call frame information of the others.)
-; RUN: llc -mtriple=nuon -O2 -nuon-packetize=0 -nuon-delay-slots=0 -nuon-shrink=0 < %s | FileCheck %s
+; RUN: llc -mtriple=nuon -O2 -nuon-packetize=0 -nuon-delay-slots=0 -nuon-shrink=0 -nuon-misched=0 < %s | FileCheck %s
 
 declare i32 @g(i32)
 

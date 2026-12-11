@@ -1,6 +1,6 @@
 ; As in the VM Labs compiler, main calls __main first, which runs the static
 ; constructors. Its arguments are kept across the call.
-; RUN: llc -mtriple=nuon -O2 -nuon-packetize=0 -nuon-delay-slots=0 -nuon-shrink=0 < %s | FileCheck %s
+; RUN: llc -mtriple=nuon -O2 -nuon-packetize=0 -nuon-delay-slots=0 -nuon-shrink=0 -nuon-misched=0 < %s | FileCheck %s
 
 declare i32 @use(i32, ptr)
 

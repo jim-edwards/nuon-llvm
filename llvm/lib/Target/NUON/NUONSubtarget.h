@@ -48,6 +48,7 @@ public:
   const NUONSelectionDAGInfo *getSelectionDAGInfo() const override {
     return &TSInfo;
   }
+  bool enableMachineScheduler() const override;
 };
 
 } // namespace llvm

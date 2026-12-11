@@ -229,3 +229,10 @@ bool NUONInstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
   MI.eraseFromParent();
   return true;
 }
+
+bool NUONInstrInfo::isHighLatencyDef(int Opc) const {
+  if (NUON::getUnit(get(Opc)) != NUON::UnitMUL)
+    return false;
+  return Opc != NUON::ADDM_rrr32 && Opc != NUON::SUBM_rrr32 &&
+         Opc != NUON::BUTTM_rrr32;
+}

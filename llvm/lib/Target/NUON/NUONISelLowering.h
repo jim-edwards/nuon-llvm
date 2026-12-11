@@ -31,6 +31,20 @@ public:
   // Two shifts are smaller than a shift and a 32-bit mask, unless the mask
   // goes away: a narrow load's value shifted down and up again.
   bool shouldFoldConstantShiftPairToMask(const SDNode *N) const override;
+  // Loads and stores take a register holding the address, nothing more.
+  bool isLegalAddressingMode(const DataLayout &DL, const AddrMode &AM,
+                             Type *Ty, unsigned AddrSpace,
+                             Instruction *I = nullptr) const override {
+    return !AM.BaseGV && AM.BaseOffs == 0 &&
+           (AM.Scale == 0 || (AM.Scale == 1 && !AM.HasBaseReg));
+  }
+  // Compares and adds take five bits; larger immediates cost a prefix.
+  bool isLegalICmpImmediate(int64_t Imm) const override {
+    return Imm >= 0 && Imm < 1024;
+  }
+  bool isLegalAddImmediate(int64_t Imm) const override {
+    return Imm > -1024 && Imm < 1024;
+  }
   void computeKnownBitsForTargetNode(const SDValue Op, KnownBits &Known,
                                      const APInt &DemandedElts,
                                      const SelectionDAG &DAG,

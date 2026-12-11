@@ -67,6 +67,8 @@ public:
   reverseBranchCondition(SmallVectorImpl<MachineOperand> &Cond) const override;
 
   bool expandPostRAPseudo(MachineInstr &MI) const override;
+  // Multiplies other than addm, subm and buttm take two cycles.
+  bool isHighLatencyDef(int Opc) const override;
 };
 
 } // namespace llvm

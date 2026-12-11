@@ -20,8 +20,21 @@ include "llvm/Target/Target.td"
 def ProcAries : SubtargetFeature<"aries", "IsAries", "true",
                                  "Aries (production) NUON silicon">;
 
-def : ProcessorModel<"generic", NoSchedModel, []>;
-def : ProcessorModel<"aries", NoSchedModel, [ProcAries]>;
+// What the machine scheduler needs to know before registers are assigned:
+// the MPE issues a packet of up to five instructions, one per unit, in
+// order, and a load's or multiply's result comes a packet late. Packets
+// themselves are formed after register allocation (NUONPacketizer.cpp).
+def NUONModel : SchedMachineModel {
+  let IssueWidth = 5;
+  let MicroOpBufferSize = 0;
+  let LoadLatency = 2;
+  let HighLatency = 2;
+  let CompleteModel = 0;
+  let PostRAScheduler = 0;
+}
+
+def : ProcessorModel<"generic", NUONModel, []>;
+def : ProcessorModel<"aries", NUONModel, [ProcAries]>;
 
 //===----------------------------------------------------------------------===//
 // Registers, operands, instructions

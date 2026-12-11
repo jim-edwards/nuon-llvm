@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "NUONSubtarget.h"
+#include "llvm/Support/CommandLine.h"
 #include "MCTargetDesc/NUONMCTargetDesc.h"
 
 using namespace llvm;
@@ -30,3 +31,9 @@ NUONSubtarget::NUONSubtarget(const Triple &TT, StringRef CPU, StringRef FS,
     : NUONGenSubtargetInfo(TT, CPU, CPU, FS),
       InstrInfo(initializeSubtargetDependencies(CPU, FS)), FrameLowering(),
       TLInfo(TM, *this) {}
+
+static cl::opt<bool>
+    EnableMISched("nuon-misched", cl::init(true), cl::Hidden,
+                  cl::desc("Schedule NUON code before register allocation"));
+
+bool NUONSubtarget::enableMachineScheduler() const { return EnableMISched; }

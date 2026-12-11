@@ -2,7 +2,7 @@
 ; whole multi-word values in registers or on the stack, stack arguments from
 ; the incoming stack pointer. In a variadic call the last named argument and
 ; the anonymous ones are on the stack.
-; RUN: llc -mtriple=nuon -O2 -nuon-packetize=0 -nuon-delay-slots=0 -nuon-shrink=0 < %s | FileCheck %s
+; RUN: llc -mtriple=nuon -O2 -nuon-packetize=0 -nuon-delay-slots=0 -nuon-shrink=0 -nuon-misched=0 < %s | FileCheck %s
 
 declare void @take12(i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32)
 declare void @takesplit(i32, i32, i32, i32, i32, i32, i32, i32, i32, i64, i32)

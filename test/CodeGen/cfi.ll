@@ -2,8 +2,8 @@
 ; on entry and r30+16 once the frame is set up; the prologue's saves are
 ; described, with the return address (column 32, rz) at CFA-12. .eh_frame
 ; holds absolute addresses: NUON has no PC-relative data relocation.
-; RUN: llc -mtriple=nuon -O2 -nuon-packetize=0 -nuon-delay-slots=0 -nuon-shrink=0 < %s | FileCheck %s
-; RUN: llc -mtriple=nuon -O2 -nuon-packetize=0 -nuon-delay-slots=0 -nuon-shrink=0 -filetype=obj < %s -o %t.o
+; RUN: llc -mtriple=nuon -O2 -nuon-packetize=0 -nuon-delay-slots=0 -nuon-shrink=0 -nuon-misched=0 < %s | FileCheck %s
+; RUN: llc -mtriple=nuon -O2 -nuon-packetize=0 -nuon-delay-slots=0 -nuon-shrink=0 -nuon-misched=0 -filetype=obj < %s -o %t.o
 ; RUN: llvm-objdump --dwarf=frames %t.o 2>/dev/null | FileCheck --check-prefix=FRAME %s
 ; RUN: llvm-readobj -r %t.o | FileCheck --check-prefix=RELOC %s
 
