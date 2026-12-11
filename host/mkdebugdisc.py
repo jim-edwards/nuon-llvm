@@ -10,7 +10,7 @@ its NUON.CD, from which the program is taken. The monitor's cd_app.cof
 payload/monitor.h), and nuon-llvm's nuon-createcd makes NUON.CD of it.
 --data copies the files of a directory (the program's disc, say) next to
 NUON.CD; a NUON.CD among them is left out. --iso writes an image for a
-CD-R, with the padding the N501 needs (burn at 4x).
+CD-R, with the padding the N501 needs (burn at 8x).
 
 On the player: A or START runs the program as it is; the debugger
 (host/nuondbg.py serve) loads it, stopped at its entry point.
@@ -142,7 +142,7 @@ def main():
         shutil.rmtree(tree)
         if r.returncode:
             raise SystemExit("genisoimage failed:\n" + r.stderr)
-        print("%s: burn at 4x" % args.iso)
+        print("%s: burn at 8x" % args.iso)
 
 
 if __name__ == "__main__":
