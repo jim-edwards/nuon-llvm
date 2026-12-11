@@ -44,10 +44,10 @@ monitor shows the program's name and waits:
   330 KB program) and stops at its entry point. `--update newer.elf`
   then sends only the 1 KB blocks of a newer build that differ, so a
   small change does not need a new disc. Build with `-g` and link a
-  second time with `-Wl,--elf` for LLDB (same layout); for a program built
-  by `mgcc`, link its objects with clang `-Wl,--elf` for its symbols (LLDB
-  then sets breakpoints by address: `mgcc`'s labels are not typed as
-  functions).
+  second time with `-Wl,--elf` for LLDB (same layout). For a program
+  linked by the SDK (`mgcc`, `vmld`), `nuon-cof2elf game.cof -o game.elf`
+  makes the ELF file from the COFF file itself, with `mgcc -g`'s
+  debugging information as DWARF (functions, variables, types, lines).
 
 What the monitor is (`payload/monitor.h`): the disc's `cd_app.cof` is the
 boot part (`disc/src/nuonmon.c`, built with clang against the SDK's crt0
@@ -288,8 +288,9 @@ controller port, and the HAL link to the PC with it.
   `rti (rzi1)` before any `rts` (it looks at the next 1 KB). The program's
   callbacks that the BIOS runs from its interrupt end with `rts` like any
   function, so they are not caught: keep breakpoints out of them.
-- Programs loaded from COFF (SDK) files: relink their objects with clang
-  `-Wl,--elf` for now.
+- **`mgcc`'s line numbers.** At a function's first line the arguments may
+  not be in their registers yet: `mgcc` schedules the copies into the
+  code after it. `next` once.
 
 ## Why this shape
 

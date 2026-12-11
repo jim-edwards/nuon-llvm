@@ -22,6 +22,9 @@
 //
 // Members of an archive that are already ELF are copied unchanged.
 //
+// A linked program (mld's output) becomes an ELF executable with its
+// debugging information as DWARF, for a debugger (program.cpp).
+//
 //===----------------------------------------------------------------------===//
 
 #include "llvm/ADT/StringExtras.h"
@@ -52,10 +55,18 @@ static cl::opt<std::string> OutputFile("o", cl::Required,
                                        cl::desc("Output ELF object or archive"),
                                        cl::value_desc("file"),
                                        cl::cat(Category));
+static cl::opt<std::string>
+    SourceDir("source-dir",
+              cl::desc("For a linked program: where its source files are "
+                       "(default: the program's directory)"),
+              cl::value_desc("dir"), cl::cat(Category));
+
+bool convertProgram(StringRef Name, StringRef Data, StringRef CompDir,
+                    raw_ostream &OS);
 
 namespace {
 
-enum : uint16_t { MagicRelocatable = 0x0121 };
+enum : uint16_t { MagicExecutable = 0x0120, MagicRelocatable = 0x0121 };
 enum : uint32_t { STYP_TEXT = 0x20, STYP_DATA = 0x40, STYP_BSS = 0x80 };
 enum : uint8_t { C_EXT = 2, C_STAT = 3, C_LABEL = 6 };
 enum : int16_t { N_UNDEF = 0, N_ABS = -1, N_DEBUG = -2 };
@@ -548,7 +559,8 @@ int main(int argc, char **argv) {
   InitLLVM X(argc, argv);
   cl::HideUnrelatedOptions(Category);
   cl::ParseCommandLineOptions(
-      argc, argv, "Convert VM Labs COFF objects and archives to NUON ELF\n");
+      argc, argv,
+      "Convert VM Labs COFF objects, archives and programs to NUON ELF\n");
 
   ErrorOr<std::unique_ptr<MemoryBuffer>> BufOrErr =
       MemoryBuffer::getFile(InputFile, /*IsText=*/false,
@@ -598,9 +610,20 @@ int main(int argc, char **argv) {
 
   std::string Out;
   raw_string_ostream OS(Out);
-  Converter Conv(InputFile, In);
-  if (!Conv.run(OS))
-    return 1;
+  if (In.size() >= 2 && read16be(In.data()) == MagicExecutable) {
+    SmallString<256> Dir(SourceDir);
+    if (Dir.empty()) {
+      Dir = InputFile;
+      sys::fs::make_absolute(Dir);
+      sys::path::remove_filename(Dir);
+    }
+    if (!convertProgram(InputFile, In, Dir, OS))
+      return 1;
+  } else {
+    Converter Conv(InputFile, In);
+    if (!Conv.run(OS))
+      return 1;
+  }
   std::error_code EC;
   raw_fd_ostream File(OutputFile, EC, sys::fs::OF_None);
   if (EC)

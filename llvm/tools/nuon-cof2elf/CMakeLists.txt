@@ -6,4 +6,5 @@ set(LLVM_LINK_COMPONENTS
 
 add_llvm_tool(nuon-cof2elf
   nuon-cof2elf.cpp
+  program.cpp
   )

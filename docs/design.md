@@ -277,8 +277,9 @@ which `nuon-ld` writes.
 ### nuon-cof2elf
 
 Converts VM Labs COFF objects, and archives of them, to ELF, so that `ld.lld`
-can link the SDK's libraries. Facts it relies on, learned from llama's and
-`mgcc`'s output:
+can link the SDK's libraries; and a linked program to an ELF executable with
+its debugging information as DWARF, for LLDB. Facts it relies on, learned
+from llama's and `mgcc`'s output:
 
 - Section addresses in an object are load addresses (zero). A section with an
   `.origin` has its run address in the virtual address field. Relocation
@@ -292,6 +293,22 @@ can link the SDK's libraries. Facts it relies on, learned from llama's and
   addend.
 - A common symbol's value is its size, with log2 of its alignment in the top
   four bits (zero means word alignment).
+- A linked program (magic `0x0120`) keeps `mgcc -g`'s debugging information
+  in the SysV COFF form: a `.file` symbol per source file; a function
+  symbol whose auxiliary entry has its size and a pointer to its line
+  numbers, then `.bf` (with the first line), its parameters (`C_REGPARM`
+  value = register number, `C_ARG` = frame offset), blocks (`.bb`, `.eb`)
+  with locals (`C_REG`, `C_AUTO` = offset from r30), and `.ef`; tags,
+  members and typedefs with the usual classes, struct references through
+  the auxiliary entry's tag index. Line number entries are 10 bytes
+  (address, line, a halfword); a line of 0 starts a function (its symbol
+  index), and the others count from the `.bf` line (1 = that line).
+- A function's "end index" in a linked program is not relocated, so the
+  converter walks to its `.ef`; a tag's is right.
+- `mgcc`'s prologue is the one nuon-llvm writes: `ld_s rz,r29` unless the
+  function is a leaf, `st_v v7` below the CFA, `mv_s r31,r30` (CFA = r30 +
+  16), locals, then `st_v` of the other vector registers. The converter
+  reads it for `.debug_frame`.
 
 ### nuon-ld
 

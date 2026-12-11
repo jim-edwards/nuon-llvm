@@ -21,7 +21,7 @@ format used by the NUON SDK, the NUON BIOS and the
 | Debugger (`lldb`) | LLDB knows the NUON: it reads programs built with `-g`, disassembles, and debugs them over the GDB remote protocol with source lines, variables, breakpoints, stepping and backtraces (from the DWARF call frame information, or from the frame layout both compilers use). In Nuance (`--gdb PORT`) the four MPEs are its threads; on a real player (Samsung DVD-N501) it debugs the program on MPE3 through a USB adapter in controller port 1 and a debug monitor disc (`debugger/`). |
 | `nuon-elf2cof` | Writes relocatable COFF that the VM Labs linker (`vmld`) links, and executable COFF that Nuance loads. |
 | Linker (`ld.lld`, `nuon-ld`) | `ld.lld` applies every NUON relocation. `nuon-ld` takes `vmld`'s options and lays programs out as `vmld` does, linking ELF objects and the SDK's COFF objects and libraries. |
-| `nuon-cof2elf` | Converts the SDK's COFF objects and libraries to ELF (`nuon-ld` does this itself). |
+| `nuon-cof2elf` | Converts the SDK's COFF objects and libraries to ELF (`nuon-ld` does this itself), and a linked COFF program to ELF with its `mgcc -g` debugging information as DWARF, for LLDB. |
 | `nuon-coffpack` | Replaces the SDK's `coffpack`: merges a program's sections for loading from a disc. Same options and output. |
 | `nuon-vmstrip` | Replaces the SDK's `vmstrip`: removes symbols and debugging information from objects and programs. Same options (except `-D`, for drivers) and output. |
 | `nuon-makeapp` | Replaces the SDK's `vmmakeapp`, which signs a program for DVD (`nuon.run`): same arguments and output, with the SDK's signing key. It makes the GnuPG 1.x ElGamal signature itself, which current GnuPG cannot. |

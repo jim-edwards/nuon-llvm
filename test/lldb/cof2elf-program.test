@@ -1,0 +1,24 @@
+# LLDB reads what nuon-cof2elf makes of mgcc's COFF debugging information:
+# functions, parameters and locals in registers and in the frame, blocks,
+# line numbers, globals, and a struct named by its typedef.
+# REQUIRES: lldb
+# RUN: %python %S/../Inputs/mkcoffprog.py %t.cof
+# RUN: nuon-cof2elf %t.cof -o %t.elf
+# RUN: lldb -b -o "target create %t.elf" -o "image lookup -v -a 0x80010018" \
+# RUN:   -o "image dump line-table prog.c" -o "target variable origin count" \
+# RUN:   | FileCheck %s
+
+# CHECK:      Summary: {{.*}}`add + 24 at prog.c:18
+# CHECK:      compiler_type = "int (int)"
+# CHECK:      range = [0x80010014-0x8001001c)
+# CHECK:      name = "t", type = "int", {{.*}} location = DW_OP_reg12
+# CHECK-NEXT: name = "a", type = "int", {{.*}} location = DW_OP_reg15
+# CHECK-NEXT: name = "buf", type = "char[8]", {{.*}} location = DW_OP_fbreg -8
+
+# CHECK:      0x80010000: {{.*}}prog.c:14
+# CHECK-NEXT: 0x80010014: {{.*}}prog.c:17
+# CHECK-NEXT: 0x80010018: {{.*}}prog.c:18
+# CHECK-NEXT: 0x8001001c: {{.*}}prog.c:20
+
+# CHECK: (point_t) origin = (x = 0, y = 0)
+# CHECK: (int) count = 0

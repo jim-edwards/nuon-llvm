@@ -1,0 +1,36 @@
+# nuon-cof2elf turns a linked COFF program into an ELF executable: each
+# section at its run address with its load address in the program header,
+# functions with their sizes, the debugging information as DWARF, and the
+# frame from the function's prologue (Inputs/mkcoffprog.py describes it).
+# RUN: %python %S/../Inputs/mkcoffprog.py %t.cof
+# RUN: nuon-cof2elf %t.cof -o %t.elf
+# RUN: llvm-readobj -h -l -S --symbols %t.elf | FileCheck %s
+
+# CHECK: Type: Executable
+# CHECK: Entry: 0x80010000
+
+# CHECK:      Name: .text
+# CHECK:      Address: 0x80010000
+# CHECK:      Size: 64
+# CHECK:      Name: .data
+# CHECK:      Address: 0x80010100
+# CHECK:      Name: .debug_abbrev
+# CHECK:      Name: .debug_info
+# CHECK:      Name: .debug_line
+# CHECK:      Name: .debug_ranges
+# CHECK:      Name: .debug_frame
+
+# CHECK:      Type: PT_LOAD
+# CHECK-NEXT: Offset:
+# CHECK-NEXT: VirtualAddress: 0x80010000
+# CHECK-NEXT: PhysicalAddress: 0x80010000
+# CHECK-NEXT: FileSize: 64
+
+# CHECK:      Name: _origin
+# CHECK-NEXT: Value: 0x80010100
+# CHECK:      Type: Object
+# CHECK:      Name: _add
+# CHECK-NEXT: Value: 0x80010000
+# CHECK-NEXT: Size: 64
+# CHECK-NEXT: Binding: Global
+# CHECK-NEXT: Type: Function
