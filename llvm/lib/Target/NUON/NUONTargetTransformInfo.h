@@ -50,6 +50,8 @@ public:
                                                 : TypeSize::getFixed(0);
   }
 
+  int getInliningLastCallToStaticBonus() const override;
+
   void getUnrollingPreferences(Loop *L, ScalarEvolution &SE,
                                TTI::UnrollingPreferences &UP,
                                OptimizationRemarkEmitter *ORE) const override;

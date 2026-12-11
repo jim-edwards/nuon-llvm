@@ -175,6 +175,7 @@ class Toolchains:
         self.tools = os.path.abspath(args.tools)
         self.clang = os.path.join(self.tools, "clang")
         self.sdk_toolchain = args.sdk_toolchain
+        self.clang_flags = (args.clang_flags or "").split()
         self.linux_bin = os.path.join(self.vmlabs, "bin", "linux")
         self.win_bin = os.path.join(self.vmlabs, "bin", "win32")
         self.specs = None
@@ -218,7 +219,7 @@ class Toolchains:
         c = COMPILERS[compiler]
         flags = ["-" + level] + c["flags"]
         if c["kind"] == "clang":
-            cmd = [self.clang, "--target=nuon"] + flags + [
+            cmd = [self.clang, "--target=nuon"] + flags + self.clang_flags + [
                 "-I" + HARNESS, "-c", src, "-o", obj]
             env = dict(os.environ, VMLABS=self.vmlabs)
         elif self.sdk_toolchain == "win32":
@@ -413,6 +414,7 @@ def cmd_run(args):
         "clang": subprocess.run([tc.clang, "--version"], capture_output=True,
                                 text=True).stdout.splitlines()[0],
         "sdk_toolchain": args.sdk_toolchain,
+        "clang_flags": args.clang_flags or "",
         "nuance_cli": args.nuance_cli,
         "compilers": {c: COMPILERS[c]["label"] for c in compilers},
         "levels": levels,
@@ -566,6 +568,8 @@ def main():
     r.add_argument("--save", action="store_true")
     r.add_argument("--sdk-toolchain", choices=["win32", "linux"],
                    default="win32")
+    r.add_argument("--clang-flags",
+                   help="more options for clang, for experiments")
     r.add_argument("--jobs", type=int, default=8)
     r.add_argument("--run-jobs", type=int, default=3)
     r.add_argument("--timeout", type=int, default=600)

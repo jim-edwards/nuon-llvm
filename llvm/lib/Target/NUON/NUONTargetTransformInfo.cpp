@@ -21,6 +21,21 @@ static cl::opt<unsigned> UnrollThreshold(
     cl::desc("Cost below which NUON loops are unrolled completely "
              "(0: the default of the optimisation level)"));
 
+static cl::opt<int> LastCallBonus(
+    "nuon-inline-last-call-bonus", cl::init(-1), cl::Hidden,
+    cl::desc("Inlining bonus for the only call of a static function "
+             "(-1: the default)"));
+
+// Inlining the only call of a static function costs no space, but merging
+// a large function into a loop of its caller raises the register pressure
+// in the loop, and spills on the MPE take two or three instructions each.
+// A small bonus (LLVM's is 15000) still inlines what is small.
+int NUONTTIImpl::getInliningLastCallToStaticBonus() const {
+  if (LastCallBonus >= 0)
+    return LastCallBonus;
+  return 200;
+}
+
 void NUONTTIImpl::getUnrollingPreferences(
     Loop *L, ScalarEvolution &SE, TTI::UnrollingPreferences &UP,
     OptimizationRemarkEmitter *ORE) const {
