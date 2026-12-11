@@ -44,7 +44,8 @@ breakpoint instruction, which halts only that MPE. All-stop: when the
 program stops, its MPEs are halted, and continue runs them again; while
 they have breakpoints, nuondbg stops the program about three times a
 second to see whether one was hit. A step on an MPE's thread runs that
-MPE alone.
+MPE alone, with its own single step: one packet, and a branch's delay
+slots with it (rti too).
 
 Copyright (c) 2026 Jim Edwards. BSD-3-Clause, see LICENSE.
 """
@@ -66,6 +67,7 @@ import nuonlink_ports  # noqa: E402
 
 NREGS = 49
 REG_PC, REG_CC, REG_RZ, REG_SP = 32, 33, 40, 31
+REG_RZI1, REG_RZI2 = 41, 42
 REG_NAMES = (["r%d" % i for i in range(32)] +
              ["pc", "cc", "rc0", "rc1", "rx", "ry", "ru", "rv", "rz", "rzi1", "rzi2",
               "xyctl", "uvctl", "xyrange", "uvrange", "acshift", "svshift"])
@@ -87,11 +89,15 @@ CTRL = 0x20500000
 CTRL_OFFSETS = ([0x300 + 16 * i for i in range(32)] +
                 [0x70, 0x40, 0x1E0, 0x1F0, 0x200, 0x210, 0x250, 0x260, 0x80, 0x90, 0xA0,
                  0x240, 0x290, 0x220, 0x270, 0x2D0, 0x2C0])
-MPECTL, EXCEPSRC, EXCEPCLR, EXCEPHALTEN, PCFETCH = 0x00, 0x10, 0x20, 0x30, 0x50
+MPECTL, EXCEPSRC, EXCEPCLR, EXCEPHALTEN, PCFETCH, PCEXEC = 0x00, 0x10, 0x20, 0x30, 0x50, 0x70
 MPE_GO, MPE_STOP = 0x2, 0x5             # mpectl writes: go; stop and no single step
-# go as _MPERun writes it, with the cycle type: this also empties the
-# pipeline, so the MPE starts at pcfetch. A plain go first runs the two
-# packets already in it, and after a breakpoint that is the breakpoint again.
+MPE_SINGLESTEP = 0x8                    # with go: one packet, then halt
+# mpectl bits 24-27 tell where the pipeline is in a branch's delay slots:
+# 1 or 2 for the first or second slot, plus 8 when the slots are cancelled
+# (a branch with ,nop). Go as _MPERun writes it, 0x09800002, makes the two
+# packets in the pipeline cancelled slots, so the MPE starts at pcfetch; a
+# plain go runs them first, and after a breakpoint that is the breakpoint
+# again.
 MPE_GO_FETCH = 0x09800002
 EXCEP_BREAKPOINT = 0x4
 MPE_ALLOC_USER, MPE_ALLOC_BIOS = 0x1000000, 0x2000000
@@ -396,7 +402,7 @@ class Disassembler:
             if base == "rts" and not dest.startswith("("):
                 target = regs[REG_RZ]
             elif base == "rti":
-                target = regs[REG_PC + 9] if "rzi1" in dest else None   # rzi1 as saved
+                target = regs[REG_RZI2 if "rzi2" in dest else REG_RZI1]
             elif dest.startswith("$"):
                 value = int(dest[1:], 16)
                 target = (pc + value) & 0xFFFFFFFF if base == "bra" else value
@@ -636,12 +642,12 @@ class OtherMpe(Wanted):
         return b"".join(struct.pack(">I", w) for w in words)[addr - first:addr - first + length]
 
     def write_raw(self, addr, data):
-        first, end = addr & ~3, (addr + len(data) + 3) & ~3
-        if first == addr and end == addr + len(data):
-            buf = bytearray(data)
-        else:
-            buf = bytearray(self.read_raw(first, end - first))
-            buf[addr - first:addr - first + len(data)] = data
+        # The BIOS moves an aligned pair of words through a two-word buffer,
+        # so a word is written with the other word of its pair from that
+        # buffer: write whole pairs, the even word first.
+        first, end = addr & ~7, (addr + len(data) + 7) & ~7
+        buf = bytearray(self.read_raw(first, end - first))
+        buf[addr - first:addr - first + len(data)] = data
         self.stub.mpe_write(self.n, first, list(struct.unpack(">%dI" % (len(buf) // 4), bytes(buf))))
 
     def read(self, addr, length):
@@ -720,31 +726,49 @@ class OtherMpe(Wanted):
         self.hit = False
         self.started = True
 
-    def step(self, timeout=2.0):
+    def single(self, value, timeout=1.0):
+        """One single step; False if the packet did not finish (it waits on
+        something), and the MPE is halted then."""
+        self.set_ctrl(EXCEPCLR, 0xFFFFFFFF)
+        self.set_ctrl(MPECTL, value | MPE_SINGLESTEP)
+        end = time.time() + timeout
+        while self.running():
+            if time.time() > end:
+                self.halt()
+                return False
+        return True
+
+    def through_slots(self):
+        """Single steps until the pipeline is out of a branch's delay slots."""
+        for _ in range(2):
+            if not self.ctrl(MPECTL) >> 24 & 3:
+                return True
+            if not self.single(MPE_GO):
+                return False
+        return True
+
+    def step(self):
         """Runs one packet (a branch with its delay slots) on this MPE
-        alone; False if it did not stop where it could go."""
+        alone, with its single step, which keeps the packets in the
+        pipeline: a stop in a branch's delay slots goes on to the branch's
+        target, and rti goes where it returns. False if it did not
+        finish."""
         pc = self.regs[REG_PC]
-        targets = self.disasm.next_pcs(self.read, pc, self.regs)
         here = self.breakpoints.get(pc)
         if here is not None:
-            self.write_raw(pc, here)
-        temp = [a for a in targets if a not in self.breakpoints and a != pc]
-        for a in temp:
-            self.insert(a)
-        self.pc_set = True      # the next packet may be in the pipeline already
-        self.go()
-        end = time.time() + timeout
-        while self.running() and time.time() < end:
-            pass
-        stopped = not self.running()
-        if not stopped:
-            self.halt()
+            self.write_raw(pc, here)        # the real packet runs
+        if self.pc_set or self.excep & EXCEP_BREAKPOINT or here is not None:
+            # empty the pipeline and fill it from pc: two cancelled slots
+            self.set_ctrl(PCFETCH, pc)
+            ok = self.single(MPE_GO_FETCH) and self.through_slots()
+        else:
+            ok = True
+        ok = ok and self.single(MPE_GO) and self.through_slots()
+        self.pc_set = False
         self.refresh()
-        for a in temp:
-            self.remove(a)
         if here is not None:
             self.write_raw(pc, self.patch(len(here)))
-        return stopped
+        return ok
 
 
 def hex32(v):
@@ -772,6 +796,7 @@ class RspServer:
         self.at_breakpoint = False
         self.thread = MAIN_TID      # for registers and local memory (Hg)
         self.event = (MAIN_TID, None)   # the thread that stopped, and its signal
+        self.detached = False       # the program runs: stop it for the next debugger
 
     def serve(self):
         self.stopped()
@@ -782,6 +807,8 @@ class RspServer:
             self.buf = b""
             self.no_ack = False
             print("nuondbg: debugger connected", file=sys.stderr)
+            if self.detached:
+                self.break_in()
             self.clear_breakpoints()
             try:
                 if not self.session():
@@ -815,6 +842,16 @@ class RspServer:
     def send_packet(self, body):
         data = body.encode("latin-1")
         self.conn.sendall(b"$" + data + b"#%02x" % checksum(data))
+
+    def break_in(self):
+        t = self.target
+        t.stub.interrupt()
+        if not t.wait(5.0):
+            raise SystemExit("nuondbg: the program did not stop")
+        if t.signal == 5:
+            t.signal = 2
+        self.detached = False
+        self.stopped()
 
     def clear_breakpoints(self):
         """Removes every breakpoint: at detach, and when a debugger connects
@@ -1011,6 +1048,7 @@ class RspServer:
                 if other.resume:
                     other.go()
             t.resume()
+            self.detached = True
             return "OK"
         if p == "k" or p.startswith("vKill"):
             return False

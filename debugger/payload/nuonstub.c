@@ -42,7 +42,9 @@
  *   L             -> T, then after c: R     run into a loop trap in the stub (a test)
  *   O n 0 addr k  -> O words               read k words (k <= 128) of MPE n (0-2): its local
  *                                          memory or control registers (0x20xxxxxx)
- *   O n 1 addr w..-> O                     write words there (E for an MPE the BIOS owns)
+ *   O n 1 addr w..-> O                     write words there (E for an MPE the BIOS owns);
+ *                                          the BIOS moves aligned pairs of words, so in
+ *                                          local memory write whole pairs, even word first
  *   U             -> U words               _MPEStatus of MPEs 0-3
  *
  * Registers, as 32-bit words: r0-r31, pc, cc, rc0, rc1, rx, ry, ru, rv,

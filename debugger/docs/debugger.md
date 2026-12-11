@@ -165,17 +165,25 @@ controller port, and the HAL link to the PC with it.
   branch: the program stops there, before its slots.
 - **MPEs 0-2** (nuonstub 18). MPE3 reaches another MPE through its window
   on the main bus, `0x20000000 + (n << 23)`: the BIOS's own
-  `_MPEReadRegister` and `_MPEWriteRegister` are a one-word DMA from or to
-  that address, so the stub's `O` command uses them for both local memory
-  and control registers (r0-r31 at `0x20500300 + 16 * k`, `pcexec` at
-  `0x20500070`, `mpectl` at `0x20500000`). The BIOS stops an MPE by
+  `_MPEReadRegister` and `_MPEWriteRegister` are a DMA of the aligned
+  pair of words around that address, through a two-word buffer, so the
+  stub's `O` command uses them for both local memory and control
+  registers (r0-r31 at `0x20500300 + 16 * k`, `pcexec` at `0x20500070`,
+  `mpectl` at `0x20500000`). The BIOS stops an MPE by
   writing 5 to `mpectl`, and starts one by writing the pc to `pcfetch`,
   then `0x09800002` to `mpectl` (go, with the cycle type). Threads,
   breakpoints and stepping on them are in `nuondbg.py`'s header. MPE0
   belongs to the BIOS on the N501 (running); MPE1 and MPE2 sit halted in
   the mini-BIOS until a program allocates them. Breakpoints there are the
   `breakpoint` instruction, which halts that MPE alone; see the hardware
-  facts below for how it runs again.
+  facts below for how it runs again. A step there is the MPE's own single
+  step (`mpectl` 0x0a), repeated while `mpectl` says the pipeline is in a
+  branch's delay slots, so a branch steps with its slots and `rti` goes
+  where it returns.
+- **`rti` on MPE3.** Stepping follows `rti (rzi2)` to `rzi2`. Code that
+  ends with `rti (rzi1)` is a level-1 interrupt handler, and the stub
+  finds its stops at a level-1 interrupt, which cannot come while one
+  runs.
 - **Breakpoints next to each other on MPE3.** The loop trap is 4 bytes, so
   on a 2-byte packet it covers the start of the next packet. A breakpoint
   there is refused (LLDB warns that it could not set it); removing the two
@@ -224,9 +232,23 @@ controller port, and the HAL link to the PC with it.
   Writing `0x09800002`, as `_MPERun` does, empties the pipeline and
   starts at `pcfetch`: measured with a run of `add` packets that each set
   their own bit on MPE1.
+- **`mpectl` bits 24-27 say where the pipeline is in a branch's delay
+  slots**, read while the MPE is halted: 1 and 2 for the first and second
+  slot, plus 8 when the slots are cancelled (a branch with `,nop`, `rti`
+  included: its two slots still pass, doing nothing). So `_MPERun`'s
+  `0x09800002` (bit 23 lets the write in) turns the two packets in the
+  pipeline into cancelled slots. Single step (`mpectl` 0x0a) runs one
+  packet, or one slot, and keeps the pipeline; after `0x0980000a` the
+  first two single steps only pass the cancelled slots.
+- **`_MPEReadRegister` and `_MPEWriteRegister` move an aligned pair of
+  words** through a two-word buffer at `0x20100c80`: a one-word write puts
+  the buffer's other word (left from the last read or write) next to it.
+  Harmless for control registers, 16 bytes apart; in local memory it put
+  an `rti` into the middle of a test loop. Writing whole pairs, even word
+  first, after reading them, is exact.
 - **`breakpoint` on MPEs 0-2** (with its `excephalten` bit 2 set) halts
-  with `pcexec` on the breakpoint, `excepsrc` 4, and the cycle type in
-  `mpectl` cleared. Go (2) then only halts again at once, even with the
+  with `pcexec` on the breakpoint, `excepsrc` 4, and `mpectl` bits 24-27
+  at 0. Go (2) then only halts again at once, even with the
   code restored and every pc register written; `0x09800002` with `pcfetch`
   at the breakpoint runs the restored packet. Without writing `pcfetch`,
   it starts wherever `pcfetch` was (two packets on), which once sent MPE1
@@ -247,12 +269,12 @@ controller port, and the HAL link to the PC with it.
 - **Break-in in BIOS code.** A program that spends a long time inside one
   BIOS call is stopped only when it returns to its own code.
 - **Code in local memory.** Break-in stops only programs in main memory.
-- Stepping through `rti`.
 - **Breakpoint hits on MPEs 0-2 are found by polling**, which stops MPE3
   for a moment three times a second while there are such breakpoints.
-- **Stepping an MPE 0-2 that was stopped from outside in a branch's delay
-  slots** restarts it at the slot and loses the branch (a step empties the
-  pipeline so that its temporary breakpoint is fetched). Continue is fine.
+- **Breakpoints in level-1 interrupt handlers on MPE3** (code ending in
+  `rti (rzi1)`, and probably the program's callbacks that the BIOS runs
+  from its interrupt): the stub cannot stop there, and the trap, a branch
+  to itself, would spin with interrupts held off. Untested; avoid them.
 - Programs loaded from COFF (SDK) files: relink their objects with clang
   `-Wl,--elf` for now.
 
