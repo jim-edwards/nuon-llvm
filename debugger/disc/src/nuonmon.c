@@ -69,6 +69,9 @@ static int pc_waiting(void)
     return 0;
 }
 
+/* The buttons held on any controller. The two unused bits are not
+   buttons: a controller can keep one set (the adapter's gamepad sends
+   0x0080), and the monitor would never see the buttons up. */
 static unsigned buttons(void)
 {
     unsigned b = 0;
@@ -77,7 +80,7 @@ static unsigned buttons(void)
     if (!_Controller)
         return 0;
     for (s = 1; s <= 4; s++)
-        b |= _Controller[s].buttons;
+        b |= _Controller[s].buttons & ~(CTRLR_UNUSED_1 | CTRLR_UNUSED_2);
     return b;
 }
 
