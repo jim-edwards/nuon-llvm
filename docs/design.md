@@ -20,8 +20,7 @@ facts about the hardware and the VM Labs tools they rest on.
 4. Build on LLVM, so that later phases (a linker, a C compiler, debug
    information) extend the same target instead of starting again.
 
-Not yet done: packing instructions into packets and filling delay slots in
-compiled code, the GCC 2.95 C++ ABI, open C and media libraries, and llama's
+Not yet done: the GCC 2.95 C++ ABI, open C and media libraries, and llama's
 optimizer (`-O`).
 
 ## Repository layout and LLVM version
@@ -412,8 +411,14 @@ The prologue loads the return address (`rz`) into `r29`, saves the vector
 the vectors of callee-saved registers the function uses and drops `r31` by
 the frame size. The epilogue restores `r31` from the frame pointer. `mgcc` gives
 every function a frame; clang leaves it out of a function that calls nothing
-and needs no stack space. Local variables and spill slots are
-addressed from the frame pointer.
+and needs no stack space. Local variables and spill slots are addressed from
+the stack pointer, which stays put after the prologue (from the frame
+pointer in a function that allocates on the stack). The spill slots are laid
+out last, nearest the stack pointer, the most used nearest, so that their
+offsets fit the short immediates; a reload computes the address in the
+register it loads, with one ALU instruction (none at offset 0) when the
+flags are dead there and with `mv_s` and the multiplier's `addm` when they
+are not.
 
 Functions that may be unwound through (C++ without `noexcept`, or with
 `-funwind-tables`) describe their prologue in call frame information. The
@@ -425,31 +430,76 @@ those. A function that makes no calls keeps its return address in `rz`. Only
 the prologue is described: exceptions are thrown by calls, so unwinding
 starts at a call, never inside an epilogue.
 
-### Pipeline hazards
+### Packets, hazards and delay slots
 
 The MPE does not interlock, so the compiler keeps the pipeline rules the VM
 Labs documentation sets out:
 
 - The result of a load, or of a multiply other than `addm`, `subm` and
-  `buttm`, is not available in the next packet. A `nop` goes between them and
-  a following instruction that reads or writes the register.
+  `buttm`, is not available in the next packet, and nothing else may write
+  that register there.
 - No MEM unit move (`mv_s`, `mv_v`, `mirror`) may follow a load, and no
   `addm`, `subm` or `buttm` may follow a multiply, because the register write
   port is busy.
-- Branches, calls and returns use the forms whose delay slots are not
-  executed (`bra ...,nop`, `jsr ...,nop`, `rts nop`).
+- A branch tests the flags of the packets before it; an ALU result is
+  available to the next packet.
+- At most one instruction per unit, 16 bytes and one extension prefix per
+  packet, and one user of the shared register port (`jmp`/`jsr` through a
+  register, `addr`/`mvr` from a register, `and`/`or`/`eor`/`ftst` shifted or
+  rotated by a register, `mul` shifted by a register).
 
-A late pass (`NUONHazards.cpp`) adds the `nop`s. Each instruction is its own
-packet, which keeps these rules simple. Packing up to five instructions into
-one packet and filling delay slots are the next performance work.
+`NUONPacketizer.cpp` schedules each basic block after register allocation
+into such packets (a list scheduler by critical path) and bundles them; the
+AsmPrinter writes a bundle as one packet. Every ALU instruction sets the
+flags, but few of those values are read: only a compare and the
+instructions that read its flags order the ALU instructions, and an
+instruction whose flags are dead may go anywhere except between a compare
+and its reader. Loads and stores keep their side of every change to `r31`,
+because memory below the stack pointer is not safe from an interrupt
+handler. At `-O0` no instruction moves ahead of an earlier source line, so
+breakpoints and line tables stay where a debugger expects them.
+
+Branches, calls and returns have two delay slots: the two packets after
+them run before control moves; the `nop` forms leave those two cycles
+empty instead. A block's branch (or a call) goes as early as its inputs
+allow, so that the packets after it fill its slots, and keeps the nop form
+when the slots would mostly stay empty (a conditional branch takes the delay
+form with one filled slot only when it is usually taken). Since each ALU
+instruction sets the flags, the compare a branch tests waits until the ALU
+work left fits the branch's packet and its two slots. The branch back to the
+top of an innermost loop takes copies of the loop's first packets in slots
+that would go empty and branches past them; for a conditional branch only
+packets harmless on the way out of the loop qualify.
+
+The packet a block runs last (its last slot, or its last packet), and the
+slots of a call, hold no load or two-cycle multiply, so a successor never
+needs to look back. A register move may go out as the MEM unit's `mv_s` or
+the ALU's `copy`, whichever unit is free.
+
+`NUONShrink.cpp` turns three-operand ALU instructions whose destination is a
+source into the 16-bit (or 48-bit) two-operand forms, and 48-bit immediates
+that fit ten bits into the 32-bit forms; register allocation hints favour
+those shapes. It also drops `cmp #0` after the ALU instruction that computed
+the register, moving that instruction down to the compare when needed, when
+only zero and sign are tested.
+
+A scheduling model (in order, five units, loads and multiplies a packet
+late) lets the machine scheduler separate loads and multiplies from their
+uses before registers are assigned.
 
 ### Memory access
 
 Byte and 16-bit loads use `ld_b` and `ld_w`, which put the value in the
-high bits of the register; a shift moves it down. There is no narrow store to ordinary memory, so a byte
+high bits of the register and zero the rest; a shift moves it down, and the
+combiner knows the low bits are zero, so a loaded byte shifted back up costs
+nothing. Only a bare register addresses memory: no offsets, which the
+optimizers are told. There is no narrow store to ordinary memory, so a byte
 or 16-bit store reads the word that holds it, merges the new value in with a
-mask rotated into place by the address, and writes the word back. That is
-what `mgcc` does too. It is not atomic, which matters for memory another
+mask, and writes the word back. When the place of the byte in its word is
+known (from the alignment, the address's known bits, a constant offset from
+a global or from a pointer whose words another access shows), the masks are
+constants; otherwise they are rotated into place by eight times the address,
+in `and Si,<>Sj,Sk` and `or Si,<>Sj,Sk` as `mgcc` does. It is not atomic, which matters for memory another
 processor writes at the same time. A 16-bit store that may cross a word
 boundary, such as part of an unaligned word that the compiler copies in
 pieces, is done as two byte stores.
@@ -460,6 +510,48 @@ Compiled code runs from the instruction cache, so packets are placed as
 llama `-c` places them: none crosses a 32-byte cache line, and code sections
 are aligned to 32 bytes. The driver turns this on for the compiler and the
 assembler (`-mllvm -nuon-cache=32`).
+
+`-mlocal` is for code that runs from an MPE's local instruction memory (the
+4 KB of MPEs 1 to 3, or MPE 0's 8 KB): there are no lines to keep packets
+off, only the rule that a packet spans at most two aligned 64-bit blocks,
+and calls to functions of the same file take the 32-bit `jsr` form, which
+reaches local memory (a function defined elsewhere may be anywhere). The
+padding the cache lines need is about six per cent of the code; `-Os
+-mlocal` code is about nine per cent smaller than `-Os`.
+
+### Optimisation
+
+Beyond the packets:
+
+- **Loops counted in `rc0`.** Innermost loops with a known trip count of at
+  most 65535, no calls and no count that takes a division are counted by
+  the hardware (LLVM's hardware loop pass; the cost model chooses): the
+  count goes into `rc0` before the loop, `dec rc0` goes in the RCU slot of
+  any packet of the loop, and the branch tests `c0ne`, which leaves the ALU
+  and its flags to the loop's own work. A call that instruction selection
+  still puts in such a loop gets `rc0` saved around it. (`rc0` is 16 bits in
+  the control register description and in Nuance; the architecture
+  overview says 12. The next hardware test disc should settle it;
+  `-nuon-hardware-loop-max` lowers the limit.)
+- **Jump tables** for dense switches.
+- **Multiplication.** `mul Si,Sk,>>#32,Sk` gives the high word of a signed
+  product; the unsigned one adds sign corrections, so division by a
+  constant and 64-bit multiplication need no calls. Constants up to 31 are
+  immediates.
+- **Clamps and selects.** A clamp to a signed n-bit range is `sat #n`, `abs`
+  is `abs Sk`, and selects on the same compare share one branch. A select
+  costs four instructions in the cost model, since there is no conditional
+  move, so the optimizers keep an `if`'s branch instead of a branch for each
+  value it sets.
+- **Size against the 4 KB instruction cache.** Loops are unrolled only a
+  little, and not at all when they call out (floating point and division by
+  a variable are calls); the inliner's bonus for the last call of a static
+  function is small (200, not 15000), since merging a large function into a
+  loop raises the register pressure there; constants are rematerialized
+  rather than kept in callee-saved registers, which cost a saved group.
+
+`perf/` measures all this against the SDK's compiler and keeps the results;
+the wiki's Performance page shows them.
 
 ### Startup and static constructors
 
@@ -494,10 +586,7 @@ The NUON toolchain in clang's driver:
 
 ### Not done yet
 
-- Instruction packing, delay slot filling, and the 16-bit encodings of
-  instructions in compiled code. Code is correct but larger and slower than
-  `mgcc`'s.
-- Jump tables, `__builtin_frame_address` and `__builtin_return_address`.
+- `__builtin_frame_address` and `__builtin_return_address`.
 - Debug information for variables kept in frame slots is approximate.
 
 ## C++
@@ -930,9 +1019,10 @@ relocations and symbols, and linked programs whose expected contents came from
 
 ## Roadmap
 
-1. **Compiler performance:** packing instructions into packets, filling
-   delay slots and using the short encodings. Code for the MPEs' small local
-   memories.
+1. **Compiler performance:** done for code that runs from the cache (see
+   "Optimisation" above and the wiki's Performance page). Left: local data
+   memory for code built with `-mlocal` (absolute loads and stores, a stack
+   in local memory), and llama's assembly optimizer (`-O`).
 2. **Libraries and headers:** clean-room replacements for the SDK's C
    library, BIOS interface and media libraries.
 3. **The GCC 2.95 C++ ABI**, if programs need to use the SDK's C++

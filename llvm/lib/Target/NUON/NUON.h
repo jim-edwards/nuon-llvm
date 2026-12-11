@@ -20,6 +20,12 @@ FunctionPass *createNUONShrinkPass();
 FunctionPass *createNUONLoopCounterPass();
 
 void initializeNUONAsmPrinterPass(PassRegistry &);
+
+namespace NUON {
+// Whether compiled code runs from local memory (-mlocal) rather than the
+// instruction cache.
+bool isLocalCode();
+} // namespace NUON
 void initializeNUONDAGToDAGISelLegacyPass(PassRegistry &);
 void initializeNUONPacketizerPass(PassRegistry &);
 void initializeNUONShrinkPass(PassRegistry &);

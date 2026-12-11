@@ -28,6 +28,7 @@
 #include "llvm/MC/MCStreamer.h"
 #include "llvm/MC/MCSymbol.h"
 #include "llvm/MC/TargetRegistry.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Compiler.h"
 #include "llvm/Support/ErrorHandling.h"
 
@@ -37,6 +38,14 @@ using namespace llvm;
 
 // The instruction cache line, as llama -c assumes.
 static constexpr unsigned CacheLine = 32;
+
+// Code that runs from an MPE's local instruction memory (-mlocal) has no
+// cache lines to keep packets off, so it needs no padding for them.
+static cl::opt<bool> LocalCode(
+    "nuon-local-code", cl::init(false), cl::Hidden,
+    cl::desc("NUON code runs from local memory: no cache line placement"));
+
+bool llvm::NUON::isLocalCode() { return LocalCode; }
 
 namespace {
 class NUONAsmPrinter : public AsmPrinter {
@@ -66,7 +75,7 @@ private:
 
 void NUONAsmPrinter::emitStartOfAsmFile(Module &M) {
   // Assembly output is assembled again in cache mode.
-  if (OutStreamer->hasRawTextSupport())
+  if (OutStreamer->hasRawTextSupport() && !LocalCode)
     OutStreamer->emitRawText("\t.cache");
 }
 
@@ -238,9 +247,10 @@ void NUONAsmPrinter::emitInstruction(const MachineInstr *MI) {
   std::string Err = NUON::finalizePacket(Packet, *TM.getMCInstrInfo());
   if (!Err.empty())
     report_fatal_error(Twine("bad NUON packet: ") + Err);
-  Packet.setFlags(CacheLine);
+  // Packets span at most two aligned 64-bit blocks wherever the code runs.
+  Packet.setFlags(LocalCode ? 0 : CacheLine);
   if (MCSection *Sec = OutStreamer->getCurrentSectionOnly())
-    Sec->ensureMinAlignment(Align(CacheLine));
+    Sec->ensureMinAlignment(Align(LocalCode ? 8 : CacheLine));
   // The streamer only sees the packet's own operands.
   for (unsigned I = 0, E = NUON::getNumPacketInsts(Packet); I != E; ++I)
     for (const MCOperand &Op : NUON::getPacketInst(Packet, I))

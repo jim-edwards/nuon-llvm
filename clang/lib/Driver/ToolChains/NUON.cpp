@@ -114,8 +114,14 @@ void NUONToolChain::addClangTargetOptions(const ArgList &DriverArgs,
   CC1Args.push_back("-nostdsysteminc");
   // Compiled code runs from the instruction cache: packets in inline assembly
   // keep off cache line boundaries as the compiler's own do (llama -c).
+  // With -mlocal it runs from an MPE's local memory, which has no lines.
+  bool Local = DriverArgs.hasArg(options::OPT_mlocal);
   CC1Args.push_back("-mllvm");
-  CC1Args.push_back("-nuon-cache=32");
+  CC1Args.push_back(Local ? "-nuon-cache=0" : "-nuon-cache=32");
+  if (Local) {
+    CC1Args.push_back("-mllvm");
+    CC1Args.push_back("-nuon-local-code");
+  }
   // The VM Labs compiler's options that only matter to it or to linking.
   for (auto Opt : {options::OPT_mreopt, options::OPT_mreopt_more,
                    options::OPT_mrom, options::OPT_mpe0, options::OPT_mpe1,
@@ -135,9 +141,10 @@ void NUONToolChain::addClangTargetOptions(const ArgList &DriverArgs,
 void NUONToolChain::addClangCC1ASTargetOptions(const ArgList &Args,
                                                ArgStringList &CC1ASArgs) const {
   // Assembly through the compiler driver is in cache mode, as mgcc runs
-  // llama -c.
+  // llama -c, unless it runs from local memory (-mlocal).
   CC1ASArgs.push_back("-mllvm");
-  CC1ASArgs.push_back("-nuon-cache=32");
+  CC1ASArgs.push_back(Args.hasArg(options::OPT_mlocal) ? "-nuon-cache=0"
+                                                       : "-nuon-cache=32");
 }
 
 Tool *NUONToolChain::buildLinker() const { return new nuon::Linker(*this); }
@@ -157,7 +164,7 @@ void nuon::Linker::ConstructJob(Compilation &C, const JobAction &JA,
 
   for (auto Opt : {options::OPT_mreopt, options::OPT_mreopt_more,
                    options::OPT_mrom, options::OPT_mpe1, options::OPT_mpe2,
-                   options::OPT_mpe3})
+                   options::OPT_mpe3, options::OPT_mlocal})
     Args.ClaimAllArgs(Opt);
   // The program layout the VM Labs compiler asks its linker for. -mbl links
   // with the boot loader's startup code and BIOS library; -mpe0 places the

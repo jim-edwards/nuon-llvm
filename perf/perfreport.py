@@ -132,14 +132,15 @@ def ratios(data, base="sdk", other="clang"):
         for t in tests:
             a, b = idx.get((t, base, level)), idx.get((t, other, level))
             if a and b:
-                row[t] = (a["warm"]["cycles"] / b["warm"]["cycles"],
+                row[t] = ((a["warm"]["cycles"] / b["warm"]["cycles"])
+                          if "warm" in b else None,
                           a["size"]["code"] / b["size"]["code"])
         out[level] = row
     return out
 
 
-def summary(data):
-    r = ratios(data)
+def summary(data, other="clang"):
+    r = ratios(data, other=other)
     return {l: (geomean([v[0] for v in r[l].values()]),
                 geomean([v[1] for v in r[l].values()])) for l in r}
 
@@ -148,8 +149,14 @@ def summary(data):
 # Charts
 # ---------------------------------------------------------------------------
 
-def chart_levels(summ):
-    """Speed and code size over the SDK's, per level: bars from 1x."""
+def chart_levels(summ, local=None):
+    """Speed and code size over the SDK's, per level: bars from 1x, and
+    the size of -mlocal code when there is one."""
+    names = ["speed", "code size"]
+    if local:
+        summ = {l: summ[l] + ((local[l][1] if l in local else None),)
+                for l in summ}
+        names.append("code size, -mlocal")
     w, h = 720, 340
     left, right, top, bottom = 70, 24, 70, 50
     vals = [v for l in LEVELS if l in summ for v in summ[l] if v]
@@ -163,11 +170,12 @@ def chart_levels(summ):
                  "code is faster (warm cycles) or smaller (code bytes)",
                  "ink2", 12)]
     # Legend.
-    lx = w - 250
-    for i, name in enumerate(["speed", "code size"]):
+    lx = w - 24 - sum(40 + 7 * len(n) for n in names)
+    for i, name in enumerate(names):
         body.append('<rect class="f-s%d" x="%d" y="22" width="12" height="12" '
-                    'rx="2"/>' % (i + 1, lx + i * 110))
-        body.append(text(lx + i * 110 + 18, 32, name, "ink2", 12))
+                    'rx="2"/>' % (i + 1, lx))
+        body.append(text(lx + 18, 32, name, "ink2", 12))
+        lx += 40 + 7 * len(name)
     # Grid and axis.
     v = math.ceil(lo * 10) / 10
     while v <= hi + 1e-9:
@@ -182,10 +190,11 @@ def chart_levels(summ):
         if level not in summ:
             continue
         cx = left + band * (i + 0.5)
+        n = len(summ[level])
         for j, value in enumerate(summ[level]):
             if not value:
                 continue
-            x0 = cx + (j - 1) * (bw + 2)
+            x0 = cx + (j - n / 2) * (bw + 2)
             body.append('<path class="f-s%d" d="%s"/>' % (
                 j + 1, bar_path(x0, y(1), x0 + bw, y(value), False)))
             ty = y(value) - 6 if value >= 1 else y(value) + 14
@@ -308,6 +317,8 @@ def chart_history(history, which, title):
 
 
 def chart_cycles(data, levels=("O2", "Os")):
+    data = dict(data, results=[r for r in data["results"]
+                               if r["compiler"] in ("sdk", "clang")])
     """Where the warm runs' cycles go, summed over the tests: packets
     issued, dead cycles of taken nop-form branches, cache misses."""
     idx = index(data)
@@ -430,7 +441,9 @@ def main(args):
     def write(name, content):
         with open(os.path.join(img, name), "w") as f:
             f.write(content)
-    write("levels.svg", chart_levels(summ))
+    local = (summary(data, "clang-local")
+             if "clang-local" in meta["compilers"] else None)
+    write("levels.svg", chart_levels(summ, local))
     write("speed.svg", chart_heat(r, 0, "Speed, test by test"))
     write("size.svg", chart_heat(r, 1, "Code size, test by test"))
     cyc, rows, parts = chart_cycles(data)
@@ -469,6 +482,21 @@ def main(args):
       "or smaller (the SDK's code bytes over clang's). Each figure is the "
       "geometric mean over the tests that both compilers build and run "
       "correctly at that level.\n")
+    if local:
+        a("### Code for local memory\n")
+        a("Code that runs from an MPE's local instruction memory (MPEs 1 and "
+          "2, which have no cache, or overlays on MPEs 0 and 3) needs no "
+          "padding to keep packets off cache lines: `clang -mlocal` leaves "
+          "it out, and calls within a file take the short `jsr`. The SDK's "
+          "compiler always places code for the cache. Its size over clang's "
+          "with `-mlocal`, by level (the same tests, built and checked the "
+          "same way):\n")
+        a("| Level | Code size over the SDK, `-mlocal` |")
+        a("| --- | --- |")
+        for level in LEVELS:
+            if level in local and local[level][1]:
+                a("| -%s | %.2f× |" % (level, local[level][1]))
+        a("")
 
     a("## How it is measured\n")
     a("![How a test is measured](images/perf/measure.svg)\n")

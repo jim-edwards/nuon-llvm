@@ -31,6 +31,8 @@ The compilers:
   sdk-plain   mgcc without -mreopt
   sdk-reopt2  mgcc with -mreopt -mreopt-more (llama -O2)
   clang       nuon-llvm's clang
+  clang-local clang -mlocal, for code that runs from an MPE's local memory
+              (no cache line placement): its size counts, not its speed
 
 The SDK tools are those of SDK release 2 (cc1 of 13 August 2001, llama of
 20 September 2001), the last that VM Labs published; they are Windows
@@ -65,6 +67,10 @@ COMPILERS = {
     "sdk-reopt2": {"kind": "sdk", "flags": ["-mreopt", "-mreopt-more"],
                    "label": "SDK mgcc -mreopt-more"},
     "clang": {"kind": "clang", "flags": [], "label": "nuon-llvm clang"},
+    # Code for an MPE's local memory: compared for size only, since the
+    # tests run from the cache.
+    "clang-local": {"kind": "clang", "flags": ["-mlocal"],
+                    "label": "nuon-llvm clang -mlocal", "size_only": True},
 }
 LEVELS = ["O0", "O1", "O2", "O3", "Os"]
 
@@ -285,6 +291,8 @@ def build_one(tc, out_dir, test, compiler, level, source=None):
         if err:
             return None, None, err
         objs.append(obj)
+    if COMPILERS[compiler].get("size_only"):
+        return None, object_size(objs[-1]), None
     cof = os.path.join(d, test + ".cof")
     err = tc.link(compiler, objs, cof)
     if err:
@@ -386,6 +394,10 @@ def cmd_run(args):
             r["error"] = err
             return r
         r["size"] = size
+        if COMPILERS[j[1]].get("size_only"):
+            # Code for local memory cannot run where the tests link.
+            r["size_only"] = True
+            return r
         r.update(run_one(args, cof))
         return r
 
@@ -397,6 +409,9 @@ def cmd_run(args):
     by_key = {(r["test"], r["compiler"], r["level"]): r for r in rows}
     for r in rows:
         if "error" in r:
+            continue
+        if r.get("size_only"):
+            r["ok"] = True
             continue
         exp = expected_of(r["test"])
         if exp == "sdk":
@@ -480,7 +495,7 @@ def print_summary(data, base="sdk", other="clang"):
     comps = data["meta"]["compilers"]
     if base not in comps or other not in comps:
         for r in data["results"]:
-            if "error" in r:
+            if "error" in r or r.get("size_only"):
                 continue
             print("%-12s %-10s -%-3s %9d cycles %6d bytes %s" % (
                 r["test"], r["compiler"], r["level"], r["warm"]["cycles"],

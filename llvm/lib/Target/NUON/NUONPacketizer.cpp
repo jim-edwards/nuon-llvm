@@ -689,9 +689,17 @@ MachineInstr *NUONPacketizer::buildBranch(MachineInstr &MI, bool Delay) {
             .add(Always);
     break;
   case NUON::CALL:
-    B = BuildMI(MF, DL, TII->get(Delay ? NUON::JSR_cc64 : NUON::JSRN_cc64))
-            .add(Always)
-            .add(MI.getOperand(0));
+    // In local memory a call to a function of this file reaches with the
+    // 32-bit form; one defined elsewhere may be anywhere.
+    if (NUON::isLocalCode() && MI.getOperand(0).isGlobal() &&
+        !MI.getOperand(0).getGlobal()->isDeclaration())
+      B = BuildMI(MF, DL, TII->get(Delay ? NUON::JSR_cc32 : NUON::JSRN_cc32))
+              .add(Always)
+              .add(MI.getOperand(0));
+    else
+      B = BuildMI(MF, DL, TII->get(Delay ? NUON::JSR_cc64 : NUON::JSRN_cc64))
+              .add(Always)
+              .add(MI.getOperand(0));
     break;
   case NUON::CALLR:
     B = BuildMI(MF, DL, TII->get(Delay ? NUON::JSRI_cc32 : NUON::JSRIN_cc32))
