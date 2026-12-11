@@ -187,19 +187,41 @@ bool NUONShrink::dropCompare(MachineInstr &MI) {
   Register R = MI.getOperand(1).getReg();
   MachineBasicBlock &MBB = *MI.getParent();
 
-  // The instruction that set the flags last must have computed R, and no
-  // instruction in between may change R.
+  // The instruction that computed R. When instructions in between set the
+  // flags, it moves down to the compare: none of them may read the flags or
+  // R, or change what it reads.
   MachineInstr *Def = nullptr;
+  SmallVector<MachineInstr *, 8> Between;
   for (MachineBasicBlock::iterator I = MI.getIterator(); I != MBB.begin();) {
     --I;
     if (I->isDebugInstr())
       continue;
-    if (writesFlags(*I)) {
+    if (I->isCall() || I->isInlineAsm() || readsFlags(*I))
+      return false;
+    if (I->modifiesRegister(R, nullptr)) {
       Def = &*I;
       break;
     }
-    if (I->modifiesRegister(R, nullptr) || I->isCall())
+    Between.push_back(&*I);
+  }
+  if (Def && !Between.empty()) {
+    if (!writesFlags(*Def) || Def->mayLoadOrStore() ||
+        Def->hasUnmodeledSideEffects())
       return false;
+    bool AnyFlags = false;
+    for (MachineInstr *B : Between) {
+      AnyFlags |= writesFlags(*B);
+      if (B->readsRegister(R, nullptr))
+        return false;
+      for (const MachineOperand &MO : Def->operands())
+        if (MO.isReg() && MO.isUse() && MO.getReg() &&
+            B->modifiesRegister(MO.getReg(), &TII->getRegisterInfo()))
+          return false;
+    }
+    if (AnyFlags) {
+      // Checked below as if it stood there.
+      MBB.splice(MI.getIterator(), &MBB, Def->getIterator());
+    }
   }
   if (!Def || Def->isCall() || Def->isInlineAsm() ||
       NUON::getUnit(Def->getDesc()) != NUON::UnitALU)

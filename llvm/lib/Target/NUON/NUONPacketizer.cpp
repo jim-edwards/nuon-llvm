@@ -49,8 +49,10 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/AliasAnalysis.h"
+#include "llvm/CodeGen/LivePhysRegs.h"
 #include "llvm/CodeGen/MachineBranchProbabilityInfo.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
+#include "llvm/CodeGen/MachineLoopInfo.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineInstrBundle.h"
 #include "llvm/CodeGen/TargetInstrInfo.h"
@@ -209,6 +211,7 @@ public:
     AU.setPreservesCFG();
     AU.addRequired<AAResultsWrapperPass>();
     AU.addRequired<MachineBranchProbabilityInfoWrapperPass>();
+    AU.addRequired<MachineLoopInfoWrapperPass>();
     MachineFunctionPass::getAnalysisUsage(AU);
   }
   bool runOnMachineFunction(MachineFunction &MF) override;
@@ -218,6 +221,7 @@ private:
   const TargetRegisterInfo *TRI = nullptr;
   AAResults *AA = nullptr;
   const MachineBranchProbabilityInfo *MBPI = nullptr;
+  MachineLoopInfo *MLI = nullptr;
   bool OptSize = false;
   bool Pack = true;
   bool KeepLines = false; // -O0: no instruction before an earlier line's
@@ -263,6 +267,8 @@ private:
                  int Start, bool StrictCC,
                  const MachineInstr *Ender = nullptr);
   MachineInstr *buildBranch(MachineInstr &MI, bool Delay);
+  void fillFromTargets(MachineFunction &MF);
+  bool slotSafe(MachineInstr &Packet, MachineBasicBlock *Fall, bool Cond);
   void notePacketLatencies(int Cycle, const Node &N);
 };
 
@@ -274,6 +280,7 @@ INITIALIZE_PASS_BEGIN(NUONPacketizer, DEBUG_TYPE, "NUON packetizer", false,
                       false)
 INITIALIZE_PASS_DEPENDENCY(AAResultsWrapperPass)
 INITIALIZE_PASS_DEPENDENCY(MachineBranchProbabilityInfoWrapperPass)
+INITIALIZE_PASS_DEPENDENCY(MachineLoopInfoWrapperPass)
 INITIALIZE_PASS_END(NUONPacketizer, DEBUG_TYPE, "NUON packetizer", false,
                     false)
 
@@ -1159,6 +1166,7 @@ bool NUONPacketizer::runOnMachineFunction(MachineFunction &MF) {
   TRI = MF.getSubtarget().getRegisterInfo();
   AA = &getAnalysis<AAResultsWrapperPass>().getAAResults();
   MBPI = &getAnalysis<MachineBranchProbabilityInfoWrapperPass>().getMBPI();
+  MLI = &getAnalysis<MachineLoopInfoWrapperPass>().getLI();
   OptSize = MF.getFunction().hasOptSize();
   Pack = EnablePacking;
   static int Functions = 0;
@@ -1179,5 +1187,283 @@ bool NUONPacketizer::runOnMachineFunction(MachineFunction &MF) {
   computeCCLiveness(MF);
   for (MachineBasicBlock &B : MF)
     packetizeBlock(B);
+  fillFromTargets(MF);
   return true;
+}
+
+// The instructions of a packet: a bundle's, or the instruction itself.
+static SmallVector<MachineInstr *, 5> packetInsts(MachineInstr &P) {
+  SmallVector<MachineInstr *, 5> Out;
+  if (P.isBundle()) {
+    for (auto I = std::next(P.getIterator());
+         I != P.getParent()->instr_end() && I->isBundledWithPred(); ++I)
+      if (!I->isMetaInstruction())
+        Out.push_back(&*I);
+  } else {
+    Out.push_back(&P);
+  }
+  return Out;
+}
+
+// The packets of a block, in order.
+static SmallVector<MachineInstr *, 16> packetsOf(MachineBasicBlock &B) {
+  SmallVector<MachineInstr *, 16> Out;
+  for (MachineInstr &MI : B)
+    if (MI.isBundle() || !MI.isMetaInstruction())
+      Out.push_back(&MI);
+  return Out;
+}
+
+static bool isNopPacket(MachineInstr &P) {
+  return !P.isBundle() && P.getOpcode() == NUON::NOP16;
+}
+
+static bool isBlockBranch(unsigned Opc) {
+  return Opc == NUON::BRA16 || Opc == NUON::BRA_cc16 ||
+         Opc == NUON::BRA_cc32 || Opc == NUON::BRAN_cc32;
+}
+
+// Whether a packet of a branch's target may run in the branch's delay
+// slots, ahead of the target: nothing that the path not taken could see.
+bool NUONPacketizer::slotSafe(MachineInstr &Packet, MachineBasicBlock *Fall,
+                              bool Cond) {
+  if (isNopPacket(Packet) || Packet.isInlineAsm())
+    return false;
+  for (MachineInstr *MI : packetInsts(Packet)) {
+    unsigned Unit = NUON::getUnit(MI->getDesc());
+    if (MI->isBranch() || MI->isCall() || MI->isReturn() || MI->mayStore() ||
+        MI->hasUnmodeledSideEffects() || MI->isInlineAsm() ||
+        accessesControlRegister(*MI) || Unit == NUON::UnitRCU ||
+        Unit == NUON::UnitECU || Unit == NUON::UnitCTL ||
+        Unit == NUON::UnitPseudo)
+      return false;
+    if (!Cond)
+      continue;
+    // On the path not taken the packet runs too: no loads (the address
+    // may be bad there), nothing in flight into the fall-through block, and
+    // nothing that block reads.
+    if (MI->mayLoad() || isTwoCycleMul(*MI))
+      return false;
+    if (writesCC(*MI) && Fall && CCLiveIn.lookup(Fall))
+      return false;
+    for (const MachineOperand &MO : MI->operands()) {
+      if (!MO.isReg() || !MO.isDef() || !MO.getReg() ||
+          MO.getReg() == NUON::CC)
+        continue;
+      if (!Fall)
+        return false;
+      for (const auto &LI : Fall->liveins())
+        if (TRI->regsOverlap(LI.PhysReg, MO.getReg()))
+          return false;
+    }
+  }
+  return true;
+}
+
+// The delay slots of a branch that would go empty take copies of the first
+// packets of its target, and the branch goes past them: a loop's branch
+// back then runs the top of the next iteration in its slots. For a
+// conditional branch this pays only when it is usually taken, and only
+// packets that are harmless on the path not taken qualify.
+void NUONPacketizer::fillFromTargets(MachineFunction &MF) {
+  if (!Pack || !EnableDelaySlots || OptSize)
+    return;
+  // Targets already split: the block after the copied packets, and how
+  // many there were.
+  DenseMap<MachineBasicBlock *, std::pair<MachineBasicBlock *, unsigned>> Split;
+  SmallVector<MachineBasicBlock *, 32> Blocks;
+  for (MachineBasicBlock &B : MF)
+    Blocks.push_back(&B);
+  for (MachineBasicBlock *B : Blocks) {
+    SmallVector<MachineInstr *, 16> Pk = packetsOf(*B);
+    int BI = -1;
+    MachineInstr *Br = nullptr;
+    for (int I = Pk.size() - 1; I >= 0 && BI < 0; --I)
+      for (MachineInstr *MI : packetInsts(*Pk[I]))
+        if (isBlockBranch(MI->getOpcode())) {
+          BI = I;
+          Br = MI;
+        }
+    if (BI < 0)
+      continue;
+    bool NopForm = Br->getOpcode() == NUON::BRAN_cc32;
+    unsigned After = Pk.size() - 1 - BI;
+    unsigned Free = 0, Filled = 0;
+    if (NopForm) {
+      if (After)
+        continue;
+      Free = 2;
+    } else {
+      // Trailing nop packets are free slots.
+      for (unsigned K = BI + 1; K < Pk.size(); ++K) {
+        if (isNopPacket(*Pk[K]))
+          ++Free;
+        else if (Free)
+          Free = 3; // a nop before a filled slot: leave it alone
+        else
+          ++Filled;
+      }
+      if (Free == 0 || Free > 2 || Filled + Free != 2)
+        continue;
+    }
+    unsigned CC = Br->getOpcode() == NUON::BRA16 ? NUON::CC_T
+                                                 : Br->getOperand(0).getImm();
+    MachineOperand &TargetOp = Br->getOperand(Br->getNumExplicitOperands() - 1);
+    if (!TargetOp.isMBB())
+      continue;
+    MachineBasicBlock *T = TargetOp.getMBB();
+    if (T == &MF.front() || T->isEHPad() || T->hasAddressTaken())
+      continue;
+    // Only the branch back to the top of an innermost loop, which runs
+    // often enough to pay for the copies.
+    MachineLoop *L = MLI->getLoopFor(B);
+    if (!L || !L->isInnermost() || L->getHeader() != T)
+      continue;
+    bool Cond = CC != NUON::CC_T;
+    MachineBasicBlock *Fall = nullptr;
+    if (Cond) {
+      auto Next = std::next(B->getIterator());
+      if (Next == MF.end() || !B->isSuccessor(&*Next) || &*Next == T)
+        continue;
+      Fall = &*Next;
+    }
+
+    // How many packets of the target can go.
+    unsigned Want = Free;
+    unsigned C = 0;
+    SmallVector<MachineInstr *, 2> Copy;
+    auto It = Split.find(T);
+    MachineBasicBlock *Dest = nullptr;
+    if (It != Split.end()) {
+      Dest = It->second.first;
+      SmallVector<MachineInstr *, 16> TP = packetsOf(*T);
+      C = It->second.second;
+      if (C > Want || TP.size() < C)
+        continue;
+      for (unsigned K = 0; K < C; ++K) {
+        if (!slotSafe(*TP[K], Fall, Cond))
+          C = 0;
+        Copy.push_back(TP[K]);
+      }
+      if (!C)
+        continue;
+    } else {
+      SmallVector<MachineInstr *, 16> TP = packetsOf(*T);
+      // The target must have more than the copied packets left.
+      while (C < Want && C + 1 < TP.size() && slotSafe(*TP[C], Fall, Cond)) {
+        Copy.push_back(TP[C]);
+        ++C;
+      }
+      if (!C)
+        continue;
+    }
+
+    // Worth it? Taken, the copies save C cycles; not taken, a nop-form
+    // branch that becomes a delay form costs its two slots.
+    if (Cond && NopForm) {
+      BranchProbability P = MBPI->getEdgeProbability(B, T);
+      double Taken = (double)P.getNumerator() / P.getDenominator();
+      if (Taken * C <= (1 - Taken) * 2)
+        continue;
+    }
+
+    // The packet before the first copy must not hand it anything late.
+    MachineInstr *Prev = Pk[BI + Filled];
+    bool PrevLoad = false, PrevMul = false;
+    SmallVector<unsigned, 8> PrevLate;
+    for (MachineInstr *MI : packetInsts(*Prev)) {
+      bool Two = MI->mayLoad() || isTwoCycleMul(*MI);
+      PrevLoad |= MI->mayLoad();
+      PrevMul |= isTwoCycleMul(*MI);
+      if (Two)
+        for (const MachineOperand &MO : MI->operands())
+          if (MO.isReg() && MO.isDef() && MO.getReg() &&
+              MO.getReg() != NUON::CC)
+            for (MCRegUnit U : TRI->regunits(MO.getReg()))
+              PrevLate.push_back(static_cast<unsigned>(U));
+    }
+    bool Bad = false;
+    for (MachineInstr *MI : packetInsts(*Copy[0])) {
+      if ((PrevLoad && isMemMove(MI->getOpcode())) ||
+          (PrevMul && isAddmLike(MI->getOpcode())))
+        Bad = true;
+      for (const MachineOperand &MO : MI->operands())
+        if (MO.isReg() && MO.getReg() && MO.getReg() != NUON::CC)
+          for (MCRegUnit U : TRI->regunits(MO.getReg()))
+            if (is_contained(PrevLate, static_cast<unsigned>(U)))
+              Bad = true;
+    }
+    if (Bad)
+      continue;
+
+    // Split the target after the copied packets.
+    if (!Dest) {
+      Dest = MF.CreateMachineBasicBlock(T->getBasicBlock());
+      MF.insert(std::next(T->getIterator()), Dest);
+      SmallVector<MachineInstr *, 16> TP = packetsOf(*T);
+      Dest->splice(Dest->end(), T, TP[C]->getIterator(), T->end());
+      Dest->transferSuccessors(T);
+      T->addSuccessor(Dest);
+      LivePhysRegs LiveRegs;
+      computeAndAddLiveIns(LiveRegs, *Dest);
+      bool Live = false;
+      for (MachineInstr &MI : *Dest) {
+        if (MI.isDebugInstr())
+          continue;
+        if (readsCC(MI)) {
+          Live = true;
+          break;
+        }
+        if (writesCC(MI))
+          break;
+      }
+      CCLiveIn[Dest] = Live;
+      Split[T] = {Dest, C};
+    }
+
+    // The branch, now in whichever block holds it after a split of its own
+    // block, takes the delay form and goes past the copies.
+    MachineBasicBlock *BB = Br->getParent();
+    if (NopForm) {
+      if (!Cond) {
+        Br->setDesc(TII->get(NUON::BRA16));
+        Br->removeOperand(0);
+      } else {
+        Br->setDesc(TII->get(NUON::isCondCode3(CC) ? NUON::BRA_cc16
+                                                   : NUON::BRA_cc32));
+      }
+    }
+    Br->getOperand(Br->getNumExplicitOperands() - 1).setMBB(Dest);
+    BB->replaceSuccessor(T == BB ? BB : T, Dest);
+
+    // Drop the nop slots and put the copies in their place.
+    SmallVector<MachineInstr *, 16> Now = packetsOf(*BB);
+    MachineInstr *BrPacket = nullptr;
+    for (MachineInstr *P : Now)
+      for (MachineInstr *MI : packetInsts(*P))
+        if (MI == Br)
+          BrPacket = P;
+    // Packets, not the instructions inside them.
+    MachineBasicBlock::iterator Pos =
+        std::next(MachineBasicBlock::iterator(BrPacket));
+    for (unsigned K = 0; K < Filled; ++K)
+      ++Pos;
+    while (Pos != BB->end() && isNopPacket(*Pos))
+      Pos = BB->erase(Pos);
+    for (MachineInstr *P : Copy) {
+      SmallVector<MachineInstr *, 5> Clones;
+      for (MachineInstr *MI : packetInsts(*P))
+        Clones.push_back(MF.CloneMachineInstr(MI));
+      for (MachineInstr *CI : Clones) {
+        CI->clearFlag(MachineInstr::BundledPred);
+        CI->clearFlag(MachineInstr::BundledSucc);
+        BB->insert(Pos, CI);
+      }
+      if (Clones.size() > 1)
+        finalizeBundle(*BB, Clones.front()->getIterator(),
+                       std::next(Clones.back()->getIterator()));
+    }
+    for (unsigned K = Filled + C; K < 2; ++K)
+      BB->insert(Pos, BuildMI(MF, DebugLoc(), TII->get(NUON::NOP16)));
+  }
 }
