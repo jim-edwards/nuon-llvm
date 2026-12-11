@@ -772,6 +772,32 @@ index d38a61e4..48578d51 100644
      eCore_ppc_generic,
      eCore_ppc_ppc601,
      eCore_ppc_ppc602,
+diff --git a/lldb/source/Expression/Materializer.cpp b/lldb/source/Expression/Materializer.cpp
+index 51e95d33..32387eb3 100644
+--- a/lldb/source/Expression/Materializer.cpp
++++ b/lldb/source/Expression/Materializer.cpp
+@@ -566,12 +566,18 @@ public:
+ 
+         m_temporary_allocation_size = data.GetByteSize();
+ 
+-        m_original_data = std::make_shared<DataBufferHeap>(data.GetDataStart(),
+-                                                           data.GetByteSize());
++        auto original = std::make_shared<DataBufferHeap>(data.GetDataStart(),
++                                                         data.GetByteSize());
++        // A value from a register comes in the host's byte order; the
++        // expression reads it in the target's.
++        if (data.GetByteOrder() != map.GetByteOrder())
++          std::reverse(original->GetBytes(),
++                       original->GetBytes() + data.GetByteSize());
++        m_original_data = original;
+ 
+         Status write_error;
+ 
+-        map.WriteMemory(m_temporary_allocation, data.GetDataStart(),
++        map.WriteMemory(m_temporary_allocation, m_original_data->GetBytes(),
+                         data.GetByteSize(), write_error);
+ 
+         if (!write_error.Success()) {
 diff --git a/lldb/source/Plugins/ABI/CMakeLists.txt b/lldb/source/Plugins/ABI/CMakeLists.txt
 index 97a20364..bd160a20 100644
 --- a/lldb/source/Plugins/ABI/CMakeLists.txt
