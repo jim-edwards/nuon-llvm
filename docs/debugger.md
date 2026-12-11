@@ -11,9 +11,10 @@ continued and read memory, all on the player; Ctrl-C stops the running
 program, and a fault (a bad address, a register file conflict) stops it in
 the debugger instead of halting MPE3. Breakpoints are loop traps (below):
 exact, and stepping goes packet by packet. The `breakpoint` instruction
-does not work. An SDK program (the mml2d `life` sample) ran and was
-debugged under the monitor; the debug monitor disc itself has run in
-Nuance, not yet from a CD-R.
+does not work. The debug monitor disc works from a CD-R: it
+loaded the mml2d `life` sample (built with clang `-g`) and LLDB debugged it
+at source level (breakpoints by name and line, `next`, variables, detach,
+reconnect).
 
 ## The debug monitor disc
 
@@ -50,15 +51,24 @@ monitor shows the program's name and waits:
 
 What the monitor is (`payload/monitor.h`): the disc's `cd_app.cof` is the
 boot part (`disc/src/nuonmon.c`, VM Labs SDK), with the program added by
-`mkdebugdisc.py` as a section at `0x80200000` (up to 5.25 MB). The boot
+`mkdebugdisc.py` as a section at `0x80200000` (up to 5 MB). The boot
 part copies the resident part (`nuonstub`, built with clang and embedded
-by `host/elf2c.py`) to the top 64 KB of SDRAM, which it reserves from the
-BIOS's allocator so the program never gets it (MPE3 runs code from SDRAM),
-and the program's file to SDRAM; then it gives back its own screen memory
-and calls the resident part. That loads the COFF file as the BIOS does
+by `host/elf2c.py`) to `0x80740000`, the 64 KB under the C stack, and the
+program's file to SDRAM; then it gives back its own screen memory and
+calls the resident part. That loads the COFF file as the BIOS does
 (checked before anything is overwritten: main memory only, no MPE local
-memory sections yet) and either jumps to the entry point or installs the
-stub with the program stopped there.
+memory sections yet), lowers the program's heap limit (`__heap_max`, the
+SDK C library's word before `__stack_top`) to `0x80740000` so the heap
+stops under the monitor, and either jumps to the entry point or installs
+the stub with the program stopped there.
+
+The resident part has to be in system RAM: run from SDRAM (where it is
+safe from any program's memory), the HAL link lost and garbled data in
+both directions with every transfer reported good, whatever was done
+about the data cache; the HAL calls the stub's callbacks from its bus
+interrupt. (MPE3 does run code from SDRAM.) A program that sets its own
+heap limit, or uses more than 64 KB of stack, can still reach the
+monitor.
 
 ## Loading the stub with linkboot
 
