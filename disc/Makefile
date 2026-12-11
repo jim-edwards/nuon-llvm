@@ -1,18 +1,25 @@
 # Copyright (c) 2026 Jim Edwards. BSD-3-Clause, see LICENSE.
 #
-#   make          build/linkboot/NUON.CD with the VM Labs SDK
+#   make          build/linkboot/NUON.CD (VM Labs SDK, nuon-llvm)
 #   make iso      build/linkboot.iso, padded for the N501 (burn at 8x)
 #   make smoke    run the disc in Nuance and keep a screenshot
 #
 # PROG=linktest builds the serial port test disc instead, and PROG=nuonmon
 # the debug monitor (host/mkdebugdisc.py puts a program on it).
+#
+# Needs VMLABS set to the VM Labs SDK's vmlabs directory, and nuon-llvm's
+# bin directory on PATH (or NUON_LLVM set to it): clang for the monitor's
+# resident part, nuon-createcd for NUON.CD.
 
-SDK ?= $(HOME)/nuance-playtest/sdk/nuon-sdk
-NUON_LLVM ?= $(HOME)/nuance-playtest/opensdk-work/build/bin
+ifndef VMLABS
+$(error set VMLABS to the VM Labs SDK's vmlabs directory)
+endif
+SDK ?= $(abspath $(VMLABS)/..)
+NUON_LLVM ?= $(patsubst %/,%,$(dir $(shell command -v nuon-createcd)))
 NUANCE_DIR ?= $(HOME)/NuanceResurrection
 
 export NUONSDK := $(SDK)
-export VMLABS := $(SDK)/vmlabs
+export VMLABS
 export VMBLESSDIR := $(SDK)/bless
 export VMHOSTARCH := i386
 export BUILDHOST := LINUX
@@ -36,7 +43,7 @@ endif
 all: $(B)/NUON.CD
 
 $(B)/NUON.CD: $(B)/cd_app.cof
-	cd $(B) && rm -f NUON.CD && CreateNuonCD
+	cd $(B) && rm -f NUON.CD && $(NUON_LLVM)/nuon-createcd cd_app.cof
 
 $(B)/cd_app.cof: $(B)/$(PROG).cof
 	vmstrip -F -o $(B)/$(PROG).stripped.cof $<

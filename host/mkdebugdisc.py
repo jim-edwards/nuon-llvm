@@ -93,8 +93,8 @@ def main():
     ap.add_argument("--iso", help="also write a CD-R image")
     ap.add_argument("--monitor", default=os.path.join(TOP, "build", "nuonmon", "cd_app.cof"),
                     help="the monitor's cd_app.cof")
-    ap.add_argument("--createcd", default=shutil.which("nuon-createcd") or os.path.expanduser(
-        "~/nuance-playtest/opensdk-work/build/bin/nuon-createcd"), help="nuon-llvm's nuon-createcd")
+    ap.add_argument("--createcd", default=shutil.which("nuon-createcd") or "nuon-createcd",
+                    help="nuon-llvm's nuon-createcd (default: on PATH)")
     args = ap.parse_args()
 
     with open(args.program, "rb") as f:

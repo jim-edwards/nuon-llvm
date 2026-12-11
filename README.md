@@ -68,7 +68,7 @@ GP3 or whether to swap the two wires.
 ## Build
 
 ```sh
-make -C disc          # build/linkboot/NUON.CD (VM Labs SDK, WINE for CreateNuonCD)
+make -C disc          # build/linkboot/NUON.CD (VMLABS set; nuon-llvm on PATH)
 make -C disc iso      # build/linkboot.iso with padding for the N501 (burn at 8x)
 make -C disc PROG=linktest iso   # the serial port test disc instead
 ```
