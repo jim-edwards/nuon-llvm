@@ -29,6 +29,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeNUONTarget() {
   initializeNUONDAGToDAGISelLegacyPass(PR);
   initializeNUONPacketizerPass(PR);
   initializeNUONShrinkPass(PR);
+  initializeNUONLoopCounterPass(PR);
 }
 
 void NUONTargetObjectFile::Initialize(MCContext &Ctx,
@@ -106,10 +107,17 @@ public:
   void addIRPasses() override {
     addPass(createAtomicExpandLegacyPass());
     TargetPassConfig::addIRPasses();
+    // Count innermost loops in rc0 (see NUONTargetTransformInfo).
+    if (getOptLevel() != CodeGenOptLevel::None)
+      addPass(createHardwareLoopsLegacyPass());
   }
   bool addInstSelector() override {
     addPass(createNUONISelDag(getTM<NUONTargetMachine>()));
     return false;
+  }
+  void addPreRegAlloc() override {
+    if (getOptLevel() != CodeGenOptLevel::None)
+      addPass(createNUONLoopCounterPass());
   }
   void addPreEmitPass2() override {
     addPass(createNUONShrinkPass());

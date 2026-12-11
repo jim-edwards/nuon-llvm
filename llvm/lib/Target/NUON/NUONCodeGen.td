@@ -50,6 +50,9 @@ def NUONcmp : SDNode<"NUONISD::CMP", SDT_NUONCmp, [SDNPOutGlue]>;
 // Branch on the condition codes set by the glued compare.
 def NUONbrcc : SDNode<"NUONISD::BR_CC", SDT_NUONBrCC,
                       [SDNPHasChain, SDNPInGlue]>;
+// Decrement rc0 and branch on its counter flag.
+def NUONloopdecbr : SDNode<"NUONISD::LOOPDEC_BR", SDT_NUONBrCC,
+                           [SDNPHasChain]>;
 // Select operand 0 if the condition holds, else operand 1.
 def NUONselectcc : SDNode<"NUONISD::SELECT_CC", SDT_NUONSelectCC,
                           [SDNPInGlue]>;
@@ -120,6 +123,12 @@ def BR : NUONPseudo<(outs), (ins brtarget:$dst), [(br bb:$dst)]>;
 let Uses = [CC] in
 def BRCC : NUONPseudo<(outs), (ins brtarget:$dst, i32imm:$cc),
                       [(NUONbrcc bb:$dst, timm:$cc)]>;
+// Decrement rc0 and branch on the counter: a loop the hardware counts
+// (llvm.loop.decrement). The packetizer splits it into dec rc0 and the
+// branch.
+let Defs = [RC0], Uses = [RC0] in
+def LOOPDEC_BR : NUONPseudo<(outs), (ins brtarget:$dst, i32imm:$cc),
+                            [(NUONloopdecbr bb:$dst, timm:$cc)]>;
 // Computed goto and jump tables.
 let isBarrier = 1, isIndirectBranch = 1 in
 def BRIND : NUONPseudo<(outs), (ins GPR:$dst), [(brind GPR:$dst)]>;
@@ -201,6 +210,8 @@ def : Pat<(rotl GPR:$x, GPR:$n), (ROT_rrr32 (SUB_rir32 GPR:$n, 0), GPR:$x)>;
 def : Pat<(mul GPR:$x, GPR:$y), (MUL_rshr32 GPR:$y, GPR:$x, 0)>;
 let AddedComplexity = 1 in
 def : Pat<(mul GPR:$x, immU5:$n), (MUL_ishr32 imm:$n, GPR:$x, 0)>;
+// The high word of the 64-bit signed product.
+def : Pat<(mulhs GPR:$x, GPR:$y), (MUL_rshr32 GPR:$y, GPR:$x, 32)>;
 
 // Compares.
 def : Pat<(NUONcmp GPR:$l, GPR:$r), (CMP_rr16 GPR:$r, GPR:$l)>;
@@ -270,3 +281,9 @@ def : Pat<(add GPR:$x, (sra GPR:$y, immSra1to15:$n)),
 def : Pat<(sub GPR:$x, (shl GPR:$y, immShl1to15:$n)),
           (SUB_rshr32_t GPR:$y, (NegShift imm:$n), GPR:$x)>;
 }
+
+// The trip count of a hardware-counted loop goes into rc0 (st_s Sj,rc0
+// after register allocation).
+let hasSideEffects = 1, mayLoad = 1, mayStore = 1, Defs = [RC0] in
+def SET_RC0 : NUONPseudo<(outs), (ins GPR:$n),
+                         [(int_set_loop_iterations GPR:$n)]>;

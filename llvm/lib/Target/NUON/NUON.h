@@ -17,11 +17,13 @@ class PassRegistry;
 FunctionPass *createNUONISelDag(NUONTargetMachine &TM);
 FunctionPass *createNUONPacketizerPass();
 FunctionPass *createNUONShrinkPass();
+FunctionPass *createNUONLoopCounterPass();
 
 void initializeNUONAsmPrinterPass(PassRegistry &);
 void initializeNUONDAGToDAGISelLegacyPass(PassRegistry &);
 void initializeNUONPacketizerPass(PassRegistry &);
 void initializeNUONShrinkPass(PassRegistry &);
+void initializeNUONLoopCounterPass(PassRegistry &);
 } // namespace llvm
 
 #endif

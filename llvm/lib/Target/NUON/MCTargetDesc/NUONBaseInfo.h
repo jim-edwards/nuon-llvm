@@ -55,7 +55,13 @@ StringRef getUnitName(unsigned Unit);
 bool useExactEncoding();
 
 // Condition codes (5-bit ECU field).
-enum CondCode : unsigned { CC_NE = 0, CC_EQ = 4, CC_T = 17 };
+enum CondCode : unsigned {
+  CC_NE = 0,
+  CC_C0EQ = 1,
+  CC_EQ = 4,
+  CC_T = 17,
+  CC_C0NE = 24
+};
 // Name of a condition code, or empty for codes that are not assigned.
 StringRef getCondCodeName(unsigned CC);
 std::optional<unsigned> parseCondCode(StringRef Name);

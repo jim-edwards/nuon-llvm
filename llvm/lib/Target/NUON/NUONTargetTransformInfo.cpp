@@ -21,6 +21,85 @@ static cl::opt<unsigned> UnrollThreshold(
     cl::desc("Cost below which NUON loops are unrolled completely "
              "(0: the default of the optimisation level)"));
 
+static cl::opt<bool> EnableHardwareLoops(
+    "nuon-hardware-loops", cl::init(true), cl::Hidden,
+    cl::desc("Count NUON loops in rc0"));
+static cl::opt<unsigned> HardwareLoopMax(
+    "nuon-hardware-loop-max", cl::init(65535), cl::Hidden,
+    cl::desc("The largest trip count a NUON loop counted in rc0 may have"));
+
+// Whether the loop calls anything, counting the operations that become
+// library calls: floating point, division by a variable, 64-bit
+// multiplication, and the intrinsics that are not just markers.
+static bool makesCalls(const Loop *L) {
+  for (BasicBlock *BB : L->blocks())
+    for (Instruction &I : *BB) {
+      if (auto *II = dyn_cast<IntrinsicInst>(&I)) {
+        if (isa<DbgInfoIntrinsic>(II) || II->isLifetimeStartOrEnd() ||
+            II->isAssumeLikeIntrinsic())
+          continue;
+        switch (II->getIntrinsicID()) {
+        case Intrinsic::set_loop_iterations:
+        case Intrinsic::loop_decrement:
+        case Intrinsic::fshl:
+        case Intrinsic::fshr:
+        case Intrinsic::abs:
+        case Intrinsic::smin:
+        case Intrinsic::smax:
+        case Intrinsic::umin:
+        case Intrinsic::umax:
+          continue;
+        default:
+          return true;
+        }
+      }
+      if (isa<CallBase>(I))
+        return true;
+      if (I.getType()->isFloatingPointTy() ||
+          (I.getNumOperands() &&
+           I.getOperand(0)->getType()->isFloatingPointTy()))
+        return true;
+      switch (I.getOpcode()) {
+      case Instruction::SDiv:
+      case Instruction::UDiv:
+      case Instruction::SRem:
+      case Instruction::URem:
+        if (!isa<Constant>(I.getOperand(1)) || I.getType()->isIntegerTy(64))
+          return true;
+        break;
+      case Instruction::Mul:
+        if (I.getType()->isIntegerTy(64))
+          return true;
+        break;
+      default:
+        break;
+      }
+    }
+  return false;
+}
+
+// An innermost loop with a known small trip count and no calls is counted
+// in rc0: dec rc0 goes in any packet of the loop (the RCU is otherwise
+// idle) and the branch tests its flag, which leaves the ALU and its flags
+// to the loop's own work. Calls are out: the callee may use rc0.
+bool NUONTTIImpl::isHardwareLoopProfitable(Loop *L, ScalarEvolution &SE,
+                                           AssumptionCache &AC,
+                                           TargetLibraryInfo *LibInfo,
+                                           HardwareLoopInfo &HWLoopInfo) const {
+  if (!EnableHardwareLoops || !L->getSubLoops().empty() || makesCalls(L))
+    return false;
+  unsigned Max = SE.getSmallConstantMaxTripCount(L);
+  if (Max == 0 || Max > HardwareLoopMax)
+    return false;
+  LLVMContext &C = L->getHeader()->getContext();
+  HWLoopInfo.CountType = Type::getInt32Ty(C);
+  HWLoopInfo.LoopDecrement = ConstantInt::get(HWLoopInfo.CountType, 1);
+  HWLoopInfo.CounterInReg = false;
+  HWLoopInfo.IsNestingLegal = false;
+  HWLoopInfo.PerformEntryTest = false;
+  return true;
+}
+
 static cl::opt<int> LastCallBonus(
     "nuon-inline-last-call-bonus", cl::init(-1), cl::Hidden,
     cl::desc("Inlining bonus for the only call of a static function "
@@ -48,37 +127,10 @@ void NUONTTIImpl::getUnrollingPreferences(
   // A loop that calls something, or whose floating point, division or
   // 64-bit multiplication becomes calls, spends its time there; unrolling
   // it saves little and copies every argument setup.
-  for (BasicBlock *BB : L->blocks())
-    for (Instruction &I : *BB) {
-      bool Call = false;
-      if (auto *CB = dyn_cast<CallBase>(&I))
-        Call = !isa<IntrinsicInst>(CB) || !CB->getCalledFunction() ||
-               isLoweredToCall(CB->getCalledFunction());
-      else if (I.getType()->isFloatingPointTy() ||
-               (I.getNumOperands() &&
-                I.getOperand(0)->getType()->isFloatingPointTy()))
-        Call = true;
-      else
-        switch (I.getOpcode()) {
-        case Instruction::SDiv:
-        case Instruction::UDiv:
-        case Instruction::SRem:
-        case Instruction::URem:
-          Call = !isa<Constant>(I.getOperand(1));
-          break;
-        case Instruction::Mul:
-          Call = I.getType()->isIntegerTy(64);
-          break;
-        default:
-          break;
-        }
-      if (Call) {
-        UP.Threshold = 0;
-        UP.PartialThreshold = 0;
-      }
-    }
-  if (UnrollThreshold.getNumOccurrences())
-    UP.Threshold = UnrollThreshold;
+  if (makesCalls(L)) {
+    UP.Threshold = 0;
+    UP.PartialThreshold = 0;
+  }
   UP.MaxPercentThresholdBoost = 200;
   UP.Partial = UP.Runtime = false;
   UP.OptSizeThreshold = 0;

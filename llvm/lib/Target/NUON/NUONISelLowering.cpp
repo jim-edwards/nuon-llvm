@@ -36,6 +36,7 @@
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/GlobalValue.h"
+#include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/Support/KnownBits.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -72,15 +73,20 @@ NUONTargetLowering::NUONTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::BR_CC, MVT::i32, Custom);
   setOperationAction(ISD::BRCOND, MVT::Other, Expand);
   setOperationAction(ISD::BR_JT, MVT::Other, Expand);
+  // Branches on llvm.loop.decrement become dec rc0 and a counter branch.
+  setTargetDAGCombine({ISD::BRCOND, ISD::BR_CC});
   setOperationAction(ISD::SETCC, MVT::i32, Expand);
   setOperationAction(ISD::SELECT, MVT::i32, Expand);
   setOperationAction(ISD::SELECT_CC, MVT::i32, Custom);
 
   for (unsigned Op : {ISD::SDIV, ISD::UDIV, ISD::SREM, ISD::UREM})
     setOperationAction(Op, MVT::i32, LibCall);
+  // mul Si,Sk,>>#32,Sk is the high word of the signed product; the
+  // unsigned one adds corrections. 64-bit products build on them.
+  setOperationAction(ISD::MULHS, MVT::i32, Legal);
+  setOperationAction(ISD::MULHU, MVT::i32, Custom);
   for (unsigned Op :
-       {ISD::SDIVREM, ISD::UDIVREM, ISD::MULHS, ISD::MULHU, ISD::SMUL_LOHI,
-        ISD::UMUL_LOHI, ISD::SHL_PARTS, ISD::SRA_PARTS, ISD::SRL_PARTS,
+       {ISD::SDIVREM, ISD::UDIVREM, ISD::SMUL_LOHI, ISD::UMUL_LOHI, ISD::SHL_PARTS, ISD::SRA_PARTS, ISD::SRL_PARTS,
         ISD::CTLZ, ISD::CTTZ, ISD::CTPOP, ISD::BSWAP, ISD::BITREVERSE,
         ISD::ADDC, ISD::ADDE, ISD::SUBC, ISD::SUBE, ISD::DYNAMIC_STACKALLOC})
     setOperationAction(Op, MVT::i32, Expand);
@@ -384,6 +390,8 @@ NUONTargetLowering::LowerReturn(SDValue Chain, CallingConv::ID CallConv,
 SDValue NUONTargetLowering::LowerOperation(SDValue Op,
                                            SelectionDAG &DAG) const {
   switch (Op.getOpcode()) {
+  case ISD::MULHU:
+    return lowerMULHU(Op, DAG);
   case ISD::GlobalAddress:
   case ISD::ExternalSymbol:
   case ISD::BlockAddress:
@@ -588,6 +596,83 @@ SDValue NUONTargetLowering::lowerSTORE(SDValue Op, SelectionDAG &DAG) const {
                                  DAG.getVTList(MVT::Other),
                                  {Word.getValue(1), New, Ptr}, MVT::i32,
                                  StoreMMO);
+}
+
+// A branch on llvm.loop.decrement, which the hardware loop pass puts at the
+// end of a loop whose trip count is in rc0, becomes LOOPDEC_BR: decrement
+// rc0 and branch while it is not zero (or, inverted, when it is).
+SDValue NUONTargetLowering::PerformDAGCombine(SDNode *N,
+                                              DAGCombinerInfo &DCI) const {
+  if (N->getOpcode() != ISD::BRCOND && N->getOpcode() != ISD::BR_CC)
+    return SDValue();
+  SelectionDAG &DAG = DCI.DAG;
+  SDValue Cond, Dest;
+  bool Invert = false;
+  auto peelCompare = [&](SDValue V, ISD::CondCode CC, SDValue R) {
+    auto *C = dyn_cast<ConstantSDNode>(R);
+    if (!C || (CC != ISD::SETNE && CC != ISD::SETEQ) ||
+        !(C->isZero() || C->isOne()))
+      return false;
+    if ((CC == ISD::SETEQ) != C->isOne())
+      Invert = !Invert;
+    Cond = V;
+    return true;
+  };
+  if (N->getOpcode() == ISD::BRCOND) {
+    Cond = N->getOperand(1);
+    Dest = N->getOperand(2);
+  } else {
+    Dest = N->getOperand(4);
+    if (!peelCompare(N->getOperand(2),
+                     cast<CondCodeSDNode>(N->getOperand(1))->get(),
+                     N->getOperand(3)))
+      return SDValue();
+  }
+  for (;;) {
+    if (Cond.getOpcode() == ISD::XOR && isOneConstant(Cond.getOperand(1))) {
+      Invert = !Invert;
+      Cond = Cond.getOperand(0);
+      continue;
+    }
+    if (Cond.getOpcode() == ISD::SETCC &&
+        peelCompare(Cond.getOperand(0),
+                    cast<CondCodeSDNode>(Cond.getOperand(2))->get(),
+                    Cond.getOperand(1)))
+      continue;
+    break;
+  }
+  if (Cond.getOpcode() != ISD::INTRINSIC_W_CHAIN ||
+      Cond.getConstantOperandVal(1) != Intrinsic::loop_decrement ||
+      !Cond.getNode()->hasNUsesOfValue(1, 0))
+    return SDValue();
+  SDNode *Dec = Cond.getNode();
+  SDLoc DL(N);
+  // The branch takes the place of the decrement in the chain.
+  DAG.ReplaceAllUsesOfValueWith(SDValue(Dec, 1), Dec->getOperand(0));
+  SDValue Chain = DAG.getNode(ISD::TokenFactor, DL, MVT::Other,
+                              N->getOperand(0), Dec->getOperand(0));
+  return DAG.getNode(NUONISD::LOOPDEC_BR, DL, MVT::Other, Chain, Dest,
+                     DAG.getTargetConstant(Invert ? NUON::CC_C0EQ
+                                                  : NUON::CC_C0NE,
+                                           DL, MVT::i32));
+}
+
+// The high word of an unsigned product from the signed one: an operand
+// with its top bit set counts 2^32 more, which adds the other operand to
+// the high word.
+SDValue NUONTargetLowering::lowerMULHU(SDValue Op, SelectionDAG &DAG) const {
+  SDLoc DL(Op);
+  SDValue A = Op.getOperand(0), B = Op.getOperand(1);
+  SDValue Hi = DAG.getNode(ISD::MULHS, DL, MVT::i32, A, B);
+  SDValue ThirtyOne = DAG.getConstant(31, DL, MVT::i32);
+  SDValue FixA = DAG.getNode(ISD::AND, DL, MVT::i32,
+                             DAG.getNode(ISD::SRA, DL, MVT::i32, A, ThirtyOne),
+                             B);
+  SDValue FixB = DAG.getNode(ISD::AND, DL, MVT::i32,
+                             DAG.getNode(ISD::SRA, DL, MVT::i32, B, ThirtyOne),
+                             A);
+  return DAG.getNode(ISD::ADD, DL, MVT::i32,
+                     DAG.getNode(ISD::ADD, DL, MVT::i32, Hi, FixA), FixB);
 }
 
 // A global's address has the global's alignment.

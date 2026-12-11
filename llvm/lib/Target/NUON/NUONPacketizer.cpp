@@ -273,6 +273,7 @@ static bool isECUPseudo(unsigned Opc) {
   switch (Opc) {
   case NUON::BR:
   case NUON::BRCC:
+  case NUON::LOOPDEC_BR:
   case NUON::BRIND:
   case NUON::RET:
   case NUON::CALL:
@@ -630,7 +631,8 @@ MachineInstr *NUONPacketizer::buildBranch(MachineInstr &MI, bool Delay) {
               .add(Always)
               .add(MI.getOperand(0));
     break;
-  case NUON::BRCC: {
+  case NUON::BRCC:
+  case NUON::LOOPDEC_BR: {
     unsigned CC = MI.getOperand(1).getImm();
     unsigned Opc = !Delay                  ? NUON::BRAN_cc32
                    : NUON::isCondCode3(CC) ? NUON::BRA_cc16
@@ -671,6 +673,7 @@ static unsigned branchSize(unsigned Opc, unsigned BranchBytes) {
   switch (Opc) {
   case NUON::BR:
   case NUON::BRCC:
+  case NUON::LOOPDEC_BR:
     return BranchBytes;
   case NUON::CALL:
     return 8;
@@ -684,8 +687,9 @@ void NUONPacketizer::enderShape(const MachineInstr &MI, unsigned &Size,
                                 bool &Prefix, bool &Port) const {
   unsigned Opc = MI.getOpcode();
   Size = branchSize(Opc, BranchBytes);
-  Prefix = Opc == NUON::CALL ||
-           ((Opc == NUON::BR || Opc == NUON::BRCC) && BranchPrefix);
+  Prefix = Opc == NUON::CALL || ((Opc == NUON::BR || Opc == NUON::BRCC ||
+                                  Opc == NUON::LOOPDEC_BR) &&
+                                 BranchPrefix);
   Port = usesSharedPort(Opc);
 }
 
@@ -713,7 +717,8 @@ NUONPacketizer::planEnder(std::vector<Node> &Nodes, int Start, int End,
                           ArrayRef<MachineInstr *> Enders, int MaxJ) {
   const MachineInstr &Br = *Enders[0];
   unsigned Opc = Br.getOpcode();
-  bool Cond = Opc == NUON::BRCC;
+  bool ReadsCC = Opc == NUON::BRCC;
+  bool Cond = ReadsCC || Opc == NUON::LOOPDEC_BR;
   bool TwoWay = Enders.size() > 1;
 
   // The earliest packet: after the flags and the jump register are ready,
@@ -724,13 +729,17 @@ NUONPacketizer::planEnder(std::vector<Node> &Nodes, int Start, int End,
   if (Opc == NUON::CALLR || Opc == NUON::BRIND)
     for (MCRegUnit U : TRI->regunits(Br.getOperand(0).getReg()))
       UseUnits.push_back(static_cast<unsigned>(U));
+  // The counter branch tests the flag of the dec before it.
+  if (Opc == NUON::LOOPDEC_BR)
+    for (MCRegUnit U : TRI->regunits(NUON::RC0))
+      UseUnits.push_back(static_cast<unsigned>(U));
   int Earliest = Start;
   for (unsigned U : UseUnits)
     Earliest = std::max(Earliest, ReadReady.lookup(U));
   for (Node &Nd : Nodes) {
     if (Nd.Unsafe)
       Earliest = std::max(Earliest, Nd.Cycle + 1);
-    if (Cond && Nd.LiveCCDef)
+    if (ReadsCC && Nd.LiveCCDef)
       Earliest = std::max(Earliest, Nd.Cycle + 1);
     if (intersects(Nd.DefUnits, UseUnits))
       Earliest = std::max(Earliest, Nd.Cycle + (Nd.TwoCycle ? 2 : 1));
@@ -768,11 +777,13 @@ NUONPacketizer::planEnder(std::vector<Node> &Nodes, int Start, int End,
       // A single filled slot pays when the branch is usually taken; a nop
       // form costs nothing when it is not.
       if (OptSize)
-        Plan.Delay = Opc == NUON::BR || Opc == NUON::BRCC;
+        Plan.Delay =
+            Opc == NUON::BR || Opc == NUON::BRCC || Opc == NUON::LOOPDEC_BR;
       else if (!Cond)
         Plan.Delay = true;
       else
-        Plan.Delay = MBPI->getEdgeProbability(MBB, Br.getOperand(0).getMBB()) >
+          Plan.Delay = MBPI->getEdgeProbability(
+                         MBB, Br.getOperand(0).getMBB()) >
                      BranchProbability(1, 2);
     }
     if (Plan.Delay)
@@ -853,6 +864,10 @@ int NUONPacketizer::runSegment(ArrayRef<MachineInstr *> Seg,
     unsigned Opc = Ender->getOpcode();
     if (Opc == NUON::BRCC && LastDef >= 0)
       Nodes[LastDef].Bonus = 3;
+    if (Opc == NUON::LOOPDEC_BR)
+      for (Node &Nd : Nodes)
+        if (Nd.MI->getOpcode() == NUON::DEC16)
+          Nd.Bonus = 3;
     if (Opc == NUON::CALLR || Opc == NUON::BRIND) {
       Register R = Ender->getOperand(0).getReg();
       for (Node &Nd : Nodes)
@@ -958,6 +973,16 @@ void NUONPacketizer::packetizeBlock(MachineBasicBlock &B) {
             Enders.push_back(All[K]);
         }
         I = All.size();
+        // The counter branch decrements rc0 first, in any earlier packet.
+        if (Enders[0]->getOpcode() == NUON::LOOPDEC_BR) {
+          MachineInstr *Dec =
+              BuildMI(B, Enders[0]->getIterator(), Enders[0]->getDebugLoc(),
+                      TII->get(NUON::DEC16))
+                  .addImm(2) // rc0
+                  .addReg(NUON::RC0, RegState::ImplicitDefine)
+                  .addReg(NUON::RC0, RegState::Implicit);
+          Seg.push_back(Dec);
+        }
       } else {
         Enders.push_back(&MI);
         ++I;

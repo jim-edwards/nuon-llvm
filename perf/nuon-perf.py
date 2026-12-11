@@ -233,15 +233,19 @@ class Toolchains:
                 "-I" + HARNESS, "-c", src, "-o", obj]
             env = self.linux_env()
         # Wine itself now and then crashes on start; try such a run again.
+        r = None
         for attempt in range(3):
             try:
                 r = subprocess.run(cmd, env=env, capture_output=True, text=True,
                                    errors="replace", stdin=subprocess.DEVNULL,
-                                   timeout=300)
+                                   timeout=120)
             except subprocess.TimeoutExpired:
-                return "compile timed out: " + " ".join(cmd)
+                r = None
+                continue
             if r.returncode == 0 or "wine: Unhandled" not in r.stderr:
                 break
+        if r is None:
+            return "compile timed out: " + " ".join(cmd)
         if r.returncode or not os.path.exists(obj):
             return "compile failed: %s\n%s%s" % (" ".join(cmd), r.stdout,
                                                  r.stderr)

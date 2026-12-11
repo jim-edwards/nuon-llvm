@@ -38,6 +38,8 @@ unsigned NUON::getOppositeCondition(unsigned CC) {
   case 13: return 11;
   case 14: return 15; // pl / mi
   case 15: return 14;
+  case 24: return 1;  // c0ne / c0eq
+  case 1: return 24;
   default:
     llvm_unreachable("condition has no opposite");
   }
@@ -153,12 +155,15 @@ bool NUONInstrInfo::analyzeBranch(MachineBasicBlock &MBB,
       continue;
     }
 
-    if (I->getOpcode() != NUON::BRCC)
+    if (I->getOpcode() != NUON::BRCC && I->getOpcode() != NUON::LOOPDEC_BR)
       return true;
     if (Cond.empty()) {
       FBB = TBB;
       TBB = I->getOperand(0).getMBB();
       Cond.push_back(MachineOperand::CreateImm(I->getOperand(1).getImm()));
+      // A second operand marks the counter branch, which decrements rc0.
+      if (I->getOpcode() == NUON::LOOPDEC_BR)
+        Cond.push_back(MachineOperand::CreateImm(1));
       continue;
     }
     // Two conditional branches.
@@ -176,7 +181,8 @@ unsigned NUONInstrInfo::removeBranch(MachineBasicBlock &MBB,
     --I;
     if (I->isDebugInstr())
       continue;
-    if (I->getOpcode() != NUON::BR && I->getOpcode() != NUON::BRCC)
+    if (I->getOpcode() != NUON::BR && I->getOpcode() != NUON::BRCC &&
+        I->getOpcode() != NUON::LOOPDEC_BR)
       break;
     I->eraseFromParent();
     I = MBB.end();
@@ -197,7 +203,9 @@ unsigned NUONInstrInfo::insertBranch(MachineBasicBlock &MBB,
     BuildMI(&MBB, DL, get(NUON::BR)).addMBB(TBB);
     return 1;
   }
-  BuildMI(&MBB, DL, get(NUON::BRCC)).addMBB(TBB).addImm(Cond[0].getImm());
+  BuildMI(&MBB, DL, get(Cond.size() > 1 ? NUON::LOOPDEC_BR : NUON::BRCC))
+      .addMBB(TBB)
+      .addImm(Cond[0].getImm());
   if (!FBB)
     return 1;
   BuildMI(&MBB, DL, get(NUON::BR)).addMBB(FBB);
@@ -208,4 +216,16 @@ bool NUONInstrInfo::reverseBranchCondition(
     SmallVectorImpl<MachineOperand> &Cond) const {
   Cond[0].setImm(NUON::getOppositeCondition(Cond[0].getImm()));
   return false;
+}
+
+bool NUONInstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
+  if (MI.getOpcode() != NUON::SET_RC0)
+    return false;
+  // st_s Sj,rc0
+  BuildMI(*MI.getParent(), MI, MI.getDebugLoc(), get(NUON::STS_ctl16))
+      .add(MI.getOperand(0))
+      .addImm(NUON::CtlBase + 0x1E0)
+      .addReg(NUON::RC0, RegState::ImplicitDefine);
+  MI.eraseFromParent();
+  return true;
 }

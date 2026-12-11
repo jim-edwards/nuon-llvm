@@ -20,6 +20,7 @@ add_llvm_target(NUONCodeGen
   NUONInstrInfo.cpp
   NUONISelDAGToDAG.cpp
   NUONISelLowering.cpp
+  NUONLoopCounter.cpp
   NUONPacketizer.cpp
   NUONRegisterInfo.cpp
   NUONSelectionDAGInfo.cpp
