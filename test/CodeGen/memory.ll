@@ -23,14 +23,16 @@ define i32 @ldu16(ptr %p) {
 }
 
 ; The byte and the mask $00FFFFFF are rotated right by eight times the
-; address, and the word is loaded, merged and stored back.
+; address, and the word is loaded, merged and stored back. The rotations go
+; into "and Si,<>Sj,Sk" and "or Si,<>Sj,Sk".
 ; CHECK-LABEL: _st8:
-; CHECK-DAG: asl #24,r1,[[V:r[0-9]+]]
 ; CHECK-DAG: asl #3,r0,[[R:r[0-9]+]]
 ; CHECK-DAG: mv_s #$ffffff,[[M:r[0-9]+]]
-; CHECK: ld_s (r0),[[W:r[0-9]+]]
-; CHECK-NEXT: nop
-; CHECK: st_s {{r[0-9]+}},(r0)
+; CHECK-DAG: ld_s (r0),[[W:r[0-9]+]]
+; CHECK: and [[M]],<>[[R]],[[W]]
+; CHECK: asl #24,r1,[[V:r[0-9]+]]
+; CHECK: or [[V]],<>[[R]],[[W]]
+; CHECK: st_s [[W]],(r0)
 define void @st8(ptr %p, i8 %v) {
   store i8 %v, ptr %p
   ret void
@@ -58,10 +60,10 @@ define i32 @mul(i32 %a, i32 %b) {
 ; A halfword that may cross a word boundary is stored as two bytes: the high
 ; byte at the address, the low byte after it.
 ; CHECK-LABEL: _st16u:
-; CHECK: mv_s #$ffffff,r3
-; CHECK: st_s r2,(r0)
+; CHECK: mv_s #$ffffff,{{r[0-9]+}}
+; CHECK: st_s {{r[0-9]+}},(r0)
 ; CHECK: add #1,r0,r0
-; CHECK: st_s r1,(r0)
+; CHECK: st_s {{r[0-9]+}},(r0)
 ; CHECK-NEXT: rts nop
 define void @st16u(ptr %p, i32 %v) {
   %t = trunc i32 %v to i16
@@ -69,13 +71,43 @@ define void @st16u(ptr %p, i32 %v) {
   ret void
 }
 
-; Aligned, it rewrites one word.
+; Aligned to two, it rewrites one word.
 ; CHECK-LABEL: _st16a:
-; CHECK: mv_s #$ffff,r3
-; CHECK: st_s r1,(r0)
+; CHECK: mv_s #$ffff,{{r[0-9]+}}
+; CHECK: st_s {{r[0-9]+}},(r0)
 ; CHECK-NEXT: rts nop
 define void @st16a(ptr %p, i32 %v) {
   %t = trunc i32 %v to i16
   store i16 %t, ptr %p, align 2
   ret void
+}
+
+; Where the byte sits in its word is known from the alignment, or from a
+; global's: the mask and the shift are constants.
+; CHECK-LABEL: _st8lane:
+; CHECK-NOT: asl #3
+; CHECK: and #$ff00ffff,
+; CHECK: rts
+define void @st8lane(ptr align 4 %p, i8 %v) {
+  %q = getelementptr i8, ptr %p, i32 1
+  store i8 %v, ptr %q, align 1
+  ret void
+}
+
+@g = global [8 x i8] zeroinitializer, align 4
+; CHECK-LABEL: _st8global:
+; CHECK-NOT: asl #3
+; CHECK: and #-256,
+; CHECK: rts
+define void @st8global(i8 %v) {
+  store i8 %v, ptr getelementptr (i8, ptr @g, i32 7)
+  ret void
+}
+
+; Scaled indexing: "add Si,>>#-n,Sk" adds Si shifted left by n.
+; CHECK-LABEL: _index:
+; CHECK: add r1,>>#-2,r0
+define ptr @index(ptr %p, i32 %i) {
+  %q = getelementptr i32, ptr %p, i32 %i
+  ret ptr %q
 }

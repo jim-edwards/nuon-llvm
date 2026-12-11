@@ -124,6 +124,8 @@ bool usesSharedPort(unsigned Opc) {
   case NUON::EOR_rshrr32:
   case NUON::AND_rrotr32:
   case NUON::OR_rrotr32:
+  case NUON::AND_rrotr32_t:
+  case NUON::OR_rrotr32_t:
   case NUON::EOR_rrotr32:
   case NUON::FTST_rshrr32:
   case NUON::FTST_rrotr32:

@@ -35,6 +35,9 @@
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/IR/DerivedTypes.h"
+#include "llvm/IR/GlobalValue.h"
+#include "llvm/IR/Operator.h"
+#include "llvm/Support/KnownBits.h"
 #include "llvm/Support/ErrorHandling.h"
 
 using namespace llvm;
@@ -523,6 +526,53 @@ SDValue NUONTargetLowering::lowerSTORE(SDValue Op, SelectionDAG &DAG) const {
   SDValue Word = DAG.getMemIntrinsicNode(
       NUONISD::LOADW, DL, DAG.getVTList(MVT::i32, MVT::Other),
       {ST->getChain(), Ptr}, MVT::i32, LoadMMO);
+
+  // When the place of the byte or halfword in its word is known, the masks
+  // and shifts are constants.
+  std::optional<unsigned> Lane;
+  if (ST->getAlign() >= Align(4)) {
+    Lane = 0;
+  } else {
+    KnownBits KB = DAG.computeKnownBits(Ptr);
+    if ((KB.Zero | KB.One).extractBits(2, 0).isAllOnes())
+      Lane = KB.One.extractBitsAsZExtValue(2, 0);
+  }
+  // The IR address: a constant offset from a global, or from a pointer to a
+  // structure, which C requires to be aligned as the structure is.
+  if (!Lane && MMO->getValue()) {
+    const DataLayout &DLay = DAG.getDataLayout();
+    const Value *V = MMO->getValue();
+    APInt Off(DLay.getIndexTypeSizeInBits(V->getType()), 0);
+    const Value *Base =
+        V->stripAndAccumulateConstantOffsets(DLay, Off, true);
+    Align BaseAlign = Base->getPointerAlignment(DLay);
+    if (auto *GEP = dyn_cast<GEPOperator>(V))
+      if (GEP->getPointerOperand()->stripPointerCasts() == Base &&
+          GEP->getSourceElementType()->isStructTy())
+        BaseAlign = std::max(BaseAlign,
+                             DLay.getABITypeAlign(GEP->getSourceElementType()));
+    if (BaseAlign >= Align(4))
+      Lane = (uint64_t)(Off.getSExtValue() + MMO->getOffset()) & 3;
+  }
+  if (Lane && (Bits == 8 || (*Lane & 1) == 0)) {
+    unsigned Shift = 32 - Bits - 8 * *Lane;
+    uint32_t Keep = ~(((1u << Bits) - 1) << Shift);
+    SDValue Val = DAG.getNode(
+        ISD::SRL, DL, MVT::i32,
+        DAG.getNode(ISD::SHL, DL, MVT::i32, ST->getValue(),
+                    DAG.getConstant(32 - Bits, DL, MVT::i32)),
+        DAG.getConstant(8 * *Lane, DL, MVT::i32));
+    SDValue New = DAG.getNode(
+        ISD::OR, DL, MVT::i32,
+        DAG.getNode(ISD::AND, DL, MVT::i32, Word,
+                    DAG.getConstant(Keep, DL, MVT::i32)),
+        Val);
+    return DAG.getMemIntrinsicNode(NUONISD::STOREW, DL,
+                                   DAG.getVTList(MVT::Other),
+                                   {Word.getValue(1), New, Ptr}, MVT::i32,
+                                   StoreMMO);
+  }
+
   SDValue Rot = DAG.getNode(ISD::SHL, DL, MVT::i32, Ptr,
                             DAG.getConstant(3, DL, MVT::i32));
   uint32_t Mask = Bits == 8 ? 0x00FFFFFFu : 0x0000FFFFu;
@@ -538,6 +588,30 @@ SDValue NUONTargetLowering::lowerSTORE(SDValue Op, SelectionDAG &DAG) const {
                                  DAG.getVTList(MVT::Other),
                                  {Word.getValue(1), New, Ptr}, MVT::i32,
                                  StoreMMO);
+}
+
+// A global's address has the global's alignment.
+void NUONTargetLowering::computeKnownBitsForTargetNode(
+    const SDValue Op, KnownBits &Known, const APInt &DemandedElts,
+    const SelectionDAG &DAG, unsigned Depth) const {
+  Known.resetAll();
+  if (Op.getOpcode() != NUONISD::WRAPPER)
+    return;
+  auto *GA = dyn_cast<GlobalAddressSDNode>(Op.getOperand(0));
+  if (!GA)
+    return;
+  const GlobalValue *GV = GA->getGlobal();
+  Align A = GV->getPointerAlignment(DAG.getDataLayout());
+  unsigned LowBits = std::min<unsigned>(Log2(A), 2);
+  if (!LowBits)
+    return;
+  uint64_t Low = GA->getOffset() & ((1u << LowBits) - 1);
+  for (unsigned I = 0; I != LowBits; ++I) {
+    if (Low & (1u << I))
+      Known.One.setBit(I);
+    else
+      Known.Zero.setBit(I);
+  }
 }
 
 //===----------------------------------------------------------------------===//

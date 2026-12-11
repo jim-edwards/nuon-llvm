@@ -24,6 +24,14 @@ public:
   NUONTargetLowering(const TargetMachine &TM, const NUONSubtarget &STI);
 
   SDValue LowerOperation(SDValue Op, SelectionDAG &DAG) const override;
+  // Two shifts are smaller than a shift and a 32-bit mask.
+  bool shouldFoldConstantShiftPairToMask(const SDNode *N) const override {
+    return false;
+  }
+  void computeKnownBitsForTargetNode(const SDValue Op, KnownBits &Known,
+                                     const APInt &DemandedElts,
+                                     const SelectionDAG &DAG,
+                                     unsigned Depth = 0) const override;
 
   SDValue LowerFormalArguments(SDValue Chain, CallingConv::ID CallConv,
                                bool IsVarArg,

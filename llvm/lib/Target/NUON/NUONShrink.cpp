@@ -128,6 +128,9 @@ bool NUONShrink::shrink(MachineInstr &MI) {
       Short = isInt<5>(N) ? NUON::EOR_ri16 : NUON::EOR_ri48;
       break;
     }
+    // add and sub have a 32-bit form for ten-bit immediates.
+    if ((Short == NUON::ADD_ri48 || Short == NUON::SUB_ri48) && isUInt<10>(N))
+      Short = Short == NUON::ADD_ri48 ? NUON::ADD_ir32 : NUON::SUB_ir32;
     replace(MI, *TII, Short, reg(0), &MI.getOperand(1));
     return true;
   }
@@ -143,6 +146,16 @@ bool NUONShrink::shrink(MachineInstr &MI) {
     replace(MI, *TII, Short, reg(0), &MI.getOperand(1));
     return true;
   }
+  // cmp #nn,Sk has a 32-bit form for ten-bit immediates.
+  case NUON::CMP_ri48:
+    if (MI.getOperand(0).isImm() && isUInt<10>(MI.getOperand(0).getImm())) {
+      BuildMI(*MI.getParent(), MI, MI.getDebugLoc(), TII->get(NUON::CMP_nn32))
+          .add(MI.getOperand(0))
+          .add(MI.getOperand(1));
+      MI.eraseFromParent();
+      return true;
+    }
+    return false;
   // sub a,#0,c: c = 0 - a.
   case NUON::SUB_rir32:
     if (reg(0) == reg(1) && MI.getOperand(2).getImm() == 0) {

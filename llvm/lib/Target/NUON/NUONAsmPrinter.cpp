@@ -175,6 +175,31 @@ void NUONAsmPrinter::lowerInstruction(const MachineInstr &MI,
   default:
     break;
   }
+  // Codegen copies that tie a source to the destination print as the
+  // originals, without the tied source (the last operand).
+  unsigned Untied = 0;
+  switch (MI.getOpcode()) {
+  case NUON::AND_rrotr32_t:
+    Untied = NUON::AND_rrotr32;
+    break;
+  case NUON::OR_rrotr32_t:
+    Untied = NUON::OR_rrotr32;
+    break;
+  case NUON::ADD_rshr32_t:
+    Untied = NUON::ADD_rshr32;
+    break;
+  case NUON::SUB_rshr32_t:
+    Untied = NUON::SUB_rshr32;
+    break;
+  default:
+    break;
+  }
+  if (Untied) {
+    Inst.setOpcode(Untied);
+    for (unsigned I = 0, E = MI.getNumExplicitOperands() - 1; I != E; ++I)
+      Inst.addOperand(lowerOperand(MI.getOperand(I)));
+    return;
+  }
   if (MI.isPseudo())
     report_fatal_error("pseudo instruction left in NUON code");
   Inst.setOpcode(MI.getOpcode());

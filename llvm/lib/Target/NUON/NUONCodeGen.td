@@ -219,3 +219,51 @@ def : Pat<(i32 (sextloadi16 GPR:$p)), (ASR_rir32 16, (LDW_ind32 GPR:$p))>;
 // word.
 def : Pat<(store GPR:$v, GPR:$p), (STS_ind16 GPR:$v, GPR:$p)>;
 def : Pat<(NUONstorew GPR:$v, GPR:$p), (STS_ind16 GPR:$v, GPR:$p)>;
+
+//===----------------------------------------------------------------------===//
+// Forms that read their destination
+//===----------------------------------------------------------------------===//
+
+// "and Si,<>Sj,Sk", "or Si,<>Sj,Sk" and "add Si,>>#m,Sk" combine Sk with a
+// rotated or shifted Si. The instruction definitions leave out that they
+// read Sk (the assembler has no use for it); these copies, printed as the
+// originals, tie it to the destination for the register allocator.
+let isCodeGenOnly = 1, DecoderNamespace = "NUONCodeGen", Defs = [CC] in {
+let Constraints = "$c = $c_in" in {
+def AND_rrotr32_t : ALU32_abc<0x3, 0b110, (outs GPR:$c),
+                              (ins GPR:$a, GPR:$b, GPR:$c_in),
+                              "and\t$a,<>$b,$c">;
+def OR_rrotr32_t : ALU32_abc<0x5, 0b110, (outs GPR:$c),
+                             (ins GPR:$a, GPR:$b, GPR:$c_in),
+                             "or\t$a,<>$b,$c">;
+}
+let Constraints = "$b = $b_in" in {
+def ADD_rshr32_t : ALU32_abc<0x0, 0b101, (outs GPR:$b),
+                             (ins GPR:$a, s5imm:$c, GPR:$b_in),
+                             "add\t$a,>>$c,$b">;
+def SUB_rshr32_t : ALU32_abc<0x1, 0b101, (outs GPR:$b),
+                             (ins GPR:$a, s5imm:$c, GPR:$b_in),
+                             "sub\t$a,>>$c,$b">;
+}
+}
+
+def immShl1to15 : ImmLeaf<i32, [{ return Imm >= 1 && Imm <= 15; }]>;
+def immSra1to15 : ImmLeaf<i32, [{ return Imm >= 1 && Imm <= 15; }]>;
+def NegShift : SDNodeXForm<imm, [{
+  return CurDAG->getSignedTargetConstant(-N->getSExtValue(), SDLoc(N),
+                                         MVT::i32);
+}]>;
+
+let AddedComplexity = 3 in {
+def : Pat<(and (rotr GPR:$m, GPR:$r), GPR:$w),
+          (AND_rrotr32_t GPR:$m, GPR:$r, GPR:$w)>;
+def : Pat<(or (rotr GPR:$v, GPR:$r), GPR:$w),
+          (OR_rrotr32_t GPR:$v, GPR:$r, GPR:$w)>;
+// x + (y << n), x + (y >> n) and x - (y << n): scaled indexing.
+def : Pat<(add GPR:$x, (shl GPR:$y, immShl1to15:$n)),
+          (ADD_rshr32_t GPR:$y, (NegShift imm:$n), GPR:$x)>;
+def : Pat<(add GPR:$x, (sra GPR:$y, immSra1to15:$n)),
+          (ADD_rshr32_t GPR:$y, imm:$n, GPR:$x)>;
+def : Pat<(sub GPR:$x, (shl GPR:$y, immShl1to15:$n)),
+          (SUB_rshr32_t GPR:$y, (NegShift imm:$n), GPR:$x)>;
+}
