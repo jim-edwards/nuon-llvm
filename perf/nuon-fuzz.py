@@ -135,9 +135,9 @@ class Gen:
         if k == 23:
             return "(u32)(((s64)(s32)%s * (s32)%s) >> %d)" % (
                 e(), e(), self.r.randint(0, 40))
-        if k == 24 and self.callees:
-            f = self.r.choice(self.callees)
-            return "%s(%s, %s)" % (f, e(), e())
+        if k == 24:
+            x, n = e(), self.r.randint(1, 31)
+            return "((%s << %d) | (%s >> %d))" % (x, n, x, 32 - n)
         if k == 25:
             return "(%s * %du)" % (e(), self.r.choice([2, 3, 5, 12, 31, 100]))
         if k == 26:
@@ -162,7 +162,19 @@ class Gen:
 
     def stmt(self, scope, locals_, depth):
         k = self.r.random()
-        if depth > 1 or k < 0.5:
+        if self.callees and self.r.random() < 0.12:
+            # A call changes globals, and C leaves unspecified whether the
+            # rest of an expression reads them before or after the call: so
+            # calls are statements of their own, their arguments free of
+            # calls, and only a local takes part in a compound assignment.
+            f = self.r.choice(self.callees)
+            call = "%s(%s, %s)" % (f, self.expr(scope), self.expr(scope))
+            if locals_ and self.r.random() < 0.5:
+                op = self.r.choice(["=", "+=", "^=", "-=", "|="])
+                self.emit("%s %s %s;" % (self.r.choice(locals_), op, call))
+            else:
+                self.emit("%s = %s;" % (self.lvalue(scope, locals_), call))
+        elif depth > 1 or k < 0.5:
             lv = self.lvalue(scope, locals_)
             op = self.r.choice(["=", "=", "+=", "^=", "-=", "|="])
             self.emit("%s %s %s;" % (lv, op, self.expr(scope)))

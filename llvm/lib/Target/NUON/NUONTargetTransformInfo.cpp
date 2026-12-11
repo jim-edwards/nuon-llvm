@@ -154,8 +154,11 @@ void NUONTTIImpl::getUnrollingPreferences(
   // A loop's overhead is a counter update, a compare and a branch whose
   // delay slots often go unfilled, so unrolling a short loop pays; but the
   // whole program shares a 4 KB instruction cache. Unroll completely only
-  // when the result stays small, a little more at -O3.
-  UP.Threshold = OptLevel == CodeGenOptLevel::Aggressive ? 60 : 32;
+  // when the result stays small, at -O3 too: larger thresholds made the
+  // performance tests both bigger and slower.
+  UP.Threshold = 32;
+  if (UnrollThreshold)
+    UP.Threshold = UnrollThreshold;
   // A loop that calls something, or whose floating point, division or
   // 64-bit multiplication becomes calls, spends its time there; unrolling
   // it saves little and copies every argument setup.

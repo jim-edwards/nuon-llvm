@@ -30,7 +30,6 @@ class NUONTTIImpl final : public BasicTTIImplBase<NUONTTIImpl> {
 
   const NUONSubtarget *ST;
   const NUONTargetLowering *TLI;
-  CodeGenOptLevel OptLevel;
 
   const NUONSubtarget *getST() const { return ST; }
   const NUONTargetLowering *getTLI() const { return TLI; }
@@ -38,7 +37,7 @@ class NUONTTIImpl final : public BasicTTIImplBase<NUONTTIImpl> {
 public:
   explicit NUONTTIImpl(const NUONTargetMachine *TM, const Function &F)
       : BaseT(TM, F.getDataLayout()), ST(TM->getSubtargetImpl(F)),
-        TLI(ST->getTargetLowering()), OptLevel(TM->getOptLevel()) {}
+        TLI(ST->getTargetLowering()) {}
 
   unsigned getNumberOfRegisters(unsigned ClassID) const override {
     bool Vector = ClassID == 1;
