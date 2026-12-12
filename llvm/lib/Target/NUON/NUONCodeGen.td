@@ -304,6 +304,11 @@ def SUB_rshr32_t : ALU32_abc<0x1, 0b101, (outs GPR:$b),
                              (ins GPR:$a, s5imm:$c, GPR:$b_in),
                              "sub\t$a,>>$c,$b">;
 }
+// bits #n,>>#m,Sk: Sk = (Sk >> m) & (2^(n+1) - 1).
+let Constraints = "$a = $a_in" in
+def BITS_ri32_t : ALU32_abc<0x8, 0b001, (outs GPR:$a),
+                            (ins u5imm:$c, u5imm:$b, GPR:$a_in),
+                            "bits\t$c,>>$b,$a">;
 // abs Sk: the 16-bit form, in place.
 let Constraints = "$sk = $sk_in" in
 def ABS16_t : ALU16<0b0011, (outs GPR:$sk), (ins GPR:$sk_in), "abs\t$sk"> {
@@ -340,6 +345,26 @@ def : Pat<(sub GPR:$x, (shl GPR:$y, immShl1to15:$n)),
 let hasSideEffects = 1, mayLoad = 1, mayStore = 1, Defs = [RC0] in
 def SET_RC0 : NUONPseudo<(outs), (ins GPR:$n),
                          [(int_set_loop_iterations GPR:$n)]>;
+
+// A field of a word: bits for a shift and a mask, or a mask too wide for
+// and's short immediate.
+def immLowMask : ImmLeaf<i32, [{
+  return isMask_32((uint32_t)Imm) && (uint32_t)Imm != 0xFFFFFFFFu;
+}]>;
+def immLowMaskWide : ImmLeaf<i32, [{
+  return isMask_32((uint32_t)Imm) && Imm > 15 && (uint32_t)Imm != 0xFFFFFFFFu;
+}]>;
+def MaskWidth : SDNodeXForm<imm, [{
+  return CurDAG->getTargetConstant(
+      llvm::popcount((uint32_t)N->getZExtValue()) - 1, SDLoc(N), MVT::i32);
+}]>;
+def UseBits : Predicate<"NUON::useBits()">;
+let AddedComplexity = 4, Predicates = [UseBits] in {
+def : Pat<(and (srl GPR:$x, immU5:$m), immLowMask:$k),
+          (BITS_ri32_t (MaskWidth imm:$k), imm:$m, GPR:$x)>;
+def : Pat<(and GPR:$x, immLowMaskWide:$k),
+          (BITS_ri32_t (MaskWidth imm:$k), 0, GPR:$x)>;
+}
 
 def : Pat<(abs GPR:$x), (ABS16_t GPR:$x)>;
 def : Pat<(NUONsat GPR:$x, timm:$n), (SAT_rir32 timm:$n, GPR:$x)>;

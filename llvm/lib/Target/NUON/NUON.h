@@ -26,6 +26,8 @@ namespace NUON {
 // Whether compiled code runs from local memory (-mlocal) rather than the
 // instruction cache.
 bool isLocalCode();
+// Whether fields are taken out of words with bits (-nuon-bits).
+bool useBits();
 } // namespace NUON
 void initializeNUONDAGToDAGISelLegacyPass(PassRegistry &);
 void initializeNUONPacketizerPass(PassRegistry &);

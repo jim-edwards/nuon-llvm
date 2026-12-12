@@ -958,6 +958,25 @@ int NUONPacketizer::runSegment(ArrayRef<MachineInstr *> Seg,
       for (auto [P, Lat] : Into)
         if (!reaches(Nodes, D, P))
           addEdge(Nodes, P, D, Lat ? Lat - 1 : 0);
+      // And for every flag write the reader waits for, further back: one
+      // left behind an input that waits for the definition could not be
+      // placed while the value is open.
+      std::vector<bool> Before(Nodes.size(), false);
+      SmallVector<unsigned, 16> Work{R};
+      while (!Work.empty()) {
+        unsigned X = Work.pop_back_val();
+        for (unsigned P = 0; P != Nodes.size(); ++P)
+          if (!Before[P])
+            for (auto &E : Nodes[P].Succs)
+              if (E.first == X) {
+                Before[P] = true;
+                Work.push_back(P);
+                break;
+              }
+      }
+      for (unsigned P = 0; P != Nodes.size(); ++P)
+        if (Before[P] && P != D && Nodes[P].DeadCCDef && !reaches(Nodes, D, P))
+          addEdge(Nodes, P, D, 0);
     }
   }
   // What the branch or call at the end needs comes first, so that the rest

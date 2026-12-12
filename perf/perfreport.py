@@ -543,7 +543,7 @@ def main(args):
                 a("%s.\n" % about[g])
             a("![%s by level](images/perf/game-%s.svg)\n" % (g, g))
             a("| Level | SDK frames | clang frames | Frames | Start-up | "
-              "SDK bytes | clang bytes | Size | Frames, by link order |")
+              "SDK bytes | clang bytes | Size | Frames, link orders |")
             a("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
             for level in LEVELS:
                 sd, cl = gidx.get((g, "sdk", level)), gidx.get((g, "clang", level))
@@ -559,7 +559,8 @@ def main(args):
                      sd["cold"]["cycles"] / cl["cold"]["cycles"],
                      sd["size"]["code"], cl["size"]["code"],
                      sd["size"]["code"] / cl["size"]["code"],
-                     " ".join("%.2f" % v for v in spread)))
+                     "%.2f–%.2f" % (min(spread), max(spread))
+                     if spread else ""))
             a("")
         if "doom" in games:
             a("clang's Doom is faster at every level. Its code is smaller at "
@@ -573,10 +574,12 @@ def main(args):
           "instruction cache, so where each function lands matters: the same "
           "build runs up to a tenth faster or slower when its objects are "
           "linked in another order. Each build is linked in the makefile's "
-          "order and in seven fixed shuffles of it, and its time is the "
-          "mean (the last column has each order's ratio, the SDK's link "
-          "order against clang's same order). Even so a ratio is only good "
-          "to about 5%.\n")
+          "order and in fixed shuffles of it, %d orders in all, and its "
+          "time is the mean (the last column has the range of the orders' "
+          "ratios, the SDK's link order against clang's same order). A "
+          "ratio of the means is good to about 3%%.\n"
+          % max(len(r.get("layouts", [])) for r in data["results"]
+                if r["test"] in games))
         a("![Where the cycles go, Doom](images/perf/game-cycles.svg)\n")
         a("Most of a frame waits for the caches, the same for both "
           "compilers: the game walks far more data and code than the "

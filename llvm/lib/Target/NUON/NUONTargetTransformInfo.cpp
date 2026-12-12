@@ -7,9 +7,11 @@
 //===----------------------------------------------------------------------===//
 
 #include "NUONTargetTransformInfo.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/CFG.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/Support/CommandLine.h"
 
@@ -145,6 +147,84 @@ int NUONTTIImpl::getInliningLastCallToStaticBonus() const {
   if (LastCallBonus >= 0)
     return LastCallBonus;
   return 200;
+}
+
+static cl::opt<unsigned> CopyPenalty(
+    "nuon-inline-copy-penalty", cl::init(50), cl::Hidden,
+    cl::desc("How much lower the NUON inlining threshold is for each other "
+             "copy of a function that inlining a call outside a busy loop "
+             "makes"));
+static cl::opt<unsigned> CopyPenaltyMax(
+    "nuon-inline-copy-penalty-max", cl::init(225), cl::Hidden,
+    cl::desc("The most the NUON inlining threshold is lowered for copies"));
+
+// Whether a call is in a loop that spends its time there: in a cycle of its
+// function that calls nothing else outside the file (whose time would
+// dwarf the call's). Large functions count as one big loop.
+static bool inBusyLoop(const CallBase *CB) {
+  const BasicBlock *BB = CB->getParent();
+  SmallPtrSet<const BasicBlock *, 32> Ahead, Behind;
+  SmallVector<const BasicBlock *, 32> Work(succ_begin(BB), succ_end(BB));
+  while (!Work.empty()) {
+    const BasicBlock *B = Work.pop_back_val();
+    if (Ahead.size() > 512)
+      return true;
+    if (Ahead.insert(B).second)
+      Work.append(succ_begin(B), succ_end(B));
+  }
+  if (!Ahead.count(BB))
+    return false;
+  Work.assign(pred_begin(BB), pred_end(BB));
+  while (!Work.empty()) {
+    const BasicBlock *B = Work.pop_back_val();
+    if (Behind.insert(B).second)
+      Work.append(pred_begin(B), pred_end(B));
+  }
+  for (const BasicBlock *B : Ahead) {
+    if (!Behind.count(B))
+      continue;
+    for (const Instruction &I : *B) {
+      auto *Call = dyn_cast<CallBase>(&I);
+      if (!Call || Call == CB || isa<IntrinsicInst>(Call))
+        continue;
+      const Function *F = Call->getCalledFunction();
+      if (!F || F->isDeclaration())
+        return false;
+    }
+  }
+  return true;
+}
+
+// Each call inlined is a copy of the function, which all the program's code
+// then shares the 4 KB instruction cache with, while a call costs only its
+// jsr, a few moves and the callee's register saves: a few cycles, which
+// count only where the call is made over and over. A call outside a busy
+// loop to a function that is called from other places too (or stays for its
+// address, or for other files) is inlined only when the function is
+// smaller the more copies of it there would be. GCC 2.95 inlines no such
+// function before -O3, and few after; functions declared inline keep
+// LLVM's threshold, as GCC inlines them too. (A negative adjustment wraps
+// around in the unsigned result; the patched InlineCost.cpp adds it as an
+// int and keeps the threshold from going below zero.)
+unsigned NUONTTIImpl::adjustInliningThreshold(const CallBase *CB) const {
+  const Function *Callee = CB->getCalledFunction();
+  const Function *Caller = CB->getFunction();
+  if (!Callee || !CopyPenalty || Caller->hasOptSize() ||
+      Callee->hasFnAttribute(Attribute::InlineHint))
+    return 0;
+  unsigned Calls = 0;
+  bool Stays = !Callee->hasLocalLinkage();
+  for (const User *U : Callee->users()) {
+    auto *Call = dyn_cast<CallBase>(U);
+    if (Call && Call->getCalledOperand() == Callee)
+      ++Calls;
+    else
+      Stays = true;
+  }
+  unsigned Copies = Stays ? Calls : Calls - 1;
+  if (!Copies || inBusyLoop(CB))
+    return 0;
+  return -std::min(CopyPenalty * Copies, unsigned(CopyPenaltyMax));
 }
 
 void NUONTTIImpl::getUnrollingPreferences(

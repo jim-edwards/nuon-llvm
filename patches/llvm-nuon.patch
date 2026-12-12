@@ -1057,6 +1057,34 @@ index c5af2325..b9363288 100644
      mips,        // MIPS: mips, mipsallegrex, mipsr6
      mipsel,      // MIPSEL: mipsel, mipsallegrexe, mipsr6el
      mips64,      // MIPS64: mips64, mips64r6, mipsn32, mipsn32r6
+diff --git a/llvm/lib/Analysis/InlineCost.cpp b/llvm/lib/Analysis/InlineCost.cpp
+index 73f7f5e6..23e7f6e2 100644
+--- a/llvm/lib/Analysis/InlineCost.cpp
++++ b/llvm/lib/Analysis/InlineCost.cpp
+@@ -1444,7 +1444,10 @@ private:
+     // CallAnalyzer
+     int SingleBBBonusPercent = 50;
+     int VectorBonusPercent = TTI.getInlinerVectorBonusPercent();
+-    Threshold += TTI.adjustInliningThreshold(&CandidateCall);
++    // A target may lower the threshold (a negative int in the unsigned
++    // result), not below zero.
++    Threshold = std::max<int>(
++        Threshold + (int)TTI.adjustInliningThreshold(&CandidateCall), 0);
+     Threshold *= TTI.getInliningThresholdMultiplier();
+     SingleBBBonus = Threshold * SingleBBBonusPercent / 100;
+     VectorBonus = Threshold * VectorBonusPercent / 100;
+@@ -2181,7 +2184,10 @@ void InlineCostCallAnalyzer::updateThreshold(CallBase &Call, Function &Callee) {
+     }
+   }
+ 
+-  Threshold += TTI.adjustInliningThreshold(&Call);
++  // A target may lower the threshold (a negative int in the unsigned
++  // result), not below zero.
++  Threshold =
++      std::max<int>(Threshold + (int)TTI.adjustInliningThreshold(&Call), 0);
+ 
+   // Finally, take the target-specific inlining threshold multiplier into
+   // account.
 diff --git a/llvm/lib/BinaryFormat/ELF.cpp b/llvm/lib/BinaryFormat/ELF.cpp
 index 4b430bc2..204a22ab 100644
 --- a/llvm/lib/BinaryFormat/ELF.cpp

@@ -286,6 +286,15 @@ class Toolchains:
         return None
 
 
+# A test's data, at the same addresses whatever the size of its code: the
+# data cache's hits and misses then depend on the test and the compiler's
+# code for it, not on where the code before the data happens to end. The
+# sections start at different places in the cache's sets.
+DATA_SECTIONS = {"data": 0x80040000, "rodata": 0x80044100,
+                 ".rodata": 0x80046180, "bss": 0x80048200,
+                 "comm": 0x80070300, "heap": 0x80078400}
+
+
 def build_one(tc, out_dir, test, compiler, level, source=None):
     """Builds one program (perf/tests/TEST.c, or source); returns (cof
     path, size of the test's object, error)."""
@@ -305,7 +314,7 @@ def build_one(tc, out_dir, test, compiler, level, source=None):
     if COMPILERS[compiler].get("size_only"):
         return None, object_size(objs[-1]), None
     cof = os.path.join(d, test + ".cof")
-    err = tc.link(compiler, objs, cof)
+    err = tc.link(compiler, objs, cof, sections=DATA_SECTIONS)
     if err:
         return None, None, err
     return cof, object_size(objs[-1]), None
@@ -353,7 +362,7 @@ GAMES = {
         # doom1.wad goes where the port's CD loader put it.
         "data": {"wad": ("doom1.wad", 0x40300000, "doom_wad")},
         "libs": ["-lmutil", "-lm"],
-        "layouts": 8,
+        "layouts": 32,
         # Checksums of the drawing requests after the first frame and
         # after the last: those of the SDK's -O0 build.
         "expect": (0xdffcddd0, 0x98b91a8d),

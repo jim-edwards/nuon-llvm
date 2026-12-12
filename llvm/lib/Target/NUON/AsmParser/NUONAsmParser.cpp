@@ -840,7 +840,8 @@ void NUONAsmParser::selectEncoding(MCInst &Inst, bool TwoOperandSyntax) {
   //    and rotated (and/or/eor) forms, then the extended one;
   //  * "op #imm,Sj,Sk": a 32-bit or 64-bit three-operand form, except that
   //    add/sub with Sj == Sk use the 16-bit form or its 48-bit extension.
-  //  add/sub of a negative value become sub/add of its magnitude.
+  //  add/sub of a negative value that fits the 16-bit or "#nn" form
+  //  become sub/add of its magnitude.
   // With -nuon-exact-encoding only the size of the written form is chosen.
   struct AddSubForms {
     unsigned Ri16, Ir32, Ishr32, Ri48, Irr32, Irr64;
@@ -862,14 +863,14 @@ void NUONAsmParser::selectEncoding(MCInst &Inst, bool TwoOperandSyntax) {
     V = sext32(V);
     if (fitsU(V, 5))
       return set(F.Ri16, {Sk, Imm(V)});
+    // llama takes the other operation on the magnitude of a negative
+    // number for the 16-bit and "#nn" forms, not the shifted one.
     if (Llama && V < 0) {
       int64_t NV = -V;
       if (fitsU(NV, 5))
         return set(G.Ri16, {Sk, Imm(NV)});
       if (fitsU(NV, 10))
         return set(G.Ir32, {Sk, Imm(NV)});
-      if (asShiftedU5(NV, N, M))
-        return set(G.Ishr32, {Sk, Imm(N), Imm(M)});
     }
     if (fitsU(V, 10))
       return set(F.Ir32, {Sk, Imm(V)});

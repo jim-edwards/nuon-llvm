@@ -91,6 +91,12 @@ but the next cacheable access waits for its fill. The cost of each mark is
 measured (two marks back to back) and taken off. Nuance runs the BIOS
 itself, and BIOS calls cost a cycle each: the timed parts make none.
 
+A test's data sections and heap are linked at fixed addresses
+(`DATA_SECTIONS` in `nuon-perf.py`), the same for both compilers, so that a
+change to the size of the code does not move the data and with it the data
+cache's conflicts: before, `dhry`'s time moved by six per cent with code
+that ran the same packets.
+
 **Size** is the bytes in the code sections of the test's object file: what
 the compiler made of the test, without the harness or the libraries.
 
@@ -133,11 +139,13 @@ them is kept in this repository). `--games doom` picks games, and
   own objects. The SDK build uses the port's flags apart from `-O`; clang's
   adds `-std=gnu89` and keeps 1990s C's implicit declarations as warnings.
 
-A game is 230 KB of code against a 4 KB direct-mapped instruction cache, so
+A game is 200 KB of code against a 4 KB direct-mapped instruction cache, so
 where each function lands changes its time by as much as a tenth. Each
 build is therefore linked in several orders (the makefile's, then fixed
-shuffles; `--layouts` sets how many, default 8) and its time is the mean;
-`layouts` in the results has each one.
+shuffles; `--layouts` sets how many, default 32) and its time is the mean;
+`layouts` in the results has each one. With 8 orders the mean still moved
+by six per cent between runs that should agree; with 32 it is good to
+about two per cent.
 
 ## Fuzzing
 

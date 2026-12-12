@@ -117,8 +117,9 @@ the instruction was written:
   and rotated (and/or/eor only) forms, then the extended form.
 - `op #imm,Sj,Sk` keeps a three-operand encoding. The exception is add/sub
   with Sj = Sk, which uses the 16-bit form or its 48-bit extension.
-- add/sub of a negative constant become sub/add when that gives a shorter
-  form.
+- add/sub of a negative constant become sub/add when that gives the 16-bit
+  or `#nn` form, not the shifted one (the carry then differs from what was
+  written, as llama has it).
 - Three-register forms with a repeated register become 16-bit forms,
   swapping the operands of commutative operations.
 - `bset`, `bclr`, `not` and `lsl` are aliases. `mul_sv` never uses its 16-bit
@@ -494,8 +495,13 @@ needs to look back. A register move may go out as the MEM unit's `mv_s` or
 the ALU's `copy`, whichever unit is free.
 
 `NUONShrink.cpp` turns three-operand ALU instructions whose destination is a
-source into the 16-bit (or 48-bit) two-operand forms, and 48-bit immediates
-that fit ten bits into the 32-bit forms; register allocation hints favour
+source into the 16-bit (or 48-bit) two-operand forms, and gives a large
+immediate in place the 32-bit form llama would choose: ten bits fit `#nn`,
+five bits shifted left fit `#n,>>#-s`, an `and`, `or` or `eor` mask that is
+a small number rotated fits `#n,<>#m`, and `add`/`sub` of a negative number
+becomes `sub`/`add` of its magnitude when nothing reads the flags it sets
+(the carry differs, and an `add` may be the low half of a 64-bit sum whose
+`addwc` takes it); register allocation hints favour
 those shapes. It also drops `cmp #0` after the ALU instruction that computed
 the register, moving that instruction down to the compare when needed, when
 only zero and sign are tested.
@@ -510,7 +516,17 @@ Byte and 16-bit loads use `ld_b` and `ld_w`, which put the value in the
 high bits of the register and zero the rest; a shift moves it down, and the
 combiner knows the low bits are zero, so a loaded byte shifted back up costs
 nothing. Only a bare register addresses memory: no offsets, which the
-optimizers are told. There is no narrow store to ordinary memory, so a byte
+optimizers are told. Scalar loads ignore the low two address bits, so when
+the place of a byte or halfword in its word is known (as for stores, below)
+it may be loaded as the word, with the 16-bit `ld_s`, and taken out with a
+shift or `bits #n,>>#m` (a shift and a mask, which also serves any mask
+too wide for `and`'s short immediate). That pays when another load reads the
+same word before the same stores, as `mgcc` finds too: the fields of one
+word (`p->type`, `p->flags`) share one load and one address. Alone, the word
+is used only where it costs no more instructions than `ld_b` or `ld_w` and
+a shift: not for a sign-extended field below the top of its word (two
+shifts), nor for one at the top whose low bits are left as they come.
+Volatile accesses keep their size. There is no narrow store to ordinary memory, so a byte
 or 16-bit store reads the word that holds it, merges the new value in with a
 mask, and writes the word back. When the place of the byte in its word is
 known (from the alignment, the address's known bits, a constant offset from
@@ -594,6 +610,22 @@ Beyond the packets:
   function is small (200, not 15000), since merging a large function into a
   loop raises the register pressure there; constants are rematerialized
   rather than kept in callee-saved registers, which cost a saved group.
+- **Inlining counts the copies.** A call costs a few cycles, which count
+  only where it is made over and over; each call inlined is another copy of
+  the function in the program's share of the cache. So a call outside a
+  busy loop (a cycle of the caller that calls nothing outside the file) to a
+  function that is called from elsewhere too, or stays for its address or
+  for other files, has the inlining threshold lowered by 50 for each other
+  copy, down to zero (`-nuon-inline-copy-penalty`); GCC 2.95 inlines no
+  such function before `-O3`. Functions declared `inline`, the only call of
+  a static function and `-Os` keep LLVM's rules. (LLVM's `InlineCost.cpp`
+  is patched to take a lowered threshold.) Doom's code shrinks by 5 to 9
+  per cent; the tests do not change, but for one at 1 per cent slower.
+- **Calls through a register.** `jsr` to an address is 64 bits and `jsr
+  (Sn)` 32, so a function that calls another four times or more loads the
+  callee's address once (a 48-bit `mv_s`, merged by MachineCSE) and calls
+  through the register (`-nuon-call-reg-min`). Not with `-mlocal`, where
+  `jsr` to a function of the same file is 32 bits.
 
 `-ffunction-sections` puts each function in a section `.text.NAME`, which
 `nuon-ld` gathers into `text`; `nuon-ld --symbol-ordering-file=FILE` then

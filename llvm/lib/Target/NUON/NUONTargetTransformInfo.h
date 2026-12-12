@@ -50,6 +50,7 @@ public:
   }
 
   int getInliningLastCallToStaticBonus() const override;
+  unsigned adjustInliningThreshold(const CallBase *CB) const override;
   InstructionCost getCmpSelInstrCost(
       unsigned Opcode, Type *ValTy, Type *CondTy, CmpInst::Predicate VecPred,
       TTI::TargetCostKind CostKind,

@@ -68,6 +68,52 @@ static void replace(MachineInstr &MI, const TargetInstrInfo &TII, unsigned Opc,
   MI.eraseFromParent();
 }
 
+// V == N << S with N in 0..31 and S in 1..16: the "#n,>>#-s" form of add
+// and sub (M is -S).
+static bool asShiftedU5(int64_t V, int64_t &N, int64_t &M) {
+  uint32_t U = static_cast<uint32_t>(V);
+  for (unsigned S = 1; S <= 16; ++S) {
+    if (U & ((1u << S) - 1))
+      return false;
+    if ((U >> S) <= 31) {
+      N = U >> S;
+      M = -int64_t(S);
+      return true;
+    }
+  }
+  return false;
+}
+
+// V == ror(N, R) with N in -16..15: the "#n,<>#m" form of and, or and eor,
+// with the smallest rotation, as llama takes it.
+static bool asRotatedS5(int64_t V, int64_t &N, int64_t &M) {
+  uint32_t U = static_cast<uint32_t>(V);
+  for (int R = 1; R <= 31; ++R) {
+    int32_t Sn = static_cast<int32_t>(llvm::rotl(U, R));
+    if (Sn >= -16 && Sn <= 15) {
+      N = Sn;
+      M = R <= 15 ? R : R - 32;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool flagsReadAfter(const MachineInstr &MI);
+
+// Replaces MI with Opc writing Dst from immediates, as an in-place form.
+static void replaceImm(MachineInstr &MI, const TargetInstrInfo &TII,
+                       unsigned Opc, Register Dst,
+                       std::initializer_list<int64_t> Imms) {
+  MachineBasicBlock &MBB = *MI.getParent();
+  auto B = BuildMI(MBB, MI, MI.getDebugLoc(), TII.get(Opc), Dst);
+  for (int64_t I : Imms)
+    B.addImm(I);
+  B.addReg(Dst, RegState::Implicit);
+  B.setMIFlags(MI.getFlags());
+  MI.eraseFromParent();
+}
+
 bool NUONShrink::shrink(MachineInstr &MI) {
   unsigned Opc = MI.getOpcode();
   auto reg = [&](unsigned I) { return MI.getOperand(I).getReg(); };
@@ -104,7 +150,7 @@ bool NUONShrink::shrink(MachineInstr &MI) {
   case NUON::SUB_irr64:
   case NUON::EOR_irr32:
   case NUON::EOR_irr64: {
-    if (reg(0) != reg(2))
+    if (reg(0) != reg(2) || !MI.getOperand(1).isImm())
       return false;
     int64_t N = MI.getOperand(1).getImm();
     unsigned Short;
@@ -128,10 +174,53 @@ bool NUONShrink::shrink(MachineInstr &MI) {
       Short = isInt<5>(N) ? NUON::EOR_ri16 : NUON::EOR_ri48;
       break;
     }
-    // add and sub have a 32-bit form for ten-bit immediates.
-    if ((Short == NUON::ADD_ri48 || Short == NUON::SUB_ri48) && isUInt<10>(N))
-      Short = Short == NUON::ADD_ri48 ? NUON::ADD_ir32 : NUON::SUB_ir32;
+    // A large add or sub in place takes, as llama chooses: for a ten-bit
+    // number, the "#nn" form; for five bits shifted left, the "#n,>>#-s"
+    // form. A negative number is the other operation on its magnitude,
+    // which leaves the carry and overflow flags otherwise: not when they
+    // are read (an addc for a 64-bit sum is an add too).
+    if (Short == NUON::ADD_ri48 || Short == NUON::SUB_ri48) {
+      bool IsAdd = Short == NUON::ADD_ri48;
+      int64_t V = SignExtend64<32>(N), Sh, M;
+      if (V < 0 && V > INT32_MIN && !flagsReadAfter(MI)) {
+        V = -V;
+        IsAdd = !IsAdd;
+        if (isUInt<5>(V)) {
+          replaceImm(MI, *TII, IsAdd ? NUON::ADD_ri16 : NUON::SUB_ri16,
+                     reg(0), {V});
+          return true;
+        }
+      }
+      if (isUInt<10>(V)) {
+        replaceImm(MI, *TII, IsAdd ? NUON::ADD_ir32 : NUON::SUB_ir32, reg(0),
+                   {V});
+        return true;
+      }
+      if (asShiftedU5(V, Sh, M)) {
+        replaceImm(MI, *TII, IsAdd ? NUON::ADD_ishr32 : NUON::SUB_ishr32,
+                   reg(0), {Sh, M});
+        return true;
+      }
+    }
+    // eor #n,<>#m,Sk
+    int64_t RN, RM;
+    if (Short == NUON::EOR_ri48 && asRotatedS5(N, RN, RM)) {
+      replaceImm(MI, *TII, NUON::EOR_irot32, reg(0), {RN, RM});
+      return true;
+    }
     replace(MI, *TII, Short, reg(0), &MI.getOperand(1));
+    return true;
+  }
+  // and/or #n,<>#m,Sk for a large immediate that is a rotated small one.
+  case NUON::AND_irr64:
+  case NUON::OR_irr64: {
+    int64_t RN, RM;
+    if (reg(0) != reg(2) || !MI.getOperand(1).isImm() ||
+        !asRotatedS5(MI.getOperand(1).getImm(), RN, RM))
+      return false;
+    replaceImm(MI, *TII,
+               Opc == NUON::AND_irr64 ? NUON::AND_irot32 : NUON::OR_irot32,
+               reg(0), {RN, RM});
     return true;
   }
   // asl #n,a,b: b = a << n.
@@ -178,6 +267,24 @@ static bool writesFlags(const MachineInstr &MI) {
   if (NUON::getUnit(MI.getDesc()) != NUON::UnitALU)
     return false;
   return MI.modifiesRegister(NUON::CC, nullptr);
+}
+
+// Whether anything reads the flags MI sets: an instruction after it in the
+// block before the flags are set again, or a successor that takes them in.
+static bool flagsReadAfter(const MachineInstr &MI) {
+  const MachineBasicBlock &MBB = *MI.getParent();
+  for (auto I = std::next(MI.getIterator()); I != MBB.end(); ++I) {
+    if (I->isDebugInstr())
+      continue;
+    if (readsFlags(*I))
+      return true;
+    if (writesFlags(*I))
+      return false;
+  }
+  for (const MachineBasicBlock *Succ : MBB.successors())
+    if (Succ->isLiveIn(NUON::CC))
+      return true;
+  return false;
 }
 
 bool NUONShrink::dropCompare(MachineInstr &MI) {

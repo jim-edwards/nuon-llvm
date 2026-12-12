@@ -23,6 +23,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "NUONISelLowering.h"
+#include "NUON.h"
 #include "MCTargetDesc/NUONBaseInfo.h"
 #include "MCTargetDesc/NUONMCTargetDesc.h"
 #include "NUONMachineFunctionInfo.h"
@@ -40,6 +41,7 @@
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Operator.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/KnownBits.h"
 #include "llvm/Support/ErrorHandling.h"
 
@@ -274,6 +276,31 @@ SDValue NUONTargetLowering::LowerFormalArguments(
   return Chain;
 }
 
+static cl::opt<unsigned> CallRegMin(
+    "nuon-call-reg-min", cl::init(4), cl::Hidden,
+    cl::desc("Calls from one function to another from which the callee's "
+             "address is kept in a register (0: never)"));
+
+// A call through a register is a 32-bit jsr, against 64 bits for one to an
+// address, which the register costs a 48-bit mv_s to set: a function that
+// calls another a few times keeps its address (MachineCSE merges the
+// mv_s). Not from local memory, where jsr to a label is 32 bits.
+static bool callThroughRegister(const GlobalValue *GV, const CallBase *CB,
+                                SelectionDAG &DAG) {
+  if (!CallRegMin || NUON::isLocalCode() || !CB ||
+      DAG.getMachineFunction().getFunction().hasOptNone() ||
+      DAG.getOptLevel() == CodeGenOptLevel::None)
+    return false;
+  const Function *Caller = CB->getFunction();
+  unsigned Calls = 0;
+  for (const User *U : GV->users())
+    if (auto *C = dyn_cast<CallBase>(U))
+      if (C->getFunction() == Caller && C->getCalledOperand() == GV &&
+          ++Calls >= CallRegMin)
+        return true;
+  return false;
+}
+
 SDValue NUONTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
                                       SmallVectorImpl<SDValue> &InVals) const {
   SelectionDAG &DAG = CLI.DAG;
@@ -330,9 +357,12 @@ SDValue NUONTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
     Glue = Chain.getValue(1);
   }
 
-  if (auto *G = dyn_cast<GlobalAddressSDNode>(Callee))
+  if (auto *G = dyn_cast<GlobalAddressSDNode>(Callee)) {
     Callee = DAG.getTargetGlobalAddress(G->getGlobal(), DL, MVT::i32,
                                         G->getOffset());
+    if (callThroughRegister(G->getGlobal(), CLI.CB, DAG))
+      Callee = DAG.getNode(NUONISD::WRAPPER, DL, MVT::i32, Callee);
+  }
   else if (auto *S = dyn_cast<ExternalSymbolSDNode>(Callee))
     Callee = DAG.getTargetExternalSymbol(S->getSymbol(), MVT::i32);
 
@@ -554,37 +584,15 @@ SDValue NUONTargetLowering::lowerVASTART(SDValue Op, SelectionDAG &DAG) const {
                       MachinePointerInfo(SV));
 }
 
-// Stores a byte or halfword by rewriting the word that holds it. Scalar
-// loads and stores ignore the low two address bits; the rotate by eight
-// times the address moves the mask and the value to the addressed position.
-// A halfword that may cross a word boundary is stored as two bytes.
-SDValue NUONTargetLowering::lowerSTORE(SDValue Op, SelectionDAG &DAG) const {
-  auto *ST = cast<StoreSDNode>(Op);
-  assert(ST->isTruncatingStore() && ST->isUnindexed() &&
-         "only byte and halfword stores are lowered");
-  SDLoc DL(Op);
-  unsigned Bits = ST->getMemoryVT().getSizeInBits();
-  if (Bits == 16 && ST->getAlign() < Align(2))
-    return expandUnalignedStore(ST, DAG);
-  SDValue Ptr = ST->getBasePtr();
-  MachineFunction &MF = DAG.getMachineFunction();
-  MachineMemOperand *MMO = ST->getMemOperand();
-  auto Flags = MMO->getFlags() & ~MachineMemOperand::MOStore;
-  MachineMemOperand *LoadMMO = MF.getMachineMemOperand(
-      MachinePointerInfo(MMO->getAddrSpace()), Flags | MachineMemOperand::MOLoad,
-      4, Align(4), MMO->getAAInfo());
-  MachineMemOperand *StoreMMO = MF.getMachineMemOperand(
-      MachinePointerInfo(MMO->getAddrSpace()),
-      Flags | MachineMemOperand::MOStore, 4, Align(4), MMO->getAAInfo());
-
-  SDValue Word = DAG.getMemIntrinsicNode(
-      NUONISD::LOADW, DL, DAG.getVTList(MVT::i32, MVT::Other),
-      {ST->getChain(), Ptr}, MVT::i32, LoadMMO);
-
-  // When the place of the byte or halfword in its word is known, the masks
-  // and shifts are constants.
+// The place in its word of the byte or halfword that a load or store
+// accesses, when it is known: from the access's alignment, the address's
+// known low bits, or the IR address.
+static std::optional<unsigned> knownLane(const MemSDNode *M,
+                                         SelectionDAG &DAG) {
+  SDValue Ptr = M->getBasePtr();
+  MachineMemOperand *MMO = M->getMemOperand();
   std::optional<unsigned> Lane;
-  if (ST->getAlign() >= Align(4)) {
+  if (M->getAlign() >= Align(4)) {
     Lane = 0;
   } else {
     KnownBits KB = DAG.computeKnownBits(Ptr);
@@ -637,6 +645,39 @@ SDValue NUONTargetLowering::lowerSTORE(SDValue Op, SelectionDAG &DAG) const {
     if (BaseAlign >= Align(4))
       Lane = (uint64_t)(Off.getSExtValue() + MMO->getOffset()) & 3;
   }
+  return Lane;
+}
+
+// Stores a byte or halfword by rewriting the word that holds it. Scalar
+// loads and stores ignore the low two address bits; the rotate by eight
+// times the address moves the mask and the value to the addressed position.
+// A halfword that may cross a word boundary is stored as two bytes.
+SDValue NUONTargetLowering::lowerSTORE(SDValue Op, SelectionDAG &DAG) const {
+  auto *ST = cast<StoreSDNode>(Op);
+  assert(ST->isTruncatingStore() && ST->isUnindexed() &&
+         "only byte and halfword stores are lowered");
+  SDLoc DL(Op);
+  unsigned Bits = ST->getMemoryVT().getSizeInBits();
+  if (Bits == 16 && ST->getAlign() < Align(2))
+    return expandUnalignedStore(ST, DAG);
+  SDValue Ptr = ST->getBasePtr();
+  MachineFunction &MF = DAG.getMachineFunction();
+  MachineMemOperand *MMO = ST->getMemOperand();
+  auto Flags = MMO->getFlags() & ~MachineMemOperand::MOStore;
+  MachineMemOperand *LoadMMO = MF.getMachineMemOperand(
+      MachinePointerInfo(MMO->getAddrSpace()), Flags | MachineMemOperand::MOLoad,
+      4, Align(4), MMO->getAAInfo());
+  MachineMemOperand *StoreMMO = MF.getMachineMemOperand(
+      MachinePointerInfo(MMO->getAddrSpace()),
+      Flags | MachineMemOperand::MOStore, 4, Align(4), MMO->getAAInfo());
+
+  SDValue Word = DAG.getMemIntrinsicNode(
+      NUONISD::LOADW, DL, DAG.getVTList(MVT::i32, MVT::Other),
+      {ST->getChain(), Ptr}, MVT::i32, LoadMMO);
+
+  // When the place of the byte or halfword in its word is known, the masks
+  // and shifts are constants.
+  std::optional<unsigned> Lane = knownLane(ST, DAG);
   if (Lane && (Bits == 8 || (*Lane & 1) == 0)) {
     unsigned Shift = 32 - Bits - 8 * *Lane;
     uint32_t Keep = ~(((1u << Bits) - 1) << Shift);
@@ -822,6 +863,146 @@ bool NUONTargetLowering::shouldFoldConstantShiftPairToMask(
 // zero the rest. A narrow load becomes that (LOADHI8, LOADHI16) shifted
 // down, so that a value shifted back up, as a byte store does, needs no
 // shifts at all.
+static cl::opt<bool> UseBits("nuon-bits", cl::init(true), cl::Hidden,
+                             cl::desc("Take fields out of words with bits"));
+bool llvm::NUON::useBits() { return UseBits; }
+
+// The word that a simple load reads from: a base and a byte offset from it
+// (or a global and an offset), with the place in it of what is loaded.
+namespace {
+struct WordAddress {
+  SDValue Base;
+  const GlobalValue *GV = nullptr;
+  int64_t Off = 0;
+  unsigned Lane = 0;
+  bool operator==(const WordAddress &O) const {
+    return Base == O.Base && GV == O.GV && Off == O.Off;
+  }
+};
+} // namespace
+
+static std::optional<WordAddress> wordAddress(LoadSDNode *LD,
+                                              SelectionDAG &DAG) {
+  if (!LD->isSimple() || !LD->isUnindexed())
+    return std::nullopt;
+  unsigned Bits = LD->getMemoryVT().getSizeInBits();
+  if (Bits != 8 && Bits != 16 && Bits != 32)
+    return std::nullopt;
+  std::optional<unsigned> Lane = knownLane(LD, DAG);
+  if (!Lane || *Lane % (Bits / 8))
+    return std::nullopt;
+  WordAddress W;
+  W.Lane = *Lane;
+  SDValue Ptr = LD->getBasePtr();
+  if (Ptr.getOpcode() == ISD::ADD && isa<ConstantSDNode>(Ptr.getOperand(1))) {
+    W.Base = Ptr.getOperand(0);
+    W.Off = cast<ConstantSDNode>(Ptr.getOperand(1))->getSExtValue() - *Lane;
+  } else if (auto *GA = dyn_cast<GlobalAddressSDNode>(Ptr)) {
+    W.GV = GA->getGlobal();
+    W.Off = GA->getOffset() - *Lane;
+  } else {
+    W.Base = Ptr;
+    W.Off = -(int64_t)*Lane;
+  }
+  return W;
+}
+
+static cl::opt<bool> WordLoads(
+    "nuon-word-loads", cl::init(true), cl::Hidden,
+    cl::desc("Load a byte or halfword whose place in its word is known "
+             "with ld_s and take it out of the word"));
+
+// A byte or halfword whose place in its word is known can be loaded as the
+// word, with ld_s (which ignores the low two address bits), and taken out
+// of it with a shift, or bits for a zero-extended field in the middle:
+// ld_b and ld_w have no 16-bit forms. When another load reads the same word
+// before the same stores, the fields of the word (p->type, p->flags) share
+// one load and one address, or take a word already loaded. Volatile
+// accesses keep their size.
+static bool wordLoad(LoadSDNode *LD, SelectionDAG &DAG, SDValue &Val,
+                     SDValue &Chain) {
+  if (!WordLoads)
+    return false;
+  std::optional<WordAddress> W = wordAddress(LD, DAG);
+  if (!W)
+    return false;
+  unsigned Bits = LD->getMemoryVT().getSizeInBits();
+  bool Shared = false;
+  SDValue Word;
+  for (SDNode *U : LD->getChain()->users()) {
+    if (U == LD || U->getOpcode() != ISD::LOAD)
+      continue;
+    auto *Other = cast<LoadSDNode>(U);
+    if (Other->getChain() != LD->getChain())
+      continue;
+    std::optional<WordAddress> OW = wordAddress(Other, DAG);
+    if (!OW || !(*OW == *W))
+      continue;
+    Shared = true;
+    if (Other->getExtensionType() == ISD::NON_EXTLOAD &&
+        Other->getValueType(0) == MVT::i32)
+      Word = SDValue(Other, 0);
+  }
+  SDLoc DL(LD);
+  SDValue Ptr = LD->getBasePtr();
+  unsigned Lane = W->Lane;
+  if (Lane) {
+    if (W->GV)
+      Ptr = DAG.getGlobalAddress(W->GV, DL, MVT::i32, W->Off);
+    else if (Ptr.getOpcode() == ISD::ADD)
+      Ptr = W->Off ? DAG.getNode(ISD::ADD, DL, MVT::i32, W->Base,
+                                 DAG.getSignedConstant(W->Off, DL, MVT::i32))
+                   : W->Base;
+  }
+  // A load of the word that an earlier field made.
+  for (SDNode *U : LD->getChain()->users())
+    if (U->getOpcode() == NUONISD::LOADW &&
+        U->getOperand(0) == LD->getChain() && U->getOperand(1) == Ptr)
+      Shared = true;
+  // Alone, the word costs no more instructions than ld_b or ld_w and a
+  // shift, except for a sign-extended field below the top (two shifts) and
+  // one at the top whose low bits are left as they come (ld_b and ld_w
+  // clear them, which saves the shifts that follow).
+  ISD::LoadExtType Ext = LD->getExtensionType();
+  if (!Shared && ((Ext == ISD::SEXTLOAD && Lane) ||
+                  (Ext == ISD::EXTLOAD && !Lane)))
+    return false;
+  if (Word) {
+    Chain = LD->getChain();
+  } else {
+    MachineFunction &MF = DAG.getMachineFunction();
+    MachineMemOperand *MMO = LD->getMemOperand();
+    // The word's place, from the field's when that is not before its IR
+    // value.
+    MachinePointerInfo Info(MMO->getAddrSpace());
+    if (MMO->getOffset() >= Lane)
+      Info = MMO->getPointerInfo().getWithOffset(-(int64_t)Lane);
+    MachineMemOperand *WordMMO =
+        MF.getMachineMemOperand(Info, MMO->getFlags(), 4, Align(4));
+    Word = DAG.getMemIntrinsicNode(
+        NUONISD::LOADW, DL, DAG.getVTList(MVT::i32, MVT::Other),
+        {LD->getChain(), Ptr}, MVT::i32, WordMMO);
+    Chain = Word.getValue(1);
+  }
+  unsigned Shift = 32 - Bits - 8 * Lane;
+  auto C = [&](unsigned N) { return DAG.getConstant(N, DL, MVT::i32); };
+  switch (Ext) {
+  case ISD::SEXTLOAD:
+    Val = Lane ? DAG.getNode(ISD::SHL, DL, MVT::i32, Word, C(8 * Lane)) : Word;
+    Val = DAG.getNode(ISD::SRA, DL, MVT::i32, Val, C(32 - Bits));
+    break;
+  case ISD::ZEXTLOAD:
+    Val = Shift ? DAG.getNode(ISD::SRL, DL, MVT::i32, Word, C(Shift)) : Word;
+    if (Lane)
+      Val = DAG.getNode(ISD::AND, DL, MVT::i32, Val, C((1u << Bits) - 1));
+    break;
+  default:
+    Val = Shift ? DAG.getNode(ISD::SRL, DL, MVT::i32, Word, C(Shift)) : Word;
+    break;
+  }
+  return true;
+}
+
 SDValue NUONTargetLowering::combineLoad(SDNode *N,
                                         DAGCombinerInfo &DCI) const {
   auto *LD = cast<LoadSDNode>(N);
@@ -833,6 +1014,9 @@ SDValue NUONTargetLowering::combineLoad(SDNode *N,
     return SDValue();
   SelectionDAG &DAG = DCI.DAG;
   SDLoc DL(N);
+  SDValue Val, Chain;
+  if (wordLoad(LD, DAG, Val, Chain))
+    return DCI.CombineTo(N, Val, Chain);
   SDValue Hi = DAG.getMemIntrinsicNode(
       Bits == 8 ? NUONISD::LOADHI8 : NUONISD::LOADHI16, DL,
       DAG.getVTList(MVT::i32, MVT::Other), {LD->getChain(), LD->getBasePtr()},
