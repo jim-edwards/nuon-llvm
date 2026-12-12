@@ -156,12 +156,17 @@ void NUONMCCodeEmitter::encodeInstruction(const MCInst &MI,
 
   const unsigned Start = CB.size();
 
-  // A separate nop packet in front, when there was no earlier packet to hold
-  // the pads.
-  if (NopWords) {
-    for (unsigned I = 1; I < NopWords; ++I)
+  // Nop packets in front, when no earlier packet could hold the pads. They
+  // end on an 8-byte boundary, so packets of up to 16 bytes, the first one
+  // shorter, each fit two 64-bit blocks; in cached code packets of up to 8
+  // bytes each fit a cache line too.
+  const unsigned NopMax = MI.getFlags() ? 4 : 8;
+  for (unsigned Left = NopWords; Left;) {
+    unsigned Words = Left % NopMax ? Left % NopMax : NopMax;
+    for (unsigned I = 1; I < Words; ++I)
       writeBE(CB, 0x8000, 2);
     writeBE(CB, 0x8100, 2);
+    Left -= Words;
   }
   unsigned PacketStart = CB.size() - Start;
 

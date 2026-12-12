@@ -15,9 +15,12 @@
 //   does, a packet that would is moved to the next 8-byte boundary (or cache
 //   line) by putting pad words at the start of the packet before it, or, when
 //   there is no packet before it (data precedes it), by emitting a
-//   {pad..., nop} packet in front. A packet the compiler allows to be split
-//   (see NUONPacket.h) is split instead when that takes fewer pads: the
-//   first part fits before the boundary, the second starts after it.
+//   {pad..., nop} packet in front. A packet takes no more pads than fit in
+//   it once moved; the rest become nop packets in front of the next one,
+//   or of a branch's packet when the next is in its delay slot. A packet
+//   the compiler allows to be split (see NUONPacket.h) is split instead
+//   when that takes fewer pads: the first part fits before the boundary,
+//   the second starts after it.
 //
 //===----------------------------------------------------------------------===//
 
@@ -26,7 +29,6 @@
 #include "MCTargetDesc/NUONMCTargetDesc.h"
 #include "MCTargetDesc/NUONPacket.h"
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/DenseSet.h"
 #include "llvm/MC/MCAsmBackend.h"
 #include "llvm/MC/MCAssembler.h"
 #include "llvm/MC/MCContext.h"
@@ -57,9 +59,9 @@ class NUONAsmBackend : public MCAsmBackend {
   // The packets split, and their first part, chosen while the packet before
   // each was laid out. A packet stays split once it is.
   mutable DenseMap<const MCFragment *, unsigned> SplitChoice;
-  // Packets that directly follow another packet, recorded while the earlier
-  // one is laid out; the earlier packet holds their pads.
-  mutable DenseSet<const MCFragment *> FollowsPacket;
+  // The packets in a branch's delay slots, which no nop packet may go in
+  // front of: it would take the slot.
+  mutable DenseMap<const MCFragment *, unsigned> SlotDepth;
   // How often each packet's pads were recomputed. After a few rounds pads
   // only grow, so layout settles.
   mutable DenseMap<const MCFragment *, unsigned> PadRounds;
@@ -338,6 +340,60 @@ static unsigned padBytesFor(uint64_t Start, unsigned Size, unsigned Line) {
   return New - Start;
 }
 
+// Pad bytes, at least Min, to put in front of a packet. Once layout only
+// grows, a packet keeps at least the pads it had, but still lands where it
+// fits.
+static unsigned padBytesFrom(uint64_t Start, unsigned Min, unsigned Size,
+                             unsigned Line) {
+  return Min + padBytesFor(Start + Min, Size, Line);
+}
+
+// Bytes of nop packets, at least Min, to put in front of a packet at Start.
+// They end on an 8-byte boundary, as the encoder needs.
+static unsigned nopBytesFrom(uint64_t Start, unsigned Min, unsigned Size,
+                             unsigned Line) {
+  unsigned Bytes = padBytesFor(Start, Size, Line);
+  if (Bytes >= Min)
+    return Bytes;
+  Bytes = alignTo(Start + Min, 8) - Start;
+  return Bytes + padBytesFor(Start + Bytes, Size, Line);
+}
+
+// The most pad words a packet of Body bytes at Start can take and still fit
+// two 64-bit blocks and its cache line.
+static unsigned maxPads(uint64_t Start, unsigned Body, unsigned Line) {
+  uint64_t Room = NUON::MaxPacketBytes - Start % 8;
+  if (Line)
+    Room = std::min<uint64_t>(Room, Line - Start % Line);
+  return Room > Body ? (Room - Body) / 2 : 0;
+}
+
+// Whether a packet holds a branch, call or return that runs the next two
+// packets (its delay slots) before it takes effect.
+static bool hasDelaySlots(const MCInst &P, const MCInstrInfo &MCII) {
+  for (unsigned I = 0, E = NUON::getNumPacketInsts(P); I != E; ++I) {
+    unsigned Opc = NUON::getPacketInst(P, I).getOpcode();
+    switch (Opc) {
+    case NUON::BRAN_cc32:
+    case NUON::BRAN_cc48:
+    case NUON::JMPN_cc32:
+    case NUON::JMPN_cc64:
+    case NUON::JSRN_cc32:
+    case NUON::JSRN_cc64:
+    case NUON::JMPIN_cc32:
+    case NUON::JSRIN_cc32:
+    case NUON::RTSN16:
+    case NUON::RTI1N_16:
+    case NUON::RTI2N_16:
+      continue;
+    }
+    const MCInstrDesc &D = MCII.get(Opc);
+    if (D.isBranch() || D.isCall() || D.isReturn() || D.isIndirectBranch())
+      return true;
+  }
+  return false;
+}
+
 bool NUONAsmBackend::packetNeedsChange(const MCFragment &F) const {
   // Disassembled code carries its pads already.
   if (NUON::useExactEncoding())
@@ -353,10 +409,8 @@ bool NUONAsmBackend::packetNeedsChange(const MCFragment &F) const {
   uint64_t Start = Asm->getFragmentOffset(F) + F.getFixedSize() +
                    getOrigin(getContext(), *F.getParent()).value_or(0);
 
-  // A packet with data in front of it pads itself with a nop packet.
-  unsigned Nop = 0;
-  if (F.getFixedSize() != 0 || !FollowsPacket.count(&F))
-    Nop = padBytesFor(Start, packetBytes(P, *MCII, SplitA), Line) / 2;
+  // After a few rounds pads only grow, so layout settles.
+  bool Settle = ++PadRounds[&F] > 4;
 
   // The next packet, if one directly follows.
   const MCFragment *N = F.getNext();
@@ -365,20 +419,65 @@ bool NUONAsmBackend::packetNeedsChange(const MCFragment &F) const {
     N = nullptr;
   MCInst NP;
   if (N) {
-    FollowsPacket.insert(N);
     NP = N->getInst();
+    unsigned Depth = SlotDepth.lookup(&F);
+    Depth = hasDelaySlots(P, *MCII) ? 1 : Depth ? Depth + 1 : 0;
+    if (Depth && Depth <= 2)
+      SlotDepth[N] = Depth;
+    else
+      SlotDepth.erase(N);
+  }
+
+  unsigned Body = NUON::getPacketBodySize(P, *MCII);
+  // Pads before the next packet, at End, at least those it had once layout
+  // settles.
+  auto NeedAt = [&](uint64_t End, unsigned Cur) {
+    unsigned Size = packetBytes(NP, *MCII, SplitChoice.lookup(N));
+    return padBytesFrom(End, Settle ? 2 * Cur : 0, Size, NP.getFlags());
+  };
+
+  // A packet with data in front of it, or one the packet before could not
+  // pad far enough, pads itself with nop packets.
+  unsigned Nop = 0;
+  if (!SlotDepth.lookup(&F))
+    Nop = nopBytesFrom(Start, Settle ? 2 * CurNop : 0,
+                       packetBytes(P, *MCII, SplitA), Line) /
+          2;
+  // Nor may a nop packet go in front of our first delay slot. When we have
+  // no room for the pads that packet needs, our nop packets move us both.
+  if (N && !SplitA && SlotDepth.lookup(N) == 1 && !SlotDepth.lookup(&F)) {
+    unsigned Room = maxPads(0, Body, Line);
+    for (unsigned X = 2 * Nop; X <= 2 * Nop + 32; X += 2) {
+      uint64_t Here = Start + X;
+      if (X && Here % 8)
+        continue;
+      unsigned Need = NeedAt(Here + Body, std::min(CurPads, Room));
+      if (Need <= 2 * Room && !padBytesFor(Here, Body + Need, Line)) {
+        Nop = X / 2;
+        break;
+      }
+    }
   }
 
   // Pads at our start keep the next packet (or our second part) within two
   // 64-bit blocks; a split packet's second part holds the pads for the next.
-  unsigned Body = NUON::getPacketBodySize(P, *MCII);
-  uint64_t End = Start + 2 * Nop + Body;
+  uint64_t Here = Start + 2 * Nop;
+  uint64_t End = Here + Body;
   unsigned Pads = 0, SplitPads = 0;
+  // The most pads at our start, or at the start of our second part. As in
+  // llama, a packet may take more pads than fit where it stands, and the
+  // packet before moves it to where they fit; pads that fit nowhere, the
+  // next packet makes up with nop packets of its own.
+  unsigned Room = maxPads(0, Body, Line);
   if (SplitA) {
     unsigned SizeA = NUON::getPartSize(P, SplitA, *MCII);
-    uint64_t BStart = Start + 2 * Nop + SizeA;
-    Pads = padBytesFor(BStart, Body - SizeA + 2 * CurSplitPads, Line) / 2;
+    uint64_t BStart = Here + SizeA;
+    Pads = std::min(padBytesFrom(BStart, Settle ? 2 * CurPads : 0,
+                                 Body - SizeA + 2 * CurSplitPads, Line) /
+                        2,
+                    maxPads(Here, SizeA, Line));
     End = BStart + 2 * Pads + Body - SizeA;
+    Room = maxPads(End - (Body - SizeA), Body - SizeA, Line);
   }
   if (N) {
     unsigned NextSplitA = SplitChoice.lookup(N);
@@ -399,6 +498,10 @@ bool NUONAsmBackend::packetNeedsChange(const MCFragment &F) const {
         unsigned PadA = padBytesFor(End, SizeA, NextLine);
         unsigned PadB =
             padBytesFor(End + PadA + SizeA, NextBody - SizeA, NextLine);
+        // Each part must have room for the pads it holds.
+        if (PadA > 2 * Room ||
+            PadB > 2 * maxPads(End + PadA, SizeA, NextLine))
+          continue;
         if (PadA + PadB < BestPads) {
           Best = A;
           BestPads = PadA + PadB;
@@ -409,13 +512,14 @@ bool NUONAsmBackend::packetNeedsChange(const MCFragment &F) const {
         Need = padBytesFor(End, packetBytes(NP, *MCII, Best), NextLine);
       }
     }
-    (SplitA ? SplitPads : Pads) = Need / 2;
-  }
-
-  if (++PadRounds[&F] > 4) {
-    Pads = std::max(Pads, CurPads);
-    Nop = std::max(Nop, CurNop);
-    SplitPads = std::max(SplitPads, CurSplitPads);
+    // Pads past our room are not kept: that packet moves us instead.
+    unsigned Cur = std::min(SplitA ? CurSplitPads : CurPads, Room);
+    if (Settle && Need < 2 * Cur)
+      Need = NeedAt(End, Cur);
+    // A packet in a delay slot cannot pad itself, so we take all it needs.
+    if (SlotDepth.lookup(N))
+      Room = ~0u;
+    (SplitA ? SplitPads : Pads) = std::min(Need / 2, Room);
   }
   if (Pads == CurPads && Nop == CurNop && SplitA == CurSplitA &&
       SplitPads == CurSplitPads)

@@ -143,6 +143,17 @@ layout pass:
   backend does the same. While a packet is laid out, it looks at the next
   fragment and pads itself so that the next packet fits. A marker fixup on
   every packet makes LLVM's relaxation loop call the backend for it.
+- The pads are part of the packet that holds them, which must fit too. A
+  packet with no room for the pads where it stands is moved by the packet
+  before it, as llama does; pads no packet can hold (a packet whose body and
+  pads together pass 16 bytes) become nop packets in front of the packet that
+  needs them, ending on an 8-byte boundary (16 bytes at most each, 8 in
+  cached code, so that none crosses a line). They never go in a branch's
+  delay slots, where a nop packet would take the slot: the branch's packet
+  moves instead. After a few layout
+  rounds pads only grow, so that layout settles, and each grows to the next
+  place where its packet fits. Without these limits pads piled up from
+  packet to packet into runs longer than any packet may be.
 
 Pads depend on absolute addresses, so a section with a run address (below)
 uses it in the calculation.
