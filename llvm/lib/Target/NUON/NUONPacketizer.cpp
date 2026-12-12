@@ -41,11 +41,19 @@
 // no load or two-cycle multiply. So do the delay slots of a call, which end
 // in the callee.
 //
+// Last, the pass notes which packets the assembler may split in two where a
+// packet would otherwise need pads in front of it (NUONPacket.h): a packet
+// outside delay slots, with no branch or dec, whose second part reads and
+// writes no register the first part writes. The second part then runs a
+// cycle later, which only gives the results of earlier packets more time.
+//
 //===----------------------------------------------------------------------===//
 
 #include "MCTargetDesc/NUONBaseInfo.h"
 #include "MCTargetDesc/NUONMCTargetDesc.h"
+#include "MCTargetDesc/NUONPacket.h"
 #include "NUON.h"
+#include "NUONMachineFunctionInfo.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/AliasAnalysis.h"
@@ -81,6 +89,11 @@ static cl::opt<bool> EnableRenameDeadDefs(
 static cl::opt<bool>
     EnableDelaySlots("nuon-delay-slots", cl::init(true), cl::Hidden,
                      cl::desc("Fill the delay slots of NUON branches"));
+static cl::opt<unsigned> SplitPackets(
+    "nuon-split-packets", cl::init(1), cl::Hidden,
+    cl::desc("Let the assembler split NUON packets to save pads: 0 never, 1 "
+             "outside loops (anywhere in code optimised for size), 2 "
+             "anywhere"));
 
 namespace {
 
@@ -277,6 +290,9 @@ private:
                 unsigned CC);
   void notePacketLatencies(int Cycle, const Node &N);
   void renameDeadDefs(MachineBasicBlock &B, ArrayRef<MachineInstr *> All);
+  void markSplits(MachineFunction &MF);
+  // The block that fillFromTargets split each new block from.
+  DenseMap<const MachineBasicBlock *, const MachineBasicBlock *> SplitFrom;
 };
 
 } // namespace
@@ -808,7 +824,6 @@ NUONPacketizer::planEnder(std::vector<Node> &Nodes, int Start, int End,
   unsigned Opc = Br.getOpcode();
   bool ReadsCC = Opc == NUON::BRCC;
   bool Cond = ReadsCC || Opc == NUON::LOOPDEC_BR;
-  bool TwoWay = Enders.size() > 1;
 
   // The earliest packet: after the flags and the jump register are ready,
   // and after every instruction that may not be in a delay slot. A call's
@@ -1264,6 +1279,7 @@ bool NUONPacketizer::runOnMachineFunction(MachineFunction &MF) {
   MBPI = &getAnalysis<MachineBranchProbabilityInfoWrapperPass>().getMBPI();
   MLI = &getAnalysis<MachineLoopInfoWrapperPass>().getLI();
   OptSize = MF.getFunction().hasOptSize();
+  SplitFrom.clear();
   Pack = EnablePacking;
   static int Functions = 0;
   if (PackLimit >= 0 && Functions++ >= PackLimit)
@@ -1284,6 +1300,7 @@ bool NUONPacketizer::runOnMachineFunction(MachineFunction &MF) {
   for (MachineBasicBlock &B : MF)
     packetizeBlock(B);
   fillFromTargets(MF);
+  markSplits(MF);
   return true;
 }
 
@@ -1595,6 +1612,7 @@ void NUONPacketizer::fillFromTargets(MachineFunction &MF) {
     if (!Dest) {
       Dest = MF.CreateMachineBasicBlock(T->getBasicBlock());
       MF.insert(std::next(T->getIterator()), Dest);
+      SplitFrom[Dest] = SplitFrom.lookup(T) ? SplitFrom.lookup(T) : T;
       SmallVector<MachineInstr *, 16> TP = packetsOf(*T);
       Dest->splice(Dest->end(), T, TP[C]->getIterator(), T->end());
       Dest->transferSuccessors(T);
@@ -1660,5 +1678,101 @@ void NUONPacketizer::fillFromTargets(MachineFunction &MF) {
     }
     for (unsigned K = Filled + C; K < 2; ++K)
       BB->insert(Pos, BuildMI(MF, DebugLoc(), TII->get(NUON::NOP16)));
+  }
+}
+
+// Whether MI runs the two packets after it before control moves.
+static bool hasDelaySlots(const MachineInstr &MI) {
+  switch (MI.getOpcode()) {
+  case NUON::BRAN_cc32:
+  case NUON::JMPIN_cc32:
+  case NUON::RTSN16:
+  case NUON::JSRN_cc32:
+  case NUON::JSRN_cc64:
+  case NUON::JSRIN_cc32:
+    return false;
+  default:
+    return MI.isBranch() || MI.isCall() || MI.isReturn() ||
+           MI.isIndirectBranch() || MI.isInlineAsm();
+  }
+}
+
+void NUONPacketizer::markSplits(MachineFunction &MF) {
+  if (!SplitPackets || !Pack)
+    return;
+  auto *MFI = MF.getInfo<NUONMachineFunctionInfo>();
+  for (MachineBasicBlock &B : MF) {
+    const MachineBasicBlock *Orig = SplitFrom.lookup(&B);
+    // A cycle more per iteration costs more than the pads in a loop, unless
+    // the code is optimised for size.
+    bool Allowed =
+        SplitPackets >= 2 || OptSize || !MLI->getLoopFor(Orig ? Orig : &B);
+    unsigned Slots = 0;
+    for (MachineInstr &P : B) {
+      if (P.isMetaInstruction())
+        continue;
+      SmallVector<MachineInstr *, 8> Insts;
+      if (P.isBundle()) {
+        for (auto I = std::next(P.getIterator());
+             I != B.instr_end() && I->isBundledWithPred(); ++I)
+          if (!I->isMetaInstruction())
+            Insts.push_back(&*I);
+      } else {
+        Insts.push_back(&P);
+      }
+      bool InSlot = Slots > 0;
+      if (Slots)
+        --Slots;
+      if (any_of(Insts, [](MachineInstr *MI) { return hasDelaySlots(*MI); })) {
+        Slots = 2;
+        continue;
+      }
+      if (!Allowed || InSlot || !P.isBundle() || Insts.size() < 2 ||
+          Insts.size() > NUON::MaxSplitInsts)
+        continue;
+
+      // Instruction J goes into the first packet with instruction I when it
+      // reads or writes a register I writes (the flags among them), when
+      // the pair may not run in consecutive packets in that order, and when
+      // I moves the stack pointer and J reaches memory.
+      uint64_t Rule = uint64_t(1) << 63;
+      // Whatever shares a packet with a branch, call or return runs before
+      // it leaves, so none of them may be split off.
+      bool Bad = false;
+      for (MachineInstr *MI : Insts)
+        if (MI->isBranch() || MI->isCall() || MI->isReturn() ||
+            MI->isIndirectBranch() || MI->isInlineAsm() ||
+            MI->hasUnmodeledSideEffects() ||
+            accessesControlRegister(*MI) || MI->getOpcode() == NUON::DEC16)
+          Bad = true;
+      if (Bad)
+        continue;
+      for (unsigned I = 0, E = Insts.size(); I != E; ++I) {
+        const MachineInstr &A = *Insts[I];
+        for (unsigned J = 0; J != E; ++J) {
+          if (J == I)
+            continue;
+          const MachineInstr &C = *Insts[J];
+          bool Req = false;
+          for (const MachineOperand &D : A.operands()) {
+            if (!D.isReg() || !D.isDef() || !D.getReg())
+              continue;
+            for (const MachineOperand &O : C.operands())
+              if (O.isReg() && O.getReg() &&
+                  TRI->regsOverlap(D.getReg(), O.getReg()))
+                Req = true;
+          }
+          if (A.mayLoad() && isMemMove(C.getOpcode()))
+            Req = true;
+          if (isTwoCycleMul(A) && isAddmLike(C.getOpcode()))
+            Req = true;
+          if (A.modifiesRegister(NUON::R31, TRI) && C.mayLoadOrStore())
+            Req = true;
+          if (Req)
+            Rule |= uint64_t(1) << (8 * I + J);
+        }
+      }
+      MFI->setSplitRule(&P, Rule);
+    }
   }
 }

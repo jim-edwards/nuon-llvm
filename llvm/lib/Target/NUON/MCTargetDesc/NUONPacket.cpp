@@ -21,8 +21,8 @@ bool NUON::isPacket(const MCInst &MI) {
 void NUON::initPacket(MCInst &Packet) {
   Packet.clear();
   Packet.setOpcode(TargetOpcode::BUNDLE);
-  Packet.addOperand(MCOperand::createImm(0));
-  Packet.addOperand(MCOperand::createImm(0));
+  for (unsigned I = 0; I != PacketFirstInst; ++I)
+    Packet.addOperand(MCOperand::createImm(0));
 }
 
 unsigned NUON::getNumPacketInsts(const MCInst &Packet) {
@@ -59,7 +59,31 @@ unsigned NUON::getPacketBodySize(const MCInst &Packet,
 unsigned NUON::getPacketSize(const MCInst &Packet, const MCInstrInfo &MCII) {
   return getPacketBodySize(Packet, MCII) +
          2 * Packet.getOperand(PacketPadOp).getImm() +
-         2 * Packet.getOperand(PacketNopOp).getImm();
+         2 * Packet.getOperand(PacketNopOp).getImm() +
+         2 * Packet.getOperand(PacketSplitPadOp).getImm();
+}
+
+unsigned NUON::getPartSize(const MCInst &Packet, unsigned Mask,
+                           const MCInstrInfo &MCII) {
+  unsigned Size = 0;
+  for (unsigned I = 0, E = getNumPacketInsts(Packet); I != E; ++I)
+    if (Mask >> I & 1)
+      Size += MCII.get(getPacketInst(Packet, I).getOpcode()).getSize();
+  return Size;
+}
+
+bool NUON::isSplitAllowed(const MCInst &Packet, unsigned A) {
+  uint64_t Split = Packet.getOperand(PacketSplitOp).getImm();
+  unsigned N = getNumPacketInsts(Packet);
+  if (!(Split >> 63) || N > MaxSplitInsts)
+    return false;
+  unsigned All = (1u << N) - 1;
+  if (A == 0 || (A & All) == All || (A & ~All))
+    return false;
+  for (unsigned I = 0; I != N; ++I)
+    if ((A >> I & 1) && ((Split >> (8 * I)) & 0xff & ~A))
+      return false;
+  return true;
 }
 
 static bool fitsU(int64_t V, unsigned Bits) {
@@ -310,6 +334,8 @@ std::string NUON::checkPacket(const MCInst &Packet, const MCInstrInfo &MCII) {
 
 std::string NUON::finalizePacket(MCInst &Packet, const MCInstrInfo &MCII) {
   SmallVector<MCOperand, 8> Insts;
+  // The old index of each instruction kept.
+  SmallVector<unsigned, 8> From;
   int DecIndex = -1;
   unsigned DecMask = 0;
   for (unsigned I = PacketFirstInst, E = Packet.getNumOperands(); I != E;
@@ -325,6 +351,7 @@ std::string NUON::finalizePacket(MCInst &Packet, const MCInstrInfo &MCII) {
       DecIndex = Insts.size();
     }
     Insts.push_back(Packet.getOperand(I));
+    From.push_back(I - PacketFirstInst);
   }
   if (DecIndex >= 0) {
     // Point the surviving DEC at a copy holding the combined mask. The copy
@@ -358,14 +385,36 @@ std::string NUON::finalizePacket(MCInst &Packet, const MCInstrInfo &MCII) {
     MCOperand Op = Insts[EndsPacket];
     Insts.erase(Insts.begin() + EndsPacket);
     Insts.push_back(Op);
+    unsigned F = From[EndsPacket];
+    From.erase(From.begin() + EndsPacket);
+    From.push_back(F);
+  }
+
+  // The split rules, renumbered. A packet whose dec moved into another
+  // instruction is not split.
+  uint64_t Split = Packet.getOperand(PacketSplitOp).getImm();
+  if (DecIndex >= 0 || Insts.size() > MaxSplitInsts ||
+      From.size() + PacketFirstInst != Packet.getNumOperands())
+    Split = 0;
+  if (Split) {
+    uint64_t New = uint64_t(1) << 63;
+    for (unsigned I = 0, E = From.size(); I != E; ++I) {
+      unsigned Old = (Split >> (8 * From[I])) & 0xff, Req = 0;
+      for (unsigned J = 0; J != E; ++J)
+        if (Old >> From[J] & 1)
+          Req |= 1u << J;
+      New |= uint64_t(Req) << (8 * I);
+    }
+    Split = New;
   }
 
   unsigned PadOp = Packet.getOperand(PacketPadOp).getImm();
   unsigned NopOp = Packet.getOperand(PacketNopOp).getImm();
   Packet.clear();
-  Packet.setOpcode(TargetOpcode::BUNDLE);
-  Packet.addOperand(MCOperand::createImm(PadOp));
-  Packet.addOperand(MCOperand::createImm(NopOp));
+  initPacket(Packet);
+  Packet.getOperand(PacketPadOp).setImm(PadOp);
+  Packet.getOperand(PacketNopOp).setImm(NopOp);
+  Packet.getOperand(PacketSplitOp).setImm(static_cast<int64_t>(Split));
   for (const MCOperand &Op : Insts)
     Packet.addOperand(Op);
 

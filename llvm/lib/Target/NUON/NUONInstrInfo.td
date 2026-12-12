@@ -345,6 +345,7 @@ def MSB_rr32 : ALU32_abc<0x9, 0b100, (outs GPR:$a), (ins GPR:$b),
 // cannot check that the two Sk agree, so the parser matches the 32-bit forms
 // and shrinks them; these are only printed and decoded.
 let AsmVariantName = "decode-only" in {
+let Uses = [ACSHIFT] in
 def MUL_rr16 : MUL16<0, (outs GPR:$sk), (ins GPR:$si, GPR:$sk_in),
                      "mul\t$si,$sk_in,>>acshift,$sk"> {
   bits<5> si;
@@ -385,6 +386,7 @@ class MUL32_sh<bits<4> op, bit flag, dag outs, dag ins, string asmstr>
   let Inst{6-0} = m;
 }
 
+let Uses = [ACSHIFT], isCommutable = 1 in
 def MUL_rrr32 : MUL32_abc<0x0, 0, (outs GPR:$c), (ins GPR:$b, GPR:$a),
                           "mul\t$b,$a,>>acshift,$c">;
 // The product is the same either way round: the register allocator may
@@ -399,6 +401,7 @@ def MUL_rshrr32 : MUL32_abc<0x1, 0, (outs GPR:$a), (ins GPR:$b, GPR:$a_in, GPR:$
   let Constraints = "$a = $a_in";
 }
 }
+let Uses = [ACSHIFT] in
 def MUL_irr32 : MUL32_abc<0x1, 1, (outs GPR:$c), (ins u5imm:$b, GPR:$a),
                           "mul\t$b,$a,>>acshift,$c">;
 def MUL_ishr32 : MUL32_sh<0x2, 0, (outs GPR:$a), (ins u5imm:$b, GPR:$a_in, s7imm:$m),

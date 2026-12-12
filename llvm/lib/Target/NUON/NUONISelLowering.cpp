@@ -867,6 +867,13 @@ static cl::opt<bool> UseBits("nuon-bits", cl::init(true), cl::Hidden,
                              cl::desc("Take fields out of words with bits"));
 bool llvm::NUON::useBits() { return UseBits; }
 
+// mgcc multiplies with ">>acshift" and the SDK's libraries put acshift back
+// to zero after they change it: compiled code may count on a zero there.
+static cl::opt<bool>
+    AcshiftZero("nuon-acshift-zero", cl::init(true), cl::Hidden,
+                cl::desc("Multiply with >>acshift, taking acshift to be 0"));
+bool llvm::NUON::acshiftZero() { return AcshiftZero; }
+
 // The place of a load's byte or halfword in its word when that does not
 // rest on the C type of a pointer: from the address's known bits, or as an
 // offset into a global or a stack object. Programs read structures from

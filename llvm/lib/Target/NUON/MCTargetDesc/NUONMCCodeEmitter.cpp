@@ -163,7 +163,7 @@ void NUONMCCodeEmitter::encodeInstruction(const MCInst &MI,
       writeBE(CB, 0x8000, 2);
     writeBE(CB, 0x8100, 2);
   }
-  const unsigned PacketStart = CB.size() - Start;
+  unsigned PacketStart = CB.size() - Start;
 
   for (unsigned I = 0; I != Pads; ++I)
     writeBE(CB, 0x8000, 2);
@@ -173,47 +173,65 @@ void NUONMCCodeEmitter::encodeInstruction(const MCInst &MI,
       PacketStart, MCConstantExpr::create(0, Ctx),
       static_cast<MCFixupKind>(NUON::fixup_nuon_packet)));
 
-  // Find the last instruction that produces a word of its own.
-  int Last = -1;
-  for (unsigned I = 0; I != N; ++I)
-    if (NUON::getPacketInst(MI, I).getOpcode() != NUON::DEC16 || Carrier < 0)
-      Last = I;
-
-  for (unsigned I = 0; I != N; ++I) {
-    const MCInst &Inst = NUON::getPacketInst(MI, I);
-    if (Inst.getOpcode() == NUON::DEC16 && Carrier >= 0)
-      continue;
-    const MCInstrDesc &Desc = MCII.get(Inst.getOpcode());
-    unsigned Size = Desc.getSize();
-
-    SmallVector<MCFixup, 2> InstFixups;
-    uint64_t Bits = getBinaryCodeForInstr(Inst, InstFixups, STI);
-    if ((int)I == Carrier)
-      Bits |= DecMask;
-    if ((int)I == Last) {
-      int Stop = getStopBit(Desc);
-      if (Stop >= 0)
-        Bits |= uint64_t(1) << Stop;
-    } else if (NUON::endsPacket(Desc)) {
-      reportError(Inst, "a 16-bit ALU instruction must end its packet");
+  // A split packet is two: the instructions in SplitA, then pads and the
+  // rest. Each keeps the encoding order, so a 16-bit ALU instruction (last
+  // in the packet) is last in its own.
+  const unsigned SplitA = MI.getOperand(NUON::PacketSplitAOp).getImm();
+  auto partOf = [&](unsigned I) { return SplitA && !(SplitA >> I & 1); };
+  for (unsigned Part = 0; Part != (SplitA ? 2u : 1u); ++Part) {
+    if (Part) {
+      PacketStart = CB.size() - Start;
+      for (unsigned I = 0, E = MI.getOperand(NUON::PacketSplitPadOp).getImm();
+           I != E; ++I)
+        writeBE(CB, 0x8000, 2);
     }
 
-    unsigned Offset = CB.size() - Start;
-    for (MCFixup F : InstFixups) {
-      if (NUON::isBranchFixup(F.getKind())) {
-        // Branches are relative to the packet, not to the instruction.
-        F = MCFixup::create(
-            Offset,
-            MCBinaryExpr::createAdd(
-                F.getValue(),
-                MCConstantExpr::create(Offset - PacketStart, Ctx), Ctx),
-            F.getKind(), /*PCRel=*/true);
-      } else {
-        F.setOffset(Offset);
+    // Find the last instruction that produces a word of its own.
+    int Last = -1;
+    for (unsigned I = 0; I != N; ++I)
+      if (partOf(I) == Part &&
+          (NUON::getPacketInst(MI, I).getOpcode() != NUON::DEC16 ||
+           Carrier < 0))
+        Last = I;
+
+    for (unsigned I = 0; I != N; ++I) {
+      const MCInst &Inst = NUON::getPacketInst(MI, I);
+      if (partOf(I) != Part)
+        continue;
+      if (Inst.getOpcode() == NUON::DEC16 && Carrier >= 0)
+        continue;
+      const MCInstrDesc &Desc = MCII.get(Inst.getOpcode());
+      unsigned Size = Desc.getSize();
+
+      SmallVector<MCFixup, 2> InstFixups;
+      uint64_t Bits = getBinaryCodeForInstr(Inst, InstFixups, STI);
+      if ((int)I == Carrier)
+        Bits |= DecMask;
+      if ((int)I == Last) {
+        int Stop = getStopBit(Desc);
+        if (Stop >= 0)
+          Bits |= uint64_t(1) << Stop;
+      } else if (NUON::endsPacket(Desc)) {
+        reportError(Inst, "a 16-bit ALU instruction must end its packet");
       }
-      Fixups.push_back(F);
+
+      unsigned Offset = CB.size() - Start;
+      for (MCFixup F : InstFixups) {
+        if (NUON::isBranchFixup(F.getKind())) {
+          // Branches are relative to the packet, not to the instruction.
+          F = MCFixup::create(
+              Offset,
+              MCBinaryExpr::createAdd(
+                  F.getValue(),
+                  MCConstantExpr::create(Offset - PacketStart, Ctx), Ctx),
+              F.getKind(), /*PCRel=*/true);
+        } else {
+          F.setOffset(Offset);
+        }
+        Fixups.push_back(F);
+      }
+      writeBE(CB, Bits, Size);
     }
-    writeBE(CB, Bits, Size);
   }
 }
 

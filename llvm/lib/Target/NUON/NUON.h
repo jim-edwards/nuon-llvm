@@ -28,6 +28,9 @@ namespace NUON {
 bool isLocalCode();
 // Whether fields are taken out of words with bits (-nuon-bits).
 bool useBits();
+// Whether compiled code may take acshift to be zero (-nuon-acshift-zero), as
+// mgcc's code does.
+bool acshiftZero();
 } // namespace NUON
 void initializeNUONDAGToDAGISelLegacyPass(PassRegistry &);
 void initializeNUONPacketizerPass(PassRegistry &);

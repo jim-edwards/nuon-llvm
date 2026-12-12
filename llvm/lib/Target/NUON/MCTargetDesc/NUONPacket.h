@@ -11,7 +11,18 @@
 //              assembler so that the next packet is placed correctly)
 //   operand 1  words of a separate nop packet emitted in front of this one,
 //              used when there is no previous packet to hold the pads
-//   operand 2+ the instructions, in encoding order
+//   operand 2  how the compiler allows the packet to be split in two (see
+//              below), or 0
+//   operand 3  the instructions of the first packet when the assembler has
+//              split it (a bit per instruction), or 0
+//   operand 4  pad words at the start of the second packet of a split one
+//   operand 5+ the instructions, in encoding order
+//
+// A packet the compiler knows may run as two consecutive packets, with the
+// same results one cycle later, can be split by the assembler where that
+// saves the pads in front of it. The split operand has bit 63 set and, in
+// byte I, the instructions that must be in the first packet when instruction
+// I is: those whose registers it writes, for instance.
 //
 // "dec rc0"/"dec rc1" are DEC16 instructions in the packet. When the packet
 // has another RCU instruction they are encoded in its low two bits instead of
@@ -35,8 +46,14 @@ namespace NUON {
 enum : unsigned {
   PacketPadOp = 0,
   PacketNopOp = 1,
-  PacketFirstInst = 2,
+  PacketSplitOp = 2,
+  PacketSplitAOp = 3,
+  PacketSplitPadOp = 4,
+  PacketFirstInst = 5,
 };
+
+// The most instructions a packet that may be split can have.
+constexpr unsigned MaxSplitInsts = 7;
 
 // No packet may span more than two aligned 64-bit blocks.
 constexpr unsigned MaxPacketBytes = 16;
@@ -57,6 +74,11 @@ int getDecCarrier(const MCInst &Packet, const MCInstrInfo &MCII);
 unsigned getPacketBodySize(const MCInst &Packet, const MCInstrInfo &MCII);
 // Bytes of the encoded packet, with inserted pads and nop packet.
 unsigned getPacketSize(const MCInst &Packet, const MCInstrInfo &MCII);
+// Bytes of the instructions in Mask (a bit per instruction).
+unsigned getPartSize(const MCInst &Packet, unsigned Mask,
+                     const MCInstrInfo &MCII);
+// Whether the packet may be split with the instructions in A first.
+bool isSplitAllowed(const MCInst &Packet, unsigned A);
 
 // Checks a packet in the order given without changing it: at most one
 // instruction per unit, one extension prefix, a 16-bit ALU instruction only

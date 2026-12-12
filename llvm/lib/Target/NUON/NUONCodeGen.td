@@ -234,10 +234,18 @@ def : Pat<(rotr GPR:$x, GPR:$n), (ROT_rrr32 GPR:$n, GPR:$x)>;
 def : Pat<(rotl GPR:$x, GPR:$n), (ROT_rrr32 (SUB_rir32 GPR:$n, 0), GPR:$x)>;
 
 // The multiplier forms the full product; shift it by nothing. Small
-// constants are immediates.
+// constants are immediates. With acshift zero, as mgcc keeps it, the
+// register form becomes "mul Si,Sk,>>acshift,Sk", 16 bits (NUONShrink), and
+// the immediate form need not multiply in place.
 def : Pat<(mul GPR:$x, GPR:$y), (MUL_rshr32 GPR:$y, GPR:$x, 0)>;
-let AddedComplexity = 1 in
+def AcshiftZero : Predicate<"NUON::acshiftZero()">;
+def AcshiftUnknown : Predicate<"!NUON::acshiftZero()">;
+let AddedComplexity = 1 in {
+let Predicates = [AcshiftZero] in
+def : Pat<(mul GPR:$x, immU5:$n), (MUL_irr32 imm:$n, GPR:$x)>;
+let Predicates = [AcshiftUnknown] in
 def : Pat<(mul GPR:$x, immU5:$n), (MUL_ishr32 imm:$n, GPR:$x, 0)>;
+}
 // The high word of the 64-bit signed product.
 def : Pat<(mulhs GPR:$x, GPR:$y), (MUL_rshr32 GPR:$y, GPR:$x, 32)>;
 def : Pat<(NUONmulshr GPR:$x, GPR:$y, timm:$n), (MUL_rshr32 GPR:$y, GPR:$x, timm:$n)>;

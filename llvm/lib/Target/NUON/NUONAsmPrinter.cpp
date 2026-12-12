@@ -18,6 +18,7 @@
 #include "MCTargetDesc/NUONMCTargetDesc.h"
 #include "MCTargetDesc/NUONPacket.h"
 #include "NUON.h"
+#include "NUONMachineFunctionInfo.h"
 #include "NUONTargetMachine.h"
 #include "TargetInfo/NUONTargetInfo.h"
 #include "llvm/CodeGen/AsmPrinter.h"
@@ -242,6 +243,10 @@ void NUONAsmPrinter::emitInstruction(const MachineInstr *MI) {
 
   MCInst Packet;
   NUON::initPacket(Packet);
+  if (MI->isBundle())
+    Packet.getOperand(NUON::PacketSplitOp)
+        .setImm(static_cast<int64_t>(
+            MF->getInfo<NUONMachineFunctionInfo>()->getSplitRule(MI)));
   for (const MachineInstr *I : Insts) {
     MCInst *Inst = OutContext.createMCInst();
     lowerInstruction(*I, *Inst);

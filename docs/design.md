@@ -98,8 +98,8 @@ description: the decoder ignores it and the packet encoder sets it. The low two
 bits of RCU instructions are handled the same way.
 
 A packet is an `MCInst` with the generic `BUNDLE` opcode (as in the Hexagon
-target). Its first two operands count pad words, and the rest are the
-instructions in encoding order. Shared code in `MCTargetDesc/NUONPacket.cpp`
+target). Its first operands count pad words and say how the packet may be
+split (below), and the rest are the instructions in encoding order. Shared code in `MCTargetDesc/NUONPacket.cpp`
 checks packets: one instruction per unit, at most one prefix, at most 16
 bytes. It also orders them the way llama does, keeping the written order but
 moving a 16-bit ALU instruction to the end.
@@ -146,6 +146,15 @@ layout pass:
 
 Pads depend on absolute addresses, so a section with a run address (below)
 uses it in the calculation.
+
+The compiler may allow a packet to be split in two, the second part a cycle
+later (see "Packets, hazards and delay slots"). When the next packet needs
+pads, the backend tries each allowed split and splits it if its first part
+fits where it stands and both parts together need fewer pads. A split packet
+holds the pads for its second part at the start of its first. A packet stays
+split once it is, so layout still settles. Only the compiler's integrated
+assembler splits: `-S` output does not record which packets may split, and
+llama has no such notion.
 
 Code that runs from the instruction cache has a second rule: a packet may not
 cross a cache line, so it is moved to the start of the next line the same way.
@@ -505,6 +514,21 @@ slots of a call, hold no load or two-cycle multiply, so a successor never
 needs to look back. A register move may go out as the MEM unit's `mv_s` or
 the ALU's `copy`, whichever unit is free.
 
+Pads in front of wide packets are about six per cent of the code. So the
+packetizer finally notes, for each packet the assembler may split, which
+instructions must stay together: an instruction goes into the first part
+with another when it reads or writes a register (flags included) that the
+other writes, when the pair may not run in consecutive packets in that
+order (a load then a MEM unit move, a multiply then `addm`), and when the
+other moves the stack pointer and it reaches memory. Running the second part
+a cycle later only gives earlier results more time. Packets in delay slots,
+and those holding a `dec`, inline assembly or a control register access,
+stay whole. So do those holding a branch, call or return, with or without
+delay slots: the rest of the packet (a call's last argument, say) must run
+before control leaves. In loops a split costs a cycle on every iteration, so
+packets there stay whole unless the function is optimised for size
+(`-nuon-split-packets`: 0 never, 1 this, 2 everywhere).
+
 `NUONShrink.cpp` turns three-operand ALU instructions whose destination is a
 source into the 16-bit (or 48-bit) two-operand forms, and gives a large
 immediate in place the 32-bit form llama would choose: ten bits fit `#nn`,
@@ -599,8 +623,12 @@ Beyond the packets:
 - **Multiplication.** `mul Si,Sk,>>#32,Sk` gives the high word of a signed
   product; the unsigned one adds sign corrections, so division by a
   constant and 64-bit multiplication need no calls. Constants up to 31 are
-  immediates. A fixed-point product, `(int)((long long)a * b >> n)` with n
-  below 32, is one `mul Si,Sk,>>#n,Sk`, and the factors may be swapped so
+  immediates. A plain product shifts by `acshift`, as mgcc's do: the SDK's
+  libraries put `acshift` back to zero after they change it, so compiled
+  code may count on that (`-nuon-acshift-zero=false` shifts by `#0`
+  instead). `mul Si,Sk,>>acshift,Sk` has a 16-bit form, and a product of a
+  register and a constant need not overwrite the register. A fixed-point
+  product, `(int)((long long)a * b >> n)` with n below 32, is one `mul Si,Sk,>>#n,Sk`, and the factors may be swapped so
   that it multiplies into the register that is free. The SDK's `FixMul`
   (`nuon/mutil.h`) is that `mul` in inline assembly between two `nop`s,
   which the SDK's assembler drops (`mgcc -mreopt`); `NUONInlineAsm.cpp`

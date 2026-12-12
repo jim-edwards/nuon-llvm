@@ -67,6 +67,7 @@ static ArrayRef<unsigned> twoAddressSources(const MachineInstr &MI) {
   case NUON::AND_rrr32:
   case NUON::OR_rrr32:
   case NUON::EOR_rrr32:
+  case NUON::MUL_rrr32:
     return Both;
   case NUON::SUB_rrr32:
   case NUON::ADD_irr32:

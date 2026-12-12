@@ -15,7 +15,9 @@
 //   does, a packet that would is moved to the next 8-byte boundary (or cache
 //   line) by putting pad words at the start of the packet before it, or, when
 //   there is no packet before it (data precedes it), by emitting a
-//   {pad..., nop} packet in front.
+//   {pad..., nop} packet in front. A packet the compiler allows to be split
+//   (see NUONPacket.h) is split instead when that takes fewer pads: the
+//   first part fits before the boundary, the second starts after it.
 //
 //===----------------------------------------------------------------------===//
 
@@ -49,7 +51,12 @@ class NUONAsmBackend : public MCAsmBackend {
   // relaxInstruction is about to rewrite.
   mutable unsigned PendingPads = 0;
   mutable unsigned PendingNop = 0;
+  mutable unsigned PendingSplitA = 0;
+  mutable unsigned PendingSplitPads = 0;
   mutable int PendingBranch = -1;
+  // The packets split, and their first part, chosen while the packet before
+  // each was laid out. A packet stays split once it is.
+  mutable DenseMap<const MCFragment *, unsigned> SplitChoice;
   // Packets that directly follow another packet, recorded while the earlier
   // one is laid out; the earlier packet holds their pads.
   mutable DenseSet<const MCFragment *> FollowsPacket;
@@ -311,11 +318,13 @@ std::optional<bool> NUONAsmBackend::evaluateFixup(const MCFragment &F,
   return true;
 }
 
-// Bytes of the packet itself (its own pads included, the nop packet in front
-// excluded).
-static unsigned packetBytes(const MCInst &P, const MCInstrInfo &MCII) {
-  return NUON::getPacketBodySize(P, MCII) +
-         2 * P.getOperand(NUON::PacketPadOp).getImm();
+// Bytes of the packet itself, or of the first packet of a split one (its own
+// pads included, the nop packet in front excluded).
+static unsigned packetBytes(const MCInst &P, const MCInstrInfo &MCII,
+                            unsigned SplitA) {
+  unsigned Body = SplitA ? NUON::getPartSize(P, SplitA, MCII)
+                         : NUON::getPacketBodySize(P, MCII);
+  return Body + 2 * P.getOperand(NUON::PacketPadOp).getImm();
 }
 
 // Pad bytes to put in front of a packet. Line is the packet's cache line
@@ -336,6 +345,10 @@ bool NUONAsmBackend::packetNeedsChange(const MCFragment &F) const {
   MCInst P = F.getInst();
   unsigned CurPads = P.getOperand(NUON::PacketPadOp).getImm();
   unsigned CurNop = P.getOperand(NUON::PacketNopOp).getImm();
+  unsigned CurSplitA = P.getOperand(NUON::PacketSplitAOp).getImm();
+  unsigned CurSplitPads = P.getOperand(NUON::PacketSplitPadOp).getImm();
+  unsigned SplitA = SplitChoice.lookup(&F);
+  unsigned Line = P.getFlags();
   // Placement depends on the run address when the section has one.
   uint64_t Start = Asm->getFragmentOffset(F) + F.getFixedSize() +
                    getOrigin(getContext(), *F.getParent()).value_or(0);
@@ -343,30 +356,74 @@ bool NUONAsmBackend::packetNeedsChange(const MCFragment &F) const {
   // A packet with data in front of it pads itself with a nop packet.
   unsigned Nop = 0;
   if (F.getFixedSize() != 0 || !FollowsPacket.count(&F))
-    Nop = padBytesFor(Start, packetBytes(P, *MCII), P.getFlags()) / 2;
+    Nop = padBytesFor(Start, packetBytes(P, *MCII, SplitA), Line) / 2;
 
-  // Pads at our start keep the next packet within two 64-bit blocks.
-  unsigned Pads = CurPads;
+  // The next packet, if one directly follows.
   const MCFragment *N = F.getNext();
-  if (N && N->getKind() == MCFragment::FT_Relaxable &&
-      N->getFixedSize() == 0 && N->getOpcode() == TargetOpcode::BUNDLE) {
+  if (!(N && N->getKind() == MCFragment::FT_Relaxable &&
+        N->getFixedSize() == 0 && N->getOpcode() == TargetOpcode::BUNDLE))
+    N = nullptr;
+  MCInst NP;
+  if (N) {
     FollowsPacket.insert(N);
-    MCInst NP = N->getInst();
-    unsigned Body = NUON::getPacketBodySize(P, *MCII);
-    uint64_t NextStart = Start + 2 * Nop + Body;
-    Pads = padBytesFor(NextStart, packetBytes(NP, *MCII), NP.getFlags()) / 2;
-  } else {
-    Pads = 0;
+    NP = N->getInst();
+  }
+
+  // Pads at our start keep the next packet (or our second part) within two
+  // 64-bit blocks; a split packet's second part holds the pads for the next.
+  unsigned Body = NUON::getPacketBodySize(P, *MCII);
+  uint64_t End = Start + 2 * Nop + Body;
+  unsigned Pads = 0, SplitPads = 0;
+  if (SplitA) {
+    unsigned SizeA = NUON::getPartSize(P, SplitA, *MCII);
+    uint64_t BStart = Start + 2 * Nop + SizeA;
+    Pads = padBytesFor(BStart, Body - SizeA + 2 * CurSplitPads, Line) / 2;
+    End = BStart + 2 * Pads + Body - SizeA;
+  }
+  if (N) {
+    unsigned NextSplitA = SplitChoice.lookup(N);
+    unsigned Need =
+        padBytesFor(End, packetBytes(NP, *MCII, NextSplitA), NP.getFlags());
+    // Split the next packet when its first part fits where the whole one
+    // needs pads, and the two parts need fewer pads between them.
+    uint64_t NextRule = NP.getOperand(NUON::PacketSplitOp).getImm();
+    if (Need && !NextSplitA && NextRule >> 63) {
+      unsigned NextBody = NUON::getPacketBodySize(NP, *MCII);
+      unsigned N2 = NUON::getNumPacketInsts(NP);
+      unsigned NextLine = NP.getFlags();
+      unsigned Best = 0, BestPads = padBytesFor(End, NextBody, NextLine);
+      for (unsigned A = 1; A + 1 < (1u << N2); ++A) {
+        if (!NUON::isSplitAllowed(NP, A))
+          continue;
+        unsigned SizeA = NUON::getPartSize(NP, A, *MCII);
+        unsigned PadA = padBytesFor(End, SizeA, NextLine);
+        unsigned PadB =
+            padBytesFor(End + PadA + SizeA, NextBody - SizeA, NextLine);
+        if (PadA + PadB < BestPads) {
+          Best = A;
+          BestPads = PadA + PadB;
+        }
+      }
+      if (Best) {
+        SplitChoice[N] = Best;
+        Need = padBytesFor(End, packetBytes(NP, *MCII, Best), NextLine);
+      }
+    }
+    (SplitA ? SplitPads : Pads) = Need / 2;
   }
 
   if (++PadRounds[&F] > 4) {
     Pads = std::max(Pads, CurPads);
     Nop = std::max(Nop, CurNop);
+    SplitPads = std::max(SplitPads, CurSplitPads);
   }
-  if (Pads == CurPads && Nop == CurNop)
+  if (Pads == CurPads && Nop == CurNop && SplitA == CurSplitA &&
+      SplitPads == CurSplitPads)
     return false;
   PendingPads = Pads;
   PendingNop = Nop;
+  PendingSplitA = SplitA;
+  PendingSplitPads = SplitPads;
   PendingBranch = -1;
   return true;
 }
@@ -422,6 +479,8 @@ bool NUONAsmBackend::fixupNeedsRelaxationAdvanced(const MCFragment &F,
     return false;
   PendingPads = P.getOperand(NUON::PacketPadOp).getImm();
   PendingNop = P.getOperand(NUON::PacketNopOp).getImm();
+  PendingSplitA = P.getOperand(NUON::PacketSplitAOp).getImm();
+  PendingSplitPads = P.getOperand(NUON::PacketSplitPadOp).getImm();
   return true;
 }
 
@@ -429,6 +488,8 @@ void NUONAsmBackend::relaxInstruction(MCInst &Inst,
                                       const MCSubtargetInfo &STI) const {
   Inst.getOperand(NUON::PacketPadOp).setImm(PendingPads);
   Inst.getOperand(NUON::PacketNopOp).setImm(PendingNop);
+  Inst.getOperand(NUON::PacketSplitAOp).setImm(PendingSplitA);
+  Inst.getOperand(NUON::PacketSplitPadOp).setImm(PendingSplitPads);
   if (PendingBranch < 0)
     return;
 

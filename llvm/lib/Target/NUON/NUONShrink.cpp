@@ -137,6 +137,32 @@ bool NUONShrink::shrink(MachineInstr &MI) {
     }
     return false;
   }
+  // mul b,a,>>#0,a is mul Si,Sk,>>acshift,Sk when acshift is zero; so is
+  // mul b,a,>>acshift,c with either factor as c.
+  case NUON::MUL_rrr32:
+  case NUON::MUL_rshr32: {
+    unsigned Other;
+    if (Opc == NUON::MUL_rshr32)
+      Other = NUON::acshiftZero() && MI.getOperand(3).isImm() &&
+                      MI.getOperand(3).getImm() == 0
+                  ? 1
+                  : 0;
+    else
+      Other = reg(0) == reg(2) ? 1 : reg(0) == reg(1) ? 2 : 0;
+    if (!Other)
+      return false;
+    MachineInstr *New =
+        BuildMI(*MI.getParent(), MI, MI.getDebugLoc(), TII->get(NUON::MUL_rr16),
+                reg(0))
+            .add(MI.getOperand(Other))
+            .addReg(reg(0))
+            .setMIFlags(MI.getFlags());
+    if (MachineOperand *CC = MI.findRegisterDefOperand(NUON::CC, nullptr))
+      if (CC->isDead())
+        New->findRegisterDefOperand(NUON::CC, nullptr)->setIsDead();
+    MI.eraseFromParent();
+    return true;
+  }
   case NUON::SUB_rrr32:
     if (reg(0) == reg(2)) {
       replace(MI, *TII, NUON::SUB_rr16, reg(0), &MI.getOperand(1));
