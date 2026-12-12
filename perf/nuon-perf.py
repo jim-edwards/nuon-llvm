@@ -537,7 +537,9 @@ def run_one(args, cof, profile=False):
     if args.memcap and shutil.which("systemd-run"):
         cmd = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=1G",
                "-p", "MemorySwapMax=0"] + cmd
-    subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL)
+    # Not captured: a broken program can make the emulator print without end.
+    subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
     if not os.path.exists(report):
         return {"error": "no report from nuance-cli"}
     rep = json.load(open(report))

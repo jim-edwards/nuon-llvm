@@ -101,8 +101,13 @@ struct Section {
   uint64_t RunAddr = 0;
 };
 
+// The temporary directory to remove if the link fails.
+std::string FailCleanup;
+
 [[noreturn]] void fatal(const Twine &Msg) {
   WithColor::error(errs(), "nuon-ld") << Msg << "\n";
+  if (!FailCleanup.empty())
+    sys::fs::remove_directories(FailCleanup);
   exit(1);
 }
 
@@ -741,6 +746,8 @@ int Linker::run() {
   if (std::error_code EC =
           sys::fs::createUniqueDirectory("nuon-ld", TempDir))
     fatal("cannot create a temporary directory: " + EC.message());
+  if (!Opts.SaveTemps)
+    FailCleanup = TempDir.str().str();
 
   std::vector<std::string> Prepared;
   for (StringRef In : Opts.Inputs) {

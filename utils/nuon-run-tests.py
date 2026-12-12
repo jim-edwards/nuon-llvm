@@ -45,9 +45,10 @@ EXIT_HALTED = 3
 def nuance(cli, cof, out):
     """Runs a program until it halts and returns what it printed."""
     txt = out + ".txt"
+    # Not captured: a broken program can make the emulator print without end.
     r = subprocess.run([cli, "--frames", "1200", "--no-video", "--kprintf",
-                        txt, cof], capture_output=True, text=True,
-                       errors="replace")
+                        txt, cof], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if r.returncode != EXIT_HALTED:
         raise RuntimeError("the program did not halt (nuance-cli exit status "
                            "%d)" % r.returncode)
