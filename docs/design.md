@@ -517,12 +517,16 @@ high bits of the register and zero the rest; a shift moves it down, and the
 combiner knows the low bits are zero, so a loaded byte shifted back up costs
 nothing. Only a bare register addresses memory: no offsets, which the
 optimizers are told. Scalar loads ignore the low two address bits, so when
-the place of a byte or halfword in its word is known (as for stores, below)
-it may be loaded as the word, with the 16-bit `ld_s`, and taken out with a
-shift or `bits #n,>>#m` (a shift and a mask, which also serves any mask
-too wide for `and`'s short immediate). That pays when another load reads the
-same word before the same stores, as `mgcc` finds too: the fields of one
-word (`p->type`, `p->flags`) share one load and one address. Alone, the word
+the place of a byte or halfword in its word is certain it may be loaded as
+the word, with the 16-bit `ld_s`, and taken out with a shift or `bits
+#n,>>#m` (a shift and a mask, which also serves any mask too wide for
+`and`'s short immediate). Certain means from the address's known bits or as
+an offset into a global or a stack object, not from the type of a pointer:
+programs read structures out of files and buffers through pointers whose
+type says aligned and which are not (Doom does, for its textures in the
+WAD), and `ld_b` and `ld_w` read those right. That pays when another load
+reads the same word before the same stores: the fields of one word
+(`g.type`, `g.flags`) share one load and one address. Alone, the word
 is used only where it costs no more instructions than `ld_b` or `ld_w` and
 a shift: not for a sign-extended field below the top of its word (two
 shifts), nor for one at the top whose low bits are left as they come.

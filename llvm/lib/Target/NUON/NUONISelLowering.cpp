@@ -867,6 +867,31 @@ static cl::opt<bool> UseBits("nuon-bits", cl::init(true), cl::Hidden,
                              cl::desc("Take fields out of words with bits"));
 bool llvm::NUON::useBits() { return UseBits; }
 
+// The place of a load's byte or halfword in its word when that does not
+// rest on the C type of a pointer: from the address's known bits, or as an
+// offset into a global or a stack object. Programs read structures from
+// files and buffers through pointers that their type says are aligned and
+// are not (Doom's textures in the WAD); ld_b and ld_w read them right, a
+// word and a lane taken from the type would not.
+static std::optional<unsigned> certainLane(const LoadSDNode *LD,
+                                           SelectionDAG &DAG) {
+  KnownBits KB = DAG.computeKnownBits(LD->getBasePtr());
+  if ((KB.Zero | KB.One).extractBits(2, 0).isAllOnes())
+    return KB.One.extractBitsAsZExtValue(2, 0);
+  const MachineMemOperand *MMO = LD->getMemOperand();
+  const Value *V = MMO->getValue();
+  if (!V)
+    return std::nullopt;
+  const DataLayout &DLay = DAG.getDataLayout();
+  APInt Off(DLay.getIndexTypeSizeInBits(V->getType()), 0);
+  const Value *Base = V->stripAndAccumulateConstantOffsets(DLay, Off, true);
+  if (!isa<AllocaInst>(Base) && !isa<GlobalVariable>(Base))
+    return std::nullopt;
+  if (Base->getPointerAlignment(DLay) < Align(4))
+    return std::nullopt;
+  return (uint64_t)(Off.getSExtValue() + MMO->getOffset()) & 3;
+}
+
 // The word that a simple load reads from: a base and a byte offset from it
 // (or a global and an offset), with the place in it of what is loaded.
 namespace {
@@ -888,7 +913,7 @@ static std::optional<WordAddress> wordAddress(LoadSDNode *LD,
   unsigned Bits = LD->getMemoryVT().getSizeInBits();
   if (Bits != 8 && Bits != 16 && Bits != 32)
     return std::nullopt;
-  std::optional<unsigned> Lane = knownLane(LD, DAG);
+  std::optional<unsigned> Lane = certainLane(LD, DAG);
   if (!Lane || *Lane % (Bits / 8))
     return std::nullopt;
   WordAddress W;
