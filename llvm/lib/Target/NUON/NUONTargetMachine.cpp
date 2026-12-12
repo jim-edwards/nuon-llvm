@@ -18,6 +18,7 @@
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCSectionELF.h"
 #include "llvm/MC/TargetRegistry.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Compiler.h"
 
 using namespace llvm;
@@ -102,6 +103,10 @@ MachineFunctionInfo *NUONTargetMachine::createMachineFunctionInfo(
                                                                   STI);
 }
 
+static cl::opt<bool> EnableTypePromotion(
+    "nuon-type-promotion", cl::init(true), cl::Hidden,
+    cl::desc("Widen NUON bytes and halfwords that loops carry"));
+
 namespace {
 class NUONPassConfig : public TargetPassConfig {
 public:
@@ -117,6 +122,14 @@ public:
     // Count innermost loops in rc0 (see NUONTargetTransformInfo).
     if (getOptLevel() != CodeGenOptLevel::None)
       addPass(createHardwareLoopsLegacyPass());
+  }
+  // Bytes and halfwords carried around a loop (a string's characters, say)
+  // as 32-bit values: instruction selection sees each block alone and would
+  // extend them again in every iteration.
+  void addCodeGenPrepare() override {
+    if (getOptLevel() != CodeGenOptLevel::None && EnableTypePromotion)
+      addPass(createTypePromotionLegacyPass());
+    TargetPassConfig::addCodeGenPrepare();
   }
   bool addInstSelector() override {
     addPass(createNUONISelDag(getTM<NUONTargetMachine>()));

@@ -74,6 +74,10 @@ static cl::opt<bool>
 static cl::opt<int> PackLimit(
     "nuon-packetize-limit", cl::init(-1), cl::Hidden,
     cl::desc("Pack only the first N functions (for finding a miscompile)"));
+static cl::opt<bool> EnableRenameDeadDefs(
+    "nuon-rename-dead-defs", cl::init(true), cl::Hidden,
+    cl::desc("Move results that nothing reads to registers the NUON block "
+             "does not use"));
 static cl::opt<bool>
     EnableDelaySlots("nuon-delay-slots", cl::init(true), cl::Hidden,
                      cl::desc("Fill the delay slots of NUON branches"));
@@ -269,8 +273,10 @@ private:
                  const MachineInstr *Ender = nullptr);
   MachineInstr *buildBranch(MachineInstr &MI, bool Delay);
   void fillFromTargets(MachineFunction &MF);
-  bool slotSafe(MachineInstr &Packet, MachineBasicBlock *Fall, bool Cond);
+  bool slotSafe(MachineInstr &Packet, MachineBasicBlock *Fall, bool Cond,
+                unsigned CC);
   void notePacketLatencies(int Cycle, const Node &N);
+  void renameDeadDefs(MachineBasicBlock &B, ArrayRef<MachineInstr *> All);
 };
 
 } // namespace
@@ -833,8 +839,9 @@ NUONPacketizer::planEnder(std::vector<Node> &Nodes, int Start, int End,
 
   EnderPlan Plan;
   // The delay slot form: the branch at J, the packets after it (up to two)
-  // in its slots.
-  if (EnableDelaySlots && !TwoWay) {
+  // in its slots. Of two branches, the second follows the first one's
+  // slots in the nop form.
+  if (EnableDelaySlots) {
     for (int K = std::max(Earliest, End - 3); K <= std::min(End, MaxJ); ++K) {
       if (!canHold(K, Br))
         continue;
@@ -904,6 +911,10 @@ int NUONPacketizer::emitEnder(const EnderPlan &Plan,
   emitBranch(*Enders[0], K, Plan.Delay);
   if (Plan.Delay) {
     packetAt(K + 2); // unfilled slots become nop packets
+    if (Enders.size() > 1) {
+      emitBranch(*Enders[1], K + 3, false);
+      return K + 4;
+    }
     return K + 3;
   }
   if (Enders.size() > 1) {
@@ -1034,6 +1045,9 @@ void NUONPacketizer::packetizeBlock(MachineBasicBlock &B) {
     }
     All.push_back(&MI);
   }
+
+  if (Pack && EnableRenameDeadDefs && MLI->getLoopFor(&B))
+    renameDeadDefs(B, All);
 
   // Which flag values are read: scan backwards.
   bool CCLive = false;
@@ -1273,6 +1287,81 @@ bool NUONPacketizer::runOnMachineFunction(MachineFunction &MF) {
   return true;
 }
 
+// A result that nothing reads (of an ALU instruction kept for its flags,
+// say) still orders its instruction after every reader of the register it
+// was given and before the register's next writer. Such results move, in
+// turn, to registers the block leaves alone: not live into or out of it,
+// named by none of its instructions, and either free across calls or
+// saved by the function already. Only in loops: elsewhere the wider
+// packets this allows save a cycle once and cost cache line pads.
+void NUONPacketizer::renameDeadDefs(MachineBasicBlock &B,
+                                    ArrayRef<MachineInstr *> All) {
+  MachineFunction &MF = *B.getParent();
+  const MachineRegisterInfo &MRI = MF.getRegInfo();
+  if (!MRI.tracksLiveness())
+    return;
+  BitVector Used(TRI->getNumRegUnits());
+  auto mark = [&](MCRegister R) {
+    for (MCRegUnit U : TRI->regunits(R))
+      Used.set(static_cast<unsigned>(U));
+  };
+  for (const auto &LI : B.liveins())
+    mark(LI.PhysReg);
+  for (const MachineBasicBlock *S : B.successors())
+    for (const auto &LI : S->liveins())
+      mark(LI.PhysReg);
+  for (const MachineInstr *MI : All)
+    for (const MachineOperand &MO : MI->operands())
+      if (MO.isReg() && MO.getReg())
+        mark(MO.getReg().asMCReg());
+  const MCPhysReg *CSRs = TRI->getCalleeSavedRegs(&MF);
+  SmallVector<MCRegister, 16> Free;
+  for (MCPhysReg R : TRI->getRegClass(NUON::GPRRegClassID)->getRegisters()) {
+    if (MRI.isReserved(R))
+      continue;
+    bool Taken = false;
+    for (MCRegUnit U : TRI->regunits(R))
+      Taken |= Used.test(static_cast<unsigned>(U));
+    if (Taken)
+      continue;
+    bool Saved = false;
+    for (const MCPhysReg *C = CSRs; *C; ++C)
+      Saved |= *C == R;
+    if (Saved && !MRI.isPhysRegModified(R))
+      continue;
+    Free.push_back(R);
+  }
+  if (Free.empty())
+    return;
+
+  LivePhysRegs Live(*TRI);
+  Live.addLiveOuts(B);
+  unsigned Next = 0;
+  for (MachineInstr *MI : llvm::reverse(All)) {
+    if (!MI->isDebugInstr() && !MI->isCall() && !MI->isInlineAsm() &&
+        !MI->hasUnmodeledSideEffects()) {
+      for (unsigned I = 0, E = MI->getNumExplicitDefs(); I != E; ++I) {
+        MachineOperand &MO = MI->getOperand(I);
+        if (!MO.isReg() || !MO.isDef() || MO.isTied() || !MO.getReg() ||
+            !MO.getReg().isPhysical() || MRI.isReserved(MO.getReg()) ||
+            !Live.available(MRI, MO.getReg()) ||
+            MI->readsRegister(MO.getReg(), TRI))
+          continue;
+        const TargetRegisterClass *RC = TII->getRegClass(MI->getDesc(), I);
+        for (unsigned K = 0; K != Free.size(); ++K) {
+          MCRegister R = Free[(Next + K) % Free.size()];
+          if (RC && !RC->contains(R))
+            continue;
+          MO.setReg(R);
+          Next = (Next + K + 1) % Free.size();
+          break;
+        }
+      }
+    }
+    Live.stepBackward(*MI);
+  }
+}
+
 // The instructions of a packet: a bundle's, or the instruction itself.
 static SmallVector<MachineInstr *, 5> packetInsts(MachineInstr &P) {
   SmallVector<MachineInstr *, 5> Out;
@@ -1308,11 +1397,17 @@ static bool isBlockBranch(unsigned Opc) {
 // Whether a packet of a branch's target may run in the branch's delay
 // slots, ahead of the target: nothing that the path not taken could see.
 bool NUONPacketizer::slotSafe(MachineInstr &Packet, MachineBasicBlock *Fall,
-                              bool Cond) {
+                              bool Cond, unsigned CC) {
   if (isNopPacket(Packet) || Packet.isInlineAsm())
     return false;
   for (MachineInstr *MI : packetInsts(Packet)) {
     unsigned Unit = NUON::getUnit(MI->getDesc());
+    // The dec rc0 at the top of a loop the hardware counts goes in the
+    // slots of the branch that tests it: the branch has read its flag, and
+    // rc0 is dead once the loop ends.
+    if (MI->getOpcode() == NUON::DEC16 && MI->getOperand(0).getImm() == 2 &&
+        (CC == NUON::CC_C0NE || CC == NUON::CC_C0EQ))
+      continue;
     if (MI->isBranch() || MI->isCall() || MI->isReturn() || MI->mayStore() ||
         MI->hasUnmodeledSideEffects() || MI->isInlineAsm() ||
         accessesControlRegister(*MI) || Unit == NUON::UnitRCU ||
@@ -1368,8 +1463,23 @@ void NUONPacketizer::fillFromTargets(MachineFunction &MF) {
         }
     if (BI < 0)
       continue;
+    // A block that ends in two branches, bra cc,T,nop then bra F,nop on
+    // their own: the first is the one to fill, and the path not taken
+    // runs its slots before the second.
+    MachineBasicBlock *Second = nullptr;
+    if (Br->getOpcode() == NUON::BRAN_cc32 &&
+        Br->getOperand(0).getImm() == NUON::CC_T && BI > 0 &&
+        BI + 1 == (int)Pk.size() && packetInsts(*Pk[BI]).size() == 1) {
+      for (MachineInstr *MI : packetInsts(*Pk[BI - 1]))
+        if (MI->getOpcode() == NUON::BRAN_cc32 &&
+            MI->getOperand(0).getImm() != NUON::CC_T) {
+          Second = Br->getOperand(1).getMBB();
+          Br = MI;
+          --BI;
+        }
+    }
     bool NopForm = Br->getOpcode() == NUON::BRAN_cc32;
-    unsigned After = Pk.size() - 1 - BI;
+    unsigned After = Pk.size() - 1 - BI - (Second ? 1 : 0);
     unsigned Free = 0, Filled = 0;
     if (NopForm) {
       if (After)
@@ -1402,8 +1512,10 @@ void NUONPacketizer::fillFromTargets(MachineFunction &MF) {
     if (!L || !L->isInnermost() || L->getHeader() != T)
       continue;
     bool Cond = CC != NUON::CC_T;
-    MachineBasicBlock *Fall = nullptr;
-    if (Cond) {
+    if (Second == T)
+      continue;
+    MachineBasicBlock *Fall = Second;
+    if (Cond && !Second) {
       auto Next = std::next(B->getIterator());
       if (Next == MF.end() || !B->isSuccessor(&*Next) || &*Next == T)
         continue;
@@ -1423,7 +1535,7 @@ void NUONPacketizer::fillFromTargets(MachineFunction &MF) {
       if (C > Want || TP.size() < C)
         continue;
       for (unsigned K = 0; K < C; ++K) {
-        if (!slotSafe(*TP[K], Fall, Cond))
+        if (!slotSafe(*TP[K], Fall, Cond, CC))
           C = 0;
         Copy.push_back(TP[K]);
       }
@@ -1432,7 +1544,8 @@ void NUONPacketizer::fillFromTargets(MachineFunction &MF) {
     } else {
       SmallVector<MachineInstr *, 16> TP = packetsOf(*T);
       // The target must have more than the copied packets left.
-      while (C < Want && C + 1 < TP.size() && slotSafe(*TP[C], Fall, Cond)) {
+      while (C < Want && C + 1 < TP.size() &&
+             slotSafe(*TP[C], Fall, Cond, CC)) {
         Copy.push_back(TP[C]);
         ++C;
       }

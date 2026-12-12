@@ -10,6 +10,7 @@
 #include "NUON.h"
 #include "NUONSelectionDAGInfo.h"
 #include "NUONTargetMachine.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/CodeGen/SelectionDAGISel.h"
 
 using namespace llvm;
@@ -42,6 +43,10 @@ char NUONDAGToDAGISelLegacy::ID = 0;
 
 INITIALIZE_PASS(NUONDAGToDAGISelLegacy, DEBUG_TYPE, PASS_NAME, false, false)
 
+static cl::opt<bool> RematFrameAddresses(
+    "nuon-remat-frame-addresses", cl::init(true), cl::Hidden,
+    cl::desc("Compute NUON stack addresses again where they are used"));
+
 void NUONDAGToDAGISel::Select(SDNode *N) {
   if (N->isMachineOpcode()) {
     N->setNodeId(-1);
@@ -65,7 +70,12 @@ void NUONDAGToDAGISel::Select(SDNode *N) {
     int FI = FN->getIndex();
     SDValue Ops[] = {CurDAG->getTargetFrameIndex(FI, MVT::i32),
                      CurDAG->getSignedTargetConstant(Offset, DL, MVT::i32)};
-    CurDAG->SelectNodeTo(N, NUON::FRAMEADDR, MVT::i32, Ops);
+    CurDAG->SelectNodeTo(N,
+                         CurDAG->getOptLevel() == CodeGenOptLevel::None ||
+                                 !RematFrameAddresses
+                             ? NUON::FRAMEADDR_CC
+                             : NUON::FRAMEADDR,
+                         MVT::i32, Ops);
     return;
   }
 

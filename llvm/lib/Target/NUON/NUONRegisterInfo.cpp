@@ -221,12 +221,16 @@ bool NUONRegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
 
   switch (MI.getOpcode()) {
   case NUON::FRAMEADDR:
+  case NUON::FRAMEADDR_CC:
     if (Offset == 0)
       BuildMI(MBB, II, DL, TII.get(NUON::MVS_rr16), MI.getOperand(0).getReg())
           .addReg(Base);
-    else
+    else if (MI.getOpcode() == NUON::FRAMEADDR_CC || flagsDeadAfter(MI))
       buildFrameAdd(MBB, II, DL, TII, MI.getOperand(0).getReg(), Base,
                     Offset);
+    else
+      buildFrameAddKeepFlags(MBB, II, DL, TII, MI.getOperand(0).getReg(),
+                             Base, Offset);
     break;
   case NUON::LDS_FI: {
     // The loaded register holds the address first.

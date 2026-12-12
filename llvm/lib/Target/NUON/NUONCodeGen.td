@@ -164,9 +164,15 @@ def SELECT_CC : NUONPseudo<(outs GPR:$dst),
                                  (NUONselectcc GPR:$t, GPR:$f, timm:$cc))]>;
 
 // Frame addresses, rewritten as an add to the frame pointer once the frame
-// is laid out.
-let Defs = [CC] in
+// is laid out: an add where the flags are dead there, else mv_s and addm,
+// which leave them alone. As it defines no flags, the register allocator
+// computes the address again where it is used rather than spill it.
+let isReMaterializable = 1 in
 def FRAMEADDR : NUONPseudo<(outs GPR:$d), (ins i32imm:$fi, i32imm:$off)>;
+// Without optimisation nothing is computed again, and the add that sets the
+// flags keeps out of the way of compares instead.
+let Defs = [CC] in
+def FRAMEADDR_CC : NUONPseudo<(outs GPR:$d), (ins i32imm:$fi, i32imm:$off)>;
 // Spills and reloads. These compute the address in r29 with mv_s and addm,
 // which leave the condition codes alone: the register allocator may put them
 // between a compare and its branch.

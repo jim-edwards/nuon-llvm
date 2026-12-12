@@ -1098,7 +1098,10 @@ NUONTargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
 
   // Selects that follow on the same condition share the branch: the
   // compare before each is the same, so the later ones go. A select that
-  // reads an earlier one's result ends the group.
+  // reads an earlier one's result ends the group. Instructions in between
+  // that leave the flags alone and read no selected value (the constant
+  // a later select picks, say) move up before the group; those that use a
+  // selected value, and whose flags no one reads, move down after it.
   MachineInstr *Cmp = nullptr;
   for (auto I = MI.getIterator(); I != BB->begin();) {
     --I;
@@ -1109,7 +1112,8 @@ NUONTargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
     break;
   }
   SmallVector<MachineInstr *, 4> Group{&MI};
-  SmallSet<Register, 4> Dests;
+  SmallVector<MachineInstr *, 4> Hoist, Sink, Sunk;
+  SmallSet<Register, 4> Dests, SinkDefs;
   Dests.insert(MI.getOperand(0).getReg());
   auto sameCompare = [&](const MachineInstr &C) {
     if (!Cmp || C.getOpcode() != Cmp->getOpcode() ||
@@ -1138,9 +1142,42 @@ NUONTargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
       I = Next;
       continue;
     }
+    auto reads = [&](const MachineInstr &X, const SmallSet<Register, 4> &Set) {
+      for (const MachineOperand &MO : X.operands())
+        if (MO.isReg() && MO.isUse() && Set.count(MO.getReg()))
+          return true;
+      return false;
+    };
+    bool Plain = I->getOpcode() != NUON::SELECT_CC && !I->isTerminator() &&
+                 !I->readsRegister(NUON::CC, nullptr) &&
+                 !I->mayLoadOrStore() && !I->hasUnmodeledSideEffects() &&
+                 !I->isCall() && !reads(*I, SinkDefs);
+    if (Plain && !I->modifiesRegister(NUON::CC, nullptr) &&
+        !reads(*I, Dests)) {
+      Hoist.push_back(&*I);
+      ++I;
+      continue;
+    }
+    if (Plain && (!I->modifiesRegister(NUON::CC, nullptr) ||
+                  I->registerDefIsDead(NUON::CC, nullptr))) {
+      bool VirtOnly = true;
+      for (const MachineOperand &MO : I->defs())
+        if (MO.getReg() != NUON::CC && !MO.getReg().isVirtual())
+          VirtOnly = false;
+      if (VirtOnly) {
+        for (const MachineOperand &MO : I->defs())
+          if (MO.getReg().isVirtual())
+            SinkDefs.insert(MO.getReg());
+        Sink.push_back(&*I);
+        ++I;
+        continue;
+      }
+    }
     if (I->getOpcode() != NUON::SELECT_CC || I->getOperand(3).getImm() != CC ||
         Dests.count(I->getOperand(1).getReg()) ||
-        Dests.count(I->getOperand(2).getReg()))
+        Dests.count(I->getOperand(2).getReg()) ||
+        SinkDefs.count(I->getOperand(1).getReg()) ||
+        SinkDefs.count(I->getOperand(2).getReg()))
       break;
     // The compare's operands must not change in between: selects only
     // define their results.
@@ -1148,6 +1185,12 @@ NUONTargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
       for (const MachineOperand &MO : Cmp->operands())
         if (MO.isReg() && MO.isUse() && Dests.count(MO.getReg()))
           goto done;
+    // Moved up only when a select after them joins the group.
+    for (MachineInstr *H : Hoist)
+      H->moveBefore(&MI);
+    Hoist.clear();
+    Sunk.append(Sink.begin(), Sink.end());
+    Sink.clear();
     Group.push_back(&*I);
     Dests.insert(I->getOperand(0).getReg());
     ++I;
@@ -1178,6 +1221,10 @@ done:
         .addMBB(BB)
         .addReg(Sel->getOperand(2).getReg())
         .addMBB(FalseMBB);
+  }
+  for (MachineInstr *X : Sunk) {
+    X->removeFromParent();
+    SinkMBB->insert(InsertAt, X);
   }
   // Debug values between the selects go after the phis.
   for (auto I = MachineBasicBlock::iterator(MI); I != BB->end();) {

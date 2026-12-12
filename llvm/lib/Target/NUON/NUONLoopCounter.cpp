@@ -55,7 +55,11 @@ FunctionPass *llvm::createNUONLoopCounterPass() { return new NUONLoopCounter(); 
 
 static constexpr int64_t RC0Address = NUON::CtlBase + 0x1E0;
 
+// Counted loops are innermost: rc0 holds a count only in the loop's own
+// blocks, not in an outer loop around it.
 static bool countedByRC0(const MachineLoop *L) {
+  if (!L->isInnermost())
+    return false;
   for (const MachineBasicBlock *B : L->blocks())
     for (const MachineInstr &MI : B->terminators())
       if (MI.getOpcode() == NUON::LOOPDEC_BR)
@@ -69,11 +73,8 @@ bool NUONLoopCounter::runOnMachineFunction(MachineFunction &MF) {
   MachineRegisterInfo &MRI = MF.getRegInfo();
   bool Changed = false;
   for (MachineBasicBlock &B : MF) {
-    bool InCounted = false;
-    for (MachineLoop *L = MLI.getLoopFor(&B); L && !InCounted;
-         L = L->getParentLoop())
-      InCounted = countedByRC0(L);
-    if (!InCounted)
+    MachineLoop *L = MLI.getLoopFor(&B);
+    if (!L || !countedByRC0(L))
       continue;
     for (MachineInstr &MI : llvm::make_early_inc_range(B)) {
       if (!MI.isCall())

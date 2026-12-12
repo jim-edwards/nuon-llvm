@@ -484,10 +484,21 @@ allow, so that the packets after it fill its slots, and keeps the nop form
 when the slots would mostly stay empty (a conditional branch takes the delay
 form with one filled slot only when it is usually taken). Since each ALU
 instruction sets the flags, the compare a branch tests waits until the ALU
-work left fits the branch's packet and its two slots. The branch back to the
+work left fits the branch's packet and its two slots. A block that ends in
+two branches (`bra cc,T` then `bra F`) puts the first in the delay form on
+the same terms, and the second follows its slots. The branch back to the
 top of an innermost loop takes copies of the loop's first packets in slots
 that would go empty and branches past them; for a conditional branch only
-packets harmless on the way out of the loop qualify.
+packets harmless on the way out of the loop qualify, among them the `dec
+rc0` of a counted loop (the branch has read its flag, and `rc0` is dead
+after the loop).
+
+In a loop, a result that nothing reads (an ALU instruction kept for its
+flags, such as `lsr #13` testing `k < 8192`) moves to a register the block
+leaves alone, so that it no longer waits for the readers of the register
+the allocator gave it and the branch can go early enough to fill its
+slots. Outside loops the wider packets that allows would save a cycle once
+and cost cache line pads.
 
 The packet a block runs last (its last slot, or its last packet), and the
 slots of a call, hold no load or two-cycle multiply, so a successor never
@@ -579,7 +590,8 @@ Beyond the packets:
   count goes into `rc0` before the loop, `dec rc0` goes in the RCU slot of
   any packet of the loop, and the branch tests `c0ne`, which leaves the ALU
   and its flags to the loop's own work. A call that instruction selection
-  still puts in such a loop gets `rc0` saved around it. (`rc0` is 16 bits in
+  still puts in such a loop gets `rc0` saved around it (calls in the loops
+  around it need not). (`rc0` is 16 bits in
   the control register description and in Nuance; the architecture
   overview says 12. The next hardware test disc should settle it;
   `-nuon-hardware-loop-max` lowers the limit.)
@@ -603,7 +615,11 @@ Beyond the packets:
   The packetizer keeps other flag-setting instructions out from the
   compare to its `addwc`.
 - **Clamps and selects.** A clamp to a signed n-bit range is `sat #n`, `abs`
-  is `abs Sk`, and selects on the same compare share one branch. A select
+  is `abs Sk`, and selects on the same compare share one branch, also when
+  other instructions come between them: those that read no selected value
+  and leave the flags alone move up before the branch (the constant a later
+  select picks), and those that use a selected value and whose flags no one
+  reads move down past it. A select
   costs four instructions in the cost model, since there is no conditional
   move, so the optimizers keep an `if`'s branch instead of a branch for each
   value it sets.
@@ -614,6 +630,17 @@ Beyond the packets:
   function is small (200, not 15000), since merging a large function into a
   loop raises the register pressure there; constants are rematerialized
   rather than kept in callee-saved registers, which cost a saved group.
+- **Stack addresses are computed again.** The address of a local array or
+  structure is an add to the stack pointer: the register allocator computes
+  it again where it is needed rather than keep it in a register or spill it
+  (an add where the flags are dead, else `mv_s` and `addm`, which leave
+  them alone). It still counts as an instruction, not a move, so that
+  MachineCSE shares it within a function (computing it at every use made
+  programs bigger).
+- **Bytes and halfwords carried around a loop** (a string's characters) are
+  widened to 32 bits first (LLVM's TypePromotion), since instruction
+  selection sees each block alone and would extend them again in every
+  iteration.
 - **Inlining counts the copies.** A call costs a few cycles, which count
   only where it is made over and over; each call inlined is another copy of
   the function in the program's share of the cache. So a call outside a
