@@ -61,7 +61,7 @@
 #include "hallink.h"
 #include "monitor.h"
 
-#define STUB_VERSION "nuonstub 18"
+#define STUB_VERSION "nuonstub 19"
 #define NREGS   49
 #define REG_PC  32
 #define MAX_MSG 600     /* longest message from the PC */
@@ -679,6 +679,10 @@ static void caches_sync(void)
    stops the program. */
 static volatile int poll_on, poll_busy;
 static unsigned char poll_st[HL_LINE] HL_BUF;
+/* Off (K 0): the program runs without the reads, and only a breakpoint
+   stops it. For programs that use the HAL heavily themselves: Doom's CD
+   library can read nothing while the reads go on. */
+static int breakin = 1;
 
 static void poll_done(long status, long ctx)
 {
@@ -694,6 +698,8 @@ static void poll_done(long status, long ctx)
 static void poll_start(void)
 {
     stub_break = 0;
+    if (!breakin)
+        return;
     poll_on = 1;
     poll_busy = 1;
     if (HAL_READ(HL_STATUS, poll_st, 2, 0, 0, hl_id, hl_port, poll_done, 0) != 1)
@@ -1158,6 +1164,13 @@ static void command(int cmd, const unsigned char *p, int n)
             len -= b;
         }
         send_msg('H', reply, 4 * i);
+        break;
+    case 'K':
+        /* break-in while the program runs: on (1) or off (0) */
+        if (n > 0)
+            breakin = p[0] != 0;
+        reply[0] = (unsigned char)breakin;
+        send_msg('K', reply, 1);
         break;
     case 'W':
     case 'B':

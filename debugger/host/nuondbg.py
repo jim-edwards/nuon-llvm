@@ -23,6 +23,9 @@ mon_entry, e.g. -Wl,-B,0x80730000 -Wl,-e,_mon_entry.
 `--load` writes the program's loadable segments and sets the pc to its
 entry point first. Ctrl-C in LLDB stops a running program (nuonstub 3):
 at the next interrupt that finds it in its own code, not in the BIOS.
+`process plugin packet monitor break-in off` (nuonstub 19) lets it run
+without the link reads that make that possible, for programs that use the
+HAL heavily themselves; `detach` turns them back on.
 
 Breakpoints replace the whole instruction packet with a trap and `nop`s,
 so nothing of the old packet runs. The default trap (`--trap loop`) is a
@@ -284,6 +287,18 @@ class Stub:
 
     def cont(self):
         self.call("c")
+
+    def break_in(self, on=None):
+        """Whether the stub reads the adapter's status while the program
+        runs, so that Ctrl-C stops it (nuonstub 19; on before it); sets it
+        when on is given."""
+        if self.number < 19:
+            if on is False:
+                raise RuntimeError("nuonstub %d always reads the link while the program runs "
+                                   "(nuonstub 19 can stop)" % self.number)
+            return True
+        self.breaks_in = self.call("K", b"" if on is None else bytes([on]))[0] != 0
+        return self.breaks_in
 
     def base(self):
         """Where the stub's 64 KB start: intvec1 points at its vector there
@@ -994,6 +1009,26 @@ class RspServer:
             if p == "QStartNoAckMode":
                 self.no_ack = True
 
+    def monitor(self, words):
+        """LLDB's process plugin packet monitor (qRcmd): break-in on|off."""
+        stub = self.target.stub
+        if words[:1] != ["break-in"] or words[1:] not in ([], ["on"], ["off"]):
+            return self.say("monitor commands: break-in [on|off]")
+        try:
+            if words[1:]:
+                stub.break_in(words[1] == "on")
+        except RuntimeError as e:
+            return self.say(str(e))
+        if stub.break_in():
+            return self.say("break-in is on: Ctrl-C stops the running program")
+        return self.say("break-in is off: only a breakpoint stops the running program")
+
+    def say(self, text):
+        """Shows text in the debugger (an O packet), as a qRcmd's answer."""
+        print("nuondbg: " + text, file=sys.stderr)
+        self.send_packet("O" + (text + "\n").encode().hex())
+        return "OK"
+
     def handle(self, p):
         t = self.target
         if p == "\x03":
@@ -1034,6 +1069,8 @@ class RspServer:
             if not self.allocations:
                 self.scratch_next = None
             return "OK"
+        if p.startswith("qRcmd,"):
+            return self.monitor(bytes.fromhex(p[6:]).decode(errors="replace").split())
         if p.startswith("qThreadExtraInfo"):
             tid = int(p.split(",")[1], 16)
             return ("MPE%d" % (tid - 1) if self.mpe(tid) else "MPE3 program").encode().hex()
@@ -1111,6 +1148,8 @@ class RspServer:
             return self.run(True, self.thread)
         if p == "D" or p.startswith("D;"):
             self.clear_breakpoints()
+            if not t.stub.break_in():
+                t.stub.break_in(True)   # the next debugger has to be able to stop it
             for other in t.mpes.values():
                 if other.resume:
                     other.go()
@@ -1172,6 +1211,9 @@ class RspServer:
                 if not data:
                     raise ConnectionError("debugger went away")
                 if b"\x03" in data and not interrupted:
+                    if not getattr(t.stub, "breaks_in", True):
+                        print("nuondbg: break-in is off: the program stops at its next breakpoint",
+                              file=sys.stderr)
                     t.stub.interrupt()
                     interrupted = True
             elif time.time() > poll and any(other.breakpoints for other in t.mpes.values()):

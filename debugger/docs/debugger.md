@@ -155,7 +155,15 @@ controller port, and the HAL link to the PC with it.
   the stub. Never inside a BIOS call, whose locks the stub may need. On
   the N501 the stop comes about 0.11 s after the request. So a program
   left running (`continue`, `detach`) stops again as soon as the PC talks
-  to the stub.
+  to the stub. `process plugin packet monitor break-in off` in LLDB
+  (nuonstub 19, the `K` command) makes the stub resume without the reads:
+  then only a breakpoint stops the program, and Ctrl-C waits for one.
+  A program that drives the HAL hard itself needs that: Doom's CD
+  library (`libcdn50x`, which takes over MPE 1 and works the DVD drive
+  through the HAL) read nothing of its 4 MB WAD file on two boots of
+  three while the reads went on, and its `iso_read` still reported no
+  error; with them off it loaded (one boot so far). `detach` turns them back
+  on, so that the next debugger can stop the program.
 - **Stepping.** The PC decodes the packet at the pc with `llvm-mc`, plants
   temporary traps on every way out of it (both delay slots of a branch),
   resumes, and removes them at the stop.
@@ -288,6 +296,16 @@ controller port, and the HAL link to the PC with it.
   `rti (rzi1)` before any `rts` (it looks at the next 1 KB). The program's
   callbacks that the BIOS runs from its interrupt end with `rts` like any
   function, so they are not caught: keep breakpoints out of them.
+- **Stops while other MPEs are busy.** On the N501, a stop in the middle
+  of Doom's play (at `P_DamageMobj`, with its blitters on MPEs 1 and 2
+  halted by all-stop) and a stop while its CD library had MPE 1 were fine
+  until the next `continue`, or the stop after it: then the stub stopped
+  answering, and the player needed a power cycle (the BIOS went on
+  polling the controllers). Stops at Doom's title screen, with
+  the blitters idle, resumed fine. Halting an MPE in the middle of its
+  DMA is the suspect; not running all-stop for MPEs without breakpoints
+  would test it. Until then, make a stop in the middle of a game's play
+  the last of the session.
 - **`mgcc`'s debugging information** says where a variable is for its
   whole block. At a function's first line the arguments may not be in
   their registers yet (`mgcc` schedules the copies after it: `next`
