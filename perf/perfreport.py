@@ -563,13 +563,16 @@ def main(args):
                      if spread else ""))
             a("")
         if "doom" in games:
-            a("clang's Doom is faster at every level. Its code is smaller at "
-              "`-O0` and within 3% of the SDK's at `-Os`, but larger at "
-              "`-O1` to `-O3`: there LLVM inlines functions that GCC 2.95 "
-              "leaves as calls (a lower inlining limit shrinks Doom but makes "
-              "the small tests bigger and slower). With `-mcache-line=64`, "
-              "for programs that keep the BIOS's 64-byte instruction cache "
-              "lines, Doom's code is about 4% smaller at `-O2` and `-Os`.\n")
+            a("clang's Doom is faster at every level. Its code is smaller "
+              "at `-O0`, `-O1` and `-O3`, within 1% at `-Os`, and 5% larger "
+              "at `-O2`, where GCC 2.95's own code is smaller than at its "
+              "`-O1`. Inlining weighs the copies it makes (a function "
+              "called from several places is inlined outside a busy loop "
+              "only when it is small for the number of copies), which took "
+              "Doom's code down 5 to 9% at `-O1` to `-O3` without changing "
+              "its time. With `-mcache-line=64`, for programs that keep the "
+              "BIOS's 64-byte instruction cache lines, Doom's code is about "
+              "4% smaller still.\n")
         a("A game's code is far larger than MPE 3's 4 KB direct-mapped "
           "instruction cache, so where each function lands matters: the same "
           "build runs up to a tenth faster or slower when its objects are "
