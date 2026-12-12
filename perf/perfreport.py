@@ -572,7 +572,10 @@ def main(args):
               "Doom's code down 5 to 9% at `-O1` to `-O3` without changing "
               "its time. With `-mcache-line=64`, for programs that keep the "
               "BIOS's 64-byte instruction cache lines, Doom's code is about "
-              "4% smaller still.\n")
+              "4% smaller still. Fuller delay slots took a quarter off the "
+              "cycles Doom's taken branches leave empty at `-O1`, `-O2` and "
+              "`-Os`; its frame times moved by less than where its code "
+              "lands moves them.\n")
         a("A game's code is far larger than MPE 3's 4 KB direct-mapped "
           "instruction cache, so where each function lands matters: the same "
           "build runs up to a tenth faster or slower when its objects are "
@@ -580,7 +583,9 @@ def main(args):
           "order and in fixed shuffles of it, %d orders in all, and its "
           "time is the mean (the last column has the range of the orders' "
           "ratios, the SDK's link order against clang's same order). A "
-          "ratio of the means is good to about 3%%.\n"
+          "ratio of the means is good to about 3%%: a change of a few bytes "
+          "in cold code moves everything after it, and with it the mean, "
+          "by as much as that even over 64 orders.\n"
           % max(len(r.get("layouts", [])) for r in data["results"]
                 if r["test"] in games))
         a("![Where the cycles go, Doom](images/perf/game-cycles.svg)\n")
