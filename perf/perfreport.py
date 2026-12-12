@@ -564,9 +564,8 @@ def main(args):
             a("")
         if "doom" in games:
             a("clang's Doom is faster at every level. Its code is smaller "
-              "at `-O0`, `-O1` and `-O3`, within 1% at `-Os`, and 5% larger "
-              "at `-O2`, where GCC 2.95's own code is smaller than at its "
-              "`-O1`. Inlining weighs the copies it makes (a function "
+              "at every level but `-O2`, where it is 1% larger and GCC "
+              "2.95's own code is smaller than at its `-O1`. Inlining weighs the copies it makes (a function "
               "called from several places is inlined outside a busy loop "
               "only when it is small for the number of copies), which took "
               "Doom's code down 5 to 9% at `-O1` to `-O3` without changing "
@@ -575,7 +574,11 @@ def main(args):
               "4% smaller still. Fuller delay slots took a quarter off the "
               "cycles Doom's taken branches leave empty at `-O1`, `-O2` and "
               "`-Os`; its frame times moved by less than where its code "
-              "lands moves them.\n")
+              "lands moves them. Pads that fit their packets (before, pads "
+              "for a cache line piled up into runs no packet may hold), "
+              "packets split where that saves pads, and 16-bit products "
+              "took 3 to 4% off Doom's code and 3 to 10% off its frames, and "
+              "3 to 11% off the other games' code.\n")
         a("A game's code is far larger than MPE 3's 4 KB direct-mapped "
           "instruction cache, so where each function lands matters: the same "
           "build runs up to a tenth faster or slower when its objects are "
