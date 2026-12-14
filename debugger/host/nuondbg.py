@@ -6,6 +6,9 @@
     python3 host/nuondbg.py read ADDR LEN
     python3 host/nuondbg.py serve [--disc [--update NEWER.elf]] [--load PROGRAM.elf] [--listen 5555]
     python3 host/nuondbg.py swap NEW-STUB.elf
+    python3 host/nuondbg.py reboot [--no-start]
+    python3 host/nuondbg.py start
+    python3 host/nuondbg.py press a|start|nuon
 
 The stub is on the debug monitor disc (host/mkdebugdisc.py): serve --disc
 starts the program the disc carries. Or, with linkboot on the player,
@@ -16,13 +19,22 @@ swap puts a new stub in place of the running one (nuonstub 13 or later),
 for working on the stub: link it at another free 64 KB with its entry at
 mon_entry, e.g. -Wl,-B,0x80730000 -Wl,-e,_mon_entry.
 
+reboot sends the program into the BIOS's _BiosReboot: the player starts
+again as if switched on, with the adapter still known, and comes back to
+the disc's warning screen (50 to 60 s); then it does what start does.
+start presses A (the adapter taps it) until the monitor answers: from the
+warning screen after a reboot or a power cycle. So a session can end, and
+the next one start with a clean player, without anyone at the power
+button.
+
 `serve` is a GDB remote serial protocol server for LLDB from nuon-llvm:
 
     lldb PROGRAM.elf -o 'gdb-remote 5555'
 
-`--load` writes the program's loadable segments and sets the pc to its
-entry point first. Ctrl-C in LLDB stops a running program (nuonstub 3):
-at the next interrupt that finds it in its own code, not in the BIOS.
+`--load` writes the program's loadable segments, clears their .bss, and
+sets the pc to its entry point first. Ctrl-C in LLDB stops a running
+program (nuonstub 3): at the next interrupt that finds it in its own
+code, not in the BIOS.
 `process plugin packet monitor break-in off` (nuonstub 19) lets it run
 without the link reads that make that possible, for programs that use the
 HAL heavily themselves; `detach` turns them back on.
@@ -1333,8 +1345,11 @@ def load(target, path, sp):
     start = time.time()
     total = 0
     for addr, data, memsz in segs:
-        target.write(addr, data)
-        total += len(data)
+        # The rest of the segment is .bss: the SDK's crt0 counts on the loader
+        # (the BIOS's, or the monitor's) to clear it, and at the monitor it
+        # holds the monitor's leftovers.
+        target.write(addr, data + bytes(memsz - len(data)))
+        total += memsz
         if LOCAL[0] <= addr < LOCAL[1]:
             target.local_ranges.append((addr, memsz))
     print("nuondbg: loaded %d bytes in %.1f s, entry %08x" % (total, time.time() - start, entry),
@@ -1531,6 +1546,68 @@ def swap(stub, path):
         path, old_lo, time.time() - start, stub.version()), file=sys.stderr)
 
 
+BIOS_REBOOT = 0x800000F8      # _BiosReboot's entry in the BIOS jump table
+
+
+def reboot(stub):
+    """Runs the program (stopped, or at the monitor) into _BiosReboot."""
+    if stub.number >= 19:
+        stub.break_in(False)    # no read of the link in flight while the BIOS starts again
+    regs = stub.regs()
+    regs[REG_PC] = BIOS_REBOOT
+    stub.set_regs(regs)
+    stub.send("c")
+    print("nuondbg: the player starts again", file=sys.stderr)
+
+
+def start(port, timeout=240):
+    """Presses A at the warning screen until the monitor answers. A press
+    while the monitor is up runs the program without the debugger, so after
+    each one the monitor is asked for 15 s (it answers in about 2; a
+    question sent before it listens is lost, so it is asked again)."""
+    end = time.time() + timeout
+    while time.time() < end:
+        press("a")
+        print("nuondbg: pressed A", file=sys.stderr)
+        stub = Stub(port)
+        try:
+            asked = time.time()
+            while time.time() < asked + 15:
+                stub.drain(0.7)
+                stub.send("V")
+                msg = stub.recv(1.5)
+                if msg is not None and msg[0] == "V":
+                    print("nuondbg: the monitor is up: %s" % msg[1].decode(errors="replace"),
+                          file=sys.stderr)
+                    return
+        finally:
+            os.close(stub.fd)
+    raise SystemExit("nuondbg: no monitor after %d s: is the disc in, and the warning screen up? "
+                     "(\"This disc cannot be played\" is a bad read of a good disc: open and close "
+                     "the tray, or switch the player off and on)" % timeout)
+
+
+BUTTONS = {"a": b"A", "start": b"X", "nuon": b"Y"}
+
+
+def press(button):
+    """The adapter taps a button of its gamepad, through its console:
+    ESC and a letter. (Its other letters include i, which must never be sent
+    while the player knows the adapter.)"""
+    port = nuonlink_ports.ports().get("Nuon bus log")
+    if not port:
+        raise SystemExit("no nuonlink adapter found")
+    log = Stub(port)            # a raw tty, as for the debug link
+    log.drain(0.2)
+    os.write(log.fd, b"\x1b" + BUTTONS[button])
+    end, out = time.time() + 1.0, b""
+    while time.time() < end and b"button tapped" not in out:
+        if select.select([log.fd], [], [], 0.05)[0]:
+            out += os.read(log.fd, 65536)
+    if b"button tapped" not in out:
+        raise SystemExit("the adapter did not answer: is its firmware nuonlink-pr?")
+
+
 def find_llvm_mc(given):
     for c in [given, shutil.which("llvm-mc")]:
         if c and os.path.exists(c):
@@ -1550,6 +1627,11 @@ def main():
     p.add_argument("stub", help="nuonstub linked at another free 64 KB, entry mon_entry")
     ap.add_argument("--trap", choices=sorted(TRAPS), default="loop",
                     help="what a breakpoint plants (default: loop)")
+    p = sub.add_parser("reboot", help="send the program into _BiosReboot: the player starts again")
+    p.add_argument("--no-start", action="store_true", help="stop at the warning screen")
+    sub.add_parser("start", help="press A at the warning screen until the monitor answers")
+    p = sub.add_parser("press", help="the adapter taps a button of its gamepad")
+    p.add_argument("button", choices=sorted(BUTTONS))
     p = sub.add_parser("serve")
     p.add_argument("--load", help="an ELF program to load first")
     p.add_argument("--disc", action="store_true",
@@ -1560,9 +1642,15 @@ def main():
     p.add_argument("--listen", type=int, default=5555)
     args = ap.parse_args()
 
+    if args.cmd == "press":
+        press(args.button)
+        return 0
     port = args.port or nuonlink_ports.ports().get("Nuon debug link")
     if not port:
         raise SystemExit("no nuonlink adapter found; give --port")
+    if args.cmd == "start":
+        start(port)
+        return 0
     stub = Stub(port)
     # quiet for longer than the stub waits before it drops a message cut
     # short (half a second), so the first command starts afresh
@@ -1580,6 +1668,13 @@ def main():
         return 0
     if args.cmd == "swap":
         swap(stub, args.stub)
+        return 0
+    if args.cmd == "reboot":
+        reboot(stub)
+        if not args.no_start:
+            os.close(stub.fd)
+            time.sleep(55)      # 50 to 60 s back to the warning screen; a press before it is lost
+            start(port)
         return 0
     if args.cmd == "read":
         addr = int(args.addr, 16)

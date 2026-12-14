@@ -98,6 +98,41 @@ appears in LLDB's console (and on `nuondbg.py`'s stderr) each time the
 program stops (nuonstub 20). The stub keeps the last 2 KB; when more came
 between two stops, the console says how many characters were lost.
 
+## Sessions without anyone at the player
+
+Everything after the power switch can be done from the PC, so one
+session (a person, or a script) can hand the player to the next:
+
+```sh
+python3 host/nuondbg.py reboot      # the program into the BIOS's _BiosReboot, then A until the monitor answers
+python3 host/nuondbg.py start       # after a power cycle: A at the warning screen until the monitor answers
+python3 host/nuondbg.py press a     # the adapter taps A (also start, nuon)
+```
+
+`reboot` needs the stub to answer: a program stopped in the debugger, one
+running with break-in on, or the monitor screen. It turns break-in off (so
+no HAL read is in flight), sets the pc to `_BiosReboot`'s jump table entry
+(`0x800000f8`, the ROM's reset at `0xf0005040` on the N501) and resumes.
+The player starts again as if switched on, and keeps the adapter: its
+warning screen comes 50 to 60 seconds later. `start` presses A and then
+asks the monitor for its version for 15 seconds before it presses again:
+the monitor answers about 2 seconds after the press, and a press while it
+is up runs the program without the debugger. The disc is read again
+too, and a CD-R's read can fail ("This disc cannot be played"): then it
+takes someone at the player, to open and close the tray or switch it off
+and on. A session then:
+
+```sh
+python3 host/nuondbg.py reboot                           # or start, after a power cycle
+python3 host/nuondbg.py swap stub.elf                    # a newer stub than the disc's (below), if needed
+python3 host/nuondbg.py serve --load prog.elf            # another program than the disc's
+python3 host/nuondbg.py serve --disc                     # or the disc's
+```
+
+`serve` wants nuon-llvm's `llvm-mc` on the `PATH` (or `--llvm-mc`). One
+`nuondbg.py` at a time has the debug link: end the last session
+(`detach` in LLDB, then stop its `serve`) before starting another.
+
 ## Loading the stub with linkboot
 
 For working on the stub itself: boot `linkboot` (see the README), then load
