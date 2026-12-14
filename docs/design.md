@@ -732,6 +732,11 @@ The NUON toolchain in clang's driver:
   sections for the chosen MPE (`-mpe0`..`-mpe3`), `crt0.o` (`crt0l.o` with
   `-mbl`), `-lgcc -lc -lrombios -lgcc` (`-lbios` with `-mbl`, and `-lg` with
   `-g`), then `crtend.o`;
+- puts `libsdkfix.a` (from `runtime/sdkfix`, built by
+  `utils/build-runtime.py`) before the SDK's libraries when it is installed.
+  It replaces `libgcc` members that fail on real hardware with versions that
+  give the same results: so far `__mulsf3`, whose fixed copy in the SDK's
+  repository was assembled without cache padding and crosses cache lines;
 - adds `libclang_rt.builtins.a` after the SDK's libraries. Built from
   compiler-rt by `utils/build-runtime.py`, it provides the integer and
   floating-point helpers that the SDK's `libgcc` lacks, such as

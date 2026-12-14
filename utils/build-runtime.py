@@ -17,6 +17,9 @@ Builds, with the NUON clang:
   SDK's versions in libgcc truncate where IEEE 754 rounds to nearest; these
   round, but take two to three times as long. -lieeefp comes before libgcc
   on the command line, so it replaces them.
+* libsdkfix.a, next to the tools (in ../lib/nuon): our own versions of
+  libgcc members that fail on real hardware (runtime/sdkfix), with the same
+  results. clang --target=nuon links it before the SDK libraries.
 
 With the VM Labs SDK's headers (--sdk, or $VMLABS), also the C++ runtime,
 next to the tools (in ../lib/nuon and ../include):
@@ -38,8 +41,10 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Headers that take the place of clang's own for NUON C.
 C_HEADERS = os.path.join(ROOT, "runtime", "c", "include")
-# Builtins of our own, and the C99 additions to the SDK's C library.
+# Builtins of our own, replacements for libgcc members, and the C99
+# additions to the SDK's C library.
 OWN_BUILTINS = os.path.join(ROOT, "runtime", "builtins")
+SDK_FIX = os.path.join(ROOT, "runtime", "sdkfix")
 C99 = os.path.join(ROOT, "runtime", "c99")
 
 # Builtins that do not apply: x87 and bfloat16 conversions, atomics, thread
@@ -159,6 +164,15 @@ def build_builtins(args, clang, ar, prefix):
     shutil.rmtree(tmp)
 
 
+def build_sdkfix(args, clang, ar, prefix):
+    sources = sorted(os.path.join(SDK_FIX, f) for f in os.listdir(SDK_FIX)
+                     if f.endswith(".c"))
+    tmp, objs = compile_all(args.jobs, sources,
+                            [clang, "--target=nuon", "-O2", "-fno-builtin"])
+    archive(ar, os.path.join(prefix, "lib", "nuon", "libsdkfix.a"), objs)
+    shutil.rmtree(tmp)
+
+
 def build_c99(args, clang, ar, prefix):
     inc = os.path.join(C99, "include")
     src = os.path.join(C99, "src")
@@ -226,6 +240,7 @@ def main():
             sys.exit("no SDK headers in " + os.path.join(args.sdk, "include"))
     install_c_headers(prefix)
     build_builtins(args, clang, ar, prefix)
+    build_sdkfix(args, clang, ar, prefix)
     if not args.sdk:
         print("no SDK given: not building the C++ runtime")
         return 0

@@ -70,6 +70,7 @@ with the originals.
 | libgcc, `int` to `float` | Truncates instead of rounding to nearest (`123456789` gives `123456784.0f`, not `123456792.0f`). | Fixed: clang converts through compiler-rt, correctly rounded. |
 | libgcc, soft float | `float` and `double` addition, subtraction, multiplication and division, and `double` to `float`, truncate where IEEE 754 rounds to nearest: about half of all `double` results are one unit in the last place off. | Opt-in fix: link with `-lieeefp` for compiler-rt's correctly rounded versions. They are two to three times slower, so by default clang still uses the SDK's (and its results match `mgcc`'s). |
 | libm | Uses `signgam` but never defines it, so `lgamma` does not link. | Fixed: `libc99` defines it. |
+| libgcc, `__mulsf3` (the 2024 rounding fix in the SDK's repository) | Assembled without llama's `-c`, so it is not padded for the cache and asks for 8-byte alignment where VM Labs' original asks for 32. Linked, its packets cross 32-byte cache lines, and on a real NUON every `float` multiplication raises an address exception or returns garbage. Emulators don't model cache lines, so only hardware shows it; `bench/cctest` failed its `float` and `libm` tests and crashed on an N501, with both compilers. | Fixed: clang links `libsdkfix.a` first, whose `__mulsf3` gives the same results and is laid out for the cache. The SDK fix (`llama -c`) is proposed in [cubanismo/nuon-sdk#2](https://github.com/cubanismo/nuon-sdk/pull/2). |
 | `mg++` runtime | A failing `dynamic_cast` to a reference aborts the program instead of throwing `std::bad_cast`. | Fixed: clang++ uses libc++abi. |
 | `mgcc` | In an initializer, the value after an unnamed zero-width bit-field goes astray: `struct { char c; int :0; char d; char e; } s = { 1, 2, 3 };` leaves `d` 0. | Fixed: clang skips unnamed bit-fields, as C requires. |
 | `mgcc` (SDK release 2) | Assigning a structure to a member of a local structure goes wrong from `-O1` up: after `box.min = p; box.max = p;`, `box.min` reads as zero, and `r.min = f(r.min, d);` in a function that returns `r` gives wrong values. | Fixed: clang copies them. |
@@ -342,8 +343,9 @@ python3 utils/build-runtime.py --tools build/llvm/bin --llvm-src build/llvm-proj
 python3 build/llvm-project/llvm/utils/lit/lit.py -v test --param llvm_tools_dir=build/llvm/bin
 ```
 
-`build-runtime.py` builds compiler-rt's builtins, and, given the SDK (whose
-C headers it needs), the C++ runtime: `libc99.a`, libunwind, libc++abi and
+`build-runtime.py` builds compiler-rt's builtins and `libsdkfix.a` (our
+own versions of SDK library members that fail on real hardware), and, given
+the SDK (whose C headers it needs), the C++ runtime: `libc99.a`, libunwind, libc++abi and
 libc++, installed next to the tools. The SDK is
 [public on GitHub](https://github.com/cubanismo/nuon-sdk); the headers in
 `vmlabs/include` are all it uses.
@@ -383,8 +385,8 @@ splitting programs into assembly and data, matching decompiled C) live in
 - `lld/ELF/Arch/NUON.cpp`: the NUON port of `ld.lld`.
 - `lldb/source/Plugins/ABI/NUON`: LLDB's NUON calling convention and unwinding rules.
 - `patches/llvm-nuon.patch`: the changes to LLVM, clang, lld and the C++ runtime themselves (a new architecture in `Triple` and its data layout, the ELF machine and relocation numbers, three assembler-parser options for llama syntax, registering the clang target and lld port, the NUON port of libunwind, and LLDB's `nuon` architecture, breakpoint instruction and one-line packets in disassembly).
-- `runtime/c99`: C99 additions to the SDK's C library, for libc++. `runtime/builtins`: compiler helpers of our own.
-- `utils/build-runtime.py`: builds compiler-rt's builtins into `libclang_rt.builtins.a`, and the C++ runtime.
+- `runtime/c99`: C99 additions to the SDK's C library, for libc++. `runtime/builtins`: compiler helpers of our own. `runtime/sdkfix`: replacements for SDK `libgcc` members that fail on real hardware.
+- `utils/build-runtime.py`: builds compiler-rt's builtins into `libclang_rt.builtins.a`, `libsdkfix.a`, and the C++ runtime.
 - `test`: the lit test suite; `test/run`: C and C++ programs run in Nuance by `utils/nuon-run-tests.py`.
 - `bench/cctest`: the test and benchmark program; `utils/nuon-cctest.py` builds, runs and reads it.
 - `perf`: the compiler performance tests, the harness that builds and times games from their source (Doom), their results over the compiler work, and the random differential tester (`perf/README.md`).

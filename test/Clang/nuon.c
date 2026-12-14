@@ -3,7 +3,8 @@
 // RUN: clang --target=nuon -fsyntax-only %s
 // RUN: clang --target=nuon -E -dM -x c /dev/null | FileCheck --check-prefix=DEFS %s
 // RUN: clang --target=nuon -O1 -S -emit-llvm -o - %s | FileCheck --check-prefix=IR %s
-// RUN: clang --target=nuon --sysroot=/sdk -### %s -o prog.cof 2>&1 | FileCheck --check-prefix=LINK %s
+// RUN: clang --target=nuon --sysroot=/sdk -ccc-install-dir %S/../Inputs/nuon_tree/bin -### %s -o prog.cof 2>&1 | FileCheck --check-prefix=LINK %s
+// RUN: clang --target=nuon --sysroot=/sdk -ccc-install-dir %S/../Inputs/nuon_tree_sdkfix/bin -### %s -o prog.cof 2>&1 | FileCheck --check-prefix=SDKFIX %s
 
 // DEFS-DAG: #define __nuon__ 1
 // DEFS-DAG: #define __merlin__ 1
@@ -58,3 +59,5 @@ double va(int n, ...) {
 // LINK: nuon-ld{{(.exe)?}}" "-e" "__start" "-T" "intdata=0x20100c00:0x80" "-R" "patches=0x807fc000:0x4000" "-B" "0x80010000" "-o" "prog.cof" "{{.*}}crt0.o"
 // LINK-SAME: "-L/sdk{{/|\\\\}}lib" "{{.*}}.o" "-lgcc" "-lc" "-lrombios" "-lgcc"
 // LINK-SAME: "{{.*}}crtend.o"
+// With the runtime built, libsdkfix comes before the SDK libraries.
+// SDKFIX: "{{.*}}.o" "{{[^"]*}}nuon_tree_sdkfix{{/|\\\\}}bin{{/|\\\\}}..{{/|\\\\}}lib{{/|\\\\}}nuon{{/|\\\\}}libsdkfix.a" "-lgcc" "-lc" "-lrombios" "-lgcc"

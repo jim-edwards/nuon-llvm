@@ -226,6 +226,12 @@ void nuon::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   if (DefaultLibs) {
     if (TC.ShouldLinkCXXStdlib(Args))
       TC.AddCXXStdlibLibArgs(Args, CmdArgs);
+    // libsdkfix (utils/build-runtime.py) takes the place of libgcc members
+    // that fail on real hardware, so it comes before the SDK's libraries.
+    SmallString<128> Fix(TC.getDriver().Dir);
+    llvm::sys::path::append(Fix, "..", "lib", "nuon", "libsdkfix.a");
+    if (TC.getVFS().exists(Fix))
+      CmdArgs.push_back(Args.MakeArgString(Fix));
     CmdArgs.push_back("-lgcc");
     if (Args.hasArg(options::OPT_g_Group))
       CmdArgs.push_back("-lg");
