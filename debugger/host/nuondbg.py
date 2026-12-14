@@ -46,9 +46,18 @@ goes into each of the program's MPEs, now and when they appear, as the
 breakpoint instruction, which halts only that MPE. All-stop: when the
 program stops, its MPEs are halted, and continue runs them again; while
 they have breakpoints, nuondbg stops the program about three times a
-second to see whether one was hit. A step on an MPE's thread runs that
-MPE alone, with its own single step: one packet, and a branch's delay
-slots with it (rti too).
+second to see whether one was hit. `process plugin packet monitor
+all-stop off` halts only the MPEs with breakpoints: the others run on
+while the program is stopped, and a step on their threads is refused. A
+step on an MPE's thread runs that MPE alone, with its own single step:
+one packet, and a branch's delay slots with it (rti too).
+
+Reads, writes and breakpoints outside MEMORY_MAP are refused here: a load
+from an address with nothing behind it hangs MPE3, and the stub with it.
+At each stop, what the program wrote with kprintf or to stdout and stderr
+(nuonstub 20) goes to LLDB's console and to stderr. `process plugin packet
+monitor write ADDR FILE` writes a file into the program's memory, checked
+by CRC (about 4 KB/s), e.g. data the program would read from its disc.
 
 Copyright (c) 2026 Jim Edwards. BSD-3-Clause, see LICENSE.
 """
@@ -112,10 +121,10 @@ HANDLER_SCAN = 1024                     # bytes after a breakpoint looked at for
 MEMORY_MAP = [(0x20000000, 0x00800000, "rwx"), (0x40000000, 0x00800000, "rw"),
               (0x80000000, 0x00800000, "rwx"), (0xF0000000, 0x00200000, "rx")]
 # LLDB keeps the values of its expressions in memory it allocates (_M): the
-# 12 KB above the stub's code and data in its 64 KB, which the program's heap
+# 4 KB above the stub's code and data in its 64 KB, which the program's heap
 # and stack keep out of. Without it, LLDB picks an address of its own
 # (0xee000000), which on a player lands in real memory.
-SCRATCH = (0xC000, 0xF000)
+SCRATCH = (0xE000, 0xF000)
 READ_MAX = 512
 WRITE_MAX = 512
 WRITE_WINDOW = 4    # writes in flight
@@ -253,6 +262,18 @@ class Stub:
 
     def sync_caches(self):
         self.call("I")
+
+    def output(self):
+        """The program's kprintf, stdout and stderr since the last call
+        (nuonstub 20), and how many characters a full buffer lost."""
+        text, lost = b"", 0
+        while getattr(self, "number", 0) >= 20:
+            r = self.call("k")
+            lost += struct.unpack(">I", r[:4])[0]
+            text += r[4:]
+            if len(r) < READ_MAX:
+                break
+        return text, lost
 
     def prepare(self):
         """nuonstub 4 on the debug monitor disc: loads the disc's program,
@@ -488,6 +509,7 @@ class Target(Wanted):
         self.local_ranges = []    # the program's own code and data in MPE3's local memory
         self.mpes = {}            # n -> OtherMpe: the program's MPEs among 0-2
         self.local_bps = set()    # breakpoints in MPEs 0-2's local memory
+        self.all_stop = True      # off: MPEs without breakpoints run on at a stop
 
     def is_mpe3_local(self, addr):
         return any(a <= addr < a + n for a, n in self.local_ranges)
@@ -512,6 +534,11 @@ class Target(Wanted):
         self.scan_mpes()
         hit = None
         for n, m in sorted(self.mpes.items()):
+            if m.running() and not self.all_stop and not m.breakpoints:
+                m.refresh()
+                m.resume = False    # it runs on, as if it had been run again
+                m.started = True
+                continue
             if m.running():
                 m.halt()
                 m.resume = True
@@ -821,6 +848,17 @@ class OtherMpe(Wanted):
         return ok
 
 
+def mapped(addr, length):
+    """How many of the length bytes from addr are in the region of the
+    memory map that addr is in (0 outside the map). The stub must never
+    touch anything else: a load from an address with nothing behind it
+    hangs MPE3, and the stub with it."""
+    for start, size, _ in MEMORY_MAP:
+        if start <= addr < start + size:
+            return min(length, start + size - addr)
+    return 0
+
+
 def hex32(v):
     return "%08x" % (v & 0xFFFFFFFF)
 
@@ -915,7 +953,7 @@ class RspServer:
         return "start:%x;size:%x;" % (addr, nxt - addr)
 
     def allocate(self, size):
-        """_M: memory for LLDB's expressions, in the stub's spare 12 KB."""
+        """_M: memory for LLDB's expressions, in the stub's spare 4 KB."""
         base = self.target.stub.base()
         if self.scratch_next is None:
             self.scratch_next = base + SCRATCH[0]
@@ -1010,10 +1048,26 @@ class RspServer:
                 self.no_ack = True
 
     def monitor(self, words):
-        """LLDB's process plugin packet monitor (qRcmd): break-in on|off."""
+        """LLDB's process plugin packet monitor (qRcmd): break-in on|off,
+        all-stop on|off, write ADDR FILE."""
         stub = self.target.stub
-        if words[:1] != ["break-in"] or words[1:] not in ([], ["on"], ["off"]):
-            return self.say("monitor commands: break-in [on|off]")
+        if words[:1] == ["write"] and len(words) == 3:
+            try:
+                with open(words[2], "rb") as f:
+                    data = f.read()
+                start = time.time()
+                write_file(stub, int(words[1], 16), data)
+            except (OSError, ValueError, SystemExit) as e:
+                return self.say("write: %s" % e)
+            return self.say("wrote %d bytes at %s in %.0f s" % (len(data), words[1], time.time() - start))
+        if words[:1] not in (["break-in"], ["all-stop"]) or words[1:] not in ([], ["on"], ["off"]):
+            return self.say("monitor commands: break-in [on|off], all-stop [on|off], write ADDR FILE")
+        if words[0] == "all-stop":
+            if words[1:]:
+                self.target.all_stop = words[1] == "on"
+            if self.target.all_stop:
+                return self.say("all-stop is on: a stop halts all the program's MPEs")
+            return self.say("all-stop is off: a stop halts only the MPEs with breakpoints")
         try:
             if words[1:]:
                 stub.break_in(words[1] == "on")
@@ -1107,16 +1161,24 @@ class RspServer:
         if p[0] in "mM":
             head, _, data = p[1:].partition(":")
             a, n = head.split(",")
-            a = int(a, 16)
+            a, n = int(a, 16), int(n, 16)
             where = m if m and LOCAL[0] <= a < LOCAL[1] else t
             if p[0] == "m":
-                return where.read(a, min(int(n, 16), 0x1000)).hex()
-            where.write(a, bytes.fromhex(data))
+                # LLDB unwinding an MPE's thread reads where its r30 points,
+                # 0x10000 on Doom's blitters: such a read hung the player
+                n = mapped(a, min(n, 0x1000))
+                return where.read(a, n).hex() if n else "E14"
+            data = bytes.fromhex(data)
+            if mapped(a, len(data)) < len(data):
+                return "E14"
+            where.write(a, data)
             return "OK"
         if p[0] in "Zz" and len(p) > 1:
             if p[1] != "0":
                 return ""                   # hardware breakpoints, watchpoints: not yet
             a = int(p[3:].split(",")[0], 16)
+            if not mapped(a, 2):
+                return "E01"
             try:
                 if LOCAL[0] <= a < LOCAL[1] and not t.is_mpe3_local(a):
                     # code for MPEs 0-2: in each of the program's, now and later
@@ -1161,9 +1223,28 @@ class RspServer:
         return ""
 
     def run(self, step, tid=MAIN_TID):
+        reply = self.run_until_stop(step, tid)
+        self.program_output()
+        return reply
+
+    def program_output(self):
+        """Sends what the program printed to the debugger's console (O
+        packets, which may come while the program runs)."""
+        text, lost = self.target.stub.output()
+        if lost:
+            text = b"[nuondbg: %d characters of the program's output lost]\n" % lost + text
+        if text:
+            sys.stderr.write(text.decode("latin-1"))
+            for off in range(0, len(text), 1024):
+                self.send_packet("O" + text[off:off + 1024].hex())
+
+    def run_until_stop(self, step, tid=MAIN_TID):
         t = self.target
         m = self.mpe(tid)
         if step and m:
+            if m.running():
+                print("nuondbg: MPE%d runs on (all-stop is off): no step" % m.n, file=sys.stderr)
+                return "E01"
             # the MPE alone; MPE3 and the others stay stopped
             ok = m.step()
             m.started = False
@@ -1198,6 +1279,7 @@ class RspServer:
                 if interrupted or t.signal != 5 or t.regs[REG_PC] in t.breakpoints:
                     break
                 # stopped to look at the other MPEs
+                self.program_output()
                 t.scan_mpes()
                 if any(other.started and not other.running() and not other.restart_if_stale()
                        for other in t.mpes.values()):
@@ -1394,6 +1476,23 @@ def write_checked(stub, addr, data):
                 break
         else:
             raise SystemExit("nuondbg: %08x never came out right" % (addr + off))
+
+
+def write_file(stub, addr, data, shift=15):
+    """Writes a large file, then checks the CRC of each 2**shift-byte block
+    and writes the blocks that came out wrong again."""
+    stub.write(addr, data)
+    block = 1 << shift
+    for _ in range(8):
+        crcs = stub.crcs(addr, len(data), shift)
+        bad = [i for i, crc in enumerate(crcs)
+               if crc != zlib.crc32(data[i * block:(i + 1) * block])]
+        if not bad:
+            return
+        print("nuondbg: %d blocks written again" % len(bad), file=sys.stderr)
+        for i in bad:
+            stub.write(addr + i * block, data[i * block:(i + 1) * block])
+    raise SystemExit("%08x+%x never came out right" % (addr, len(data)))
 
 
 def swap(stub, path):

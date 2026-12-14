@@ -46,6 +46,10 @@
  *                                          the BIOS moves aligned pairs of words, so in
  *                                          local memory write whole pairs, even word first
  *   U             -> U words               _MPEStatus of MPEs 0-3
+ *   K [0|1]       -> K on                  break-in while the program runs: off, on, or ask
+ *   k             -> k lost text           the program's kprintf, stdout and stderr since
+ *                                          the last k (up to 508 bytes; lost: 32 bits,
+ *                                          what a full buffer dropped)
  *
  * Registers, as 32-bit words: r0-r31, pc, cc, rc0, rc1, rx, ry, ru, rv,
  * rz, rzi1, rzi2, xyctl, uvctl, xyrange, uvrange, acshift, svshift (the
@@ -55,13 +59,14 @@
  *
  * Copyright (c) 2026 Jim Edwards. BSD-3-Clause, see LICENSE.
  */
+#include <stdarg.h>
 #include <nuon/bios.h>
 #include <nuon/cache.h>
 #include <nuon/mpe.h>
 #include "hallink.h"
 #include "monitor.h"
 
-#define STUB_VERSION "nuonstub 19"
+#define STUB_VERSION "nuonstub 21"
 #define NREGS   49
 #define REG_PC  32
 #define MAX_MSG 600     /* longest message from the PC */
@@ -586,6 +591,16 @@ __asm__(
 /* Never run: copied over the BIOS's own restores of intvec1 */
 "_stub_patch::\n"
 "	st_s	#_stub_vec,intvec1\n"
+/* Never run: copied over the BIOS's jump-table entries for kprintf and
+   _FileWrite. The BIOS's own entries are jmp without nop; these cancel
+   the delay slots, which would run the next entry, and the difference
+   tells a later stub that they are a stub's. */
+"	.align.v\n"
+"_stub_kprintf_patch::\n"
+"	jmp	_stub_kprintf,nop\n"
+"	.align.v\n"
+"_stub_filewrite_patch::\n"
+"	jmp	_stub_filewrite,nop\n"
 );
 
 /* Control registers the C code needs */
@@ -627,6 +642,334 @@ static void send_msg(int cmd, const void *data, int n)
     hl_send(head, 3);
     if (n)
         hl_send(data, n);
+}
+
+/*
+ * The program's kprintf, and what it writes to stdout and stderr, kept for
+ * the PC (k). On the N501 kprintf does nothing (its jump-table entry
+ * returns at once), and _FileWrite to fd 1 or 2 shows nowhere. The stub
+ * points both entries at itself: kprintf is formatted here, and a
+ * _FileWrite to fd 1 or 2 is copied here and goes on to the BIOS. Both
+ * run in the program, on its stack, and a break-in never stops the
+ * program in the stub's code, so the PC never finds a line half written.
+ */
+#define KLOG_SIZE 2048          /* a power of two */
+static char klog[KLOG_SIZE];
+static unsigned long klog_in, klog_out, klog_lost;
+
+#define JT_KPRINTF      ((volatile unsigned char *)0x80000488)
+#define JT_FILEWRITE    ((volatile unsigned char *)0x800001b0)
+#define BIOS_FILEWRITE  0x8078b08e
+/* the N501 BIOS 1.3.52's entries: rts with mv_s #-1,r0 in its delay slot,
+   and jmp $8078b08e */
+static const unsigned char jt_kprintf_bios[8] = { 0xf2, 0x30, 0x81, 0x00, 0xdc, 0x1f, 0x81, 0x00 };
+static const unsigned char jt_filewrite_bios[8] = { 0x8c, 0x03, 0xc4, 0x00, 0x92, 0x27, 0xb2, 0xc2 };
+extern const unsigned char stub_kprintf_patch[8], stub_filewrite_patch[8];
+
+static __attribute__((noinline)) void klog_putc(int c)
+{
+    if (klog_in - klog_out == KLOG_SIZE) {      /* full: the oldest goes */
+        klog_out++;
+        klog_lost++;
+    }
+    klog[klog_in++ & (KLOG_SIZE - 1)] = (char)c;
+}
+
+#define F_LEFT  1
+#define F_ZERO  2
+#define F_PLUS  4
+#define F_SPACE 8
+#define F_ALT   16
+
+/* body (n characters) in a field of width, after sign or prefix; zero
+   padding goes between the two */
+static __attribute__((noinline)) void klog_field(const char *prefix, const char *body, int n, int width, int flags)
+{
+    int plen = 0, pad, i;
+
+    while (prefix[plen])
+        plen++;
+    pad = width - plen - n;
+    if (!(flags & (F_LEFT | F_ZERO)))
+        for (; pad > 0; pad--)
+            klog_putc(' ');
+    for (i = 0; i < plen; i++)
+        klog_putc(prefix[i]);
+    if (flags & F_ZERO && !(flags & F_LEFT))
+        for (; pad > 0; pad--)
+            klog_putc('0');
+    for (i = 0; i < n; i++)
+        klog_putc(body[i]);
+    for (; pad > 0; pad--)
+        klog_putc(' ');
+}
+
+static const char *klog_sign(int neg, int flags)
+{
+    return neg ? "-" : flags & F_PLUS ? "+" : flags & F_SPACE ? " " : "";
+}
+
+/* hi:lo /= base, in 16-bit pieces: no 64-bit division in the stub */
+static unsigned long klog_div(unsigned long *hi, unsigned long *lo, unsigned long base)
+{
+    unsigned long part[4], r = 0;
+    int i;
+
+    part[0] = *hi >> 16;
+    part[1] = *hi & 0xffff;
+    part[2] = *lo >> 16;
+    part[3] = *lo & 0xffff;
+    for (i = 0; i < 4; i++) {
+        unsigned long cur = r << 16 | part[i];
+        part[i] = cur / base;
+        r = cur % base;
+    }
+    *hi = part[0] << 16 | part[1];
+    *lo = part[2] << 16 | part[3];
+    return r;
+}
+
+static __attribute__((noinline)) void klog_int(unsigned long long v, int neg, int base, int upper, int width, int prec, int flags)
+{
+    unsigned long hi = (unsigned long)(v >> 32), lo = (unsigned long)v;
+    static const char lower_digits[] = "0123456789abcdef", upper_digits[] = "0123456789ABCDEF";
+    const char *digits = upper ? upper_digits : lower_digits;
+    char b[32];
+    const char *prefix = klog_sign(neg, flags);
+    int n = sizeof b;
+
+    if (prec >= 0)
+        flags &= ~F_ZERO;
+    if (base == 16 && flags & F_ALT && v)
+        prefix = upper ? "0X" : "0x";
+    while (hi || lo)
+        b[--n] = digits[klog_div(&hi, &lo, base)];
+    while (sizeof b - n < (unsigned)(prec < 0 ? 1 : prec) && n > 0)
+        b[--n] = '0';
+    if (base == 8 && flags & F_ALT && (n == sizeof b || b[n] != '0'))
+        b[--n] = '0';
+    klog_field(prefix, b + n, (int)sizeof b - n, width, flags);
+}
+
+/* %f (and %e and %g, as %f) without floating-point arithmetic: the value
+   as an integer part and a 32-bit binary fraction, then the fraction's
+   decimal digits, rounded */
+static __attribute__((noinline)) void klog_double(double x, int width, int prec, int flags)
+{
+    union { double d; unsigned long w[2]; } u;
+    unsigned long long m, ip;
+    unsigned long f32, scale = 1, digits, hi, lo;
+    int e, s, i, n = 0;
+    char b[40];
+
+    u.d = x;
+    e = (int)(u.w[0] >> 20 & 0x7ff);
+    m = (unsigned long long)(u.w[0] & 0xfffff) << 32 | u.w[1];
+    if (prec < 0)
+        prec = 6;
+    if (prec > 9)
+        prec = 9;
+    if (e == 0x7ff) {
+        klog_field(klog_sign(u.w[0] >> 31, flags), m ? "nan" : "inf", 3, width, flags & ~F_ZERO);
+        return;
+    }
+    if (e)
+        m |= 1ULL << 52;
+    else
+        e = 1;
+    s = 1075 - e;                       /* x = m / 2^s */
+    if (s <= -11) {                     /* 2^63 or more */
+        klog_field(klog_sign(u.w[0] >> 31, flags), "(huge)", 6, width, flags & ~F_ZERO);
+        return;
+    }
+    if (s <= 0) {
+        ip = m << -s;
+        f32 = 0;
+    } else if (s < 64) {
+        ip = m >> s;
+        m &= (1ULL << s) - 1;
+        f32 = (unsigned long)(s > 32 ? m >> (s - 32) : m << (32 - s));
+    } else {
+        ip = 0;
+        f32 = s - 32 < 64 ? (unsigned long)(m >> (s - 32)) : 0;
+    }
+    for (i = 0; i < prec; i++)
+        scale *= 10;
+    m = (unsigned long long)f32 * scale;
+    digits = (unsigned long)(m >> 32);
+    lo = (unsigned long)m;      /* what is left, in 2^-32 of the last digit: */
+    if (lo > 0x80000000UL || (lo == 0x80000000UL && ((prec ? digits : (unsigned long)ip) & 1)))
+        digits++;               /* rounded to nearest, a half to even as in printf */
+    if (digits >= scale) {
+        digits -= scale;
+        ip++;
+    }
+    hi = (unsigned long)(ip >> 32);
+    lo = (unsigned long)ip;
+    do
+        b[n++] = (char)('0' + klog_div(&hi, &lo, 10));
+    while (hi || lo);
+    for (i = 0; i < n / 2; i++) {
+        char c = b[i];
+        b[i] = b[n - 1 - i];
+        b[n - 1 - i] = c;
+    }
+    if (prec || flags & F_ALT)
+        b[n++] = '.';
+    for (i = prec, scale /= 10; i > 0; i--, scale /= 10)
+        b[n++] = (char)('0' + digits / scale % 10);
+    klog_field(klog_sign(u.w[0] >> 31, flags), b, n, width, flags);
+}
+
+static __attribute__((noinline)) void klog_vprintf(const char *f, va_list ap)
+{
+    for (; *f; f++) {
+        int flags = 0, width = 0, prec = -1, size = 0;
+        unsigned long long v;
+        const char *str;
+        int n;
+
+        if (*f != '%') {
+            klog_putc(*f);
+            continue;
+        }
+        for (;; f++) {
+            if (f[1] == '-') flags |= F_LEFT;
+            else if (f[1] == '0') flags |= F_ZERO;
+            else if (f[1] == '+') flags |= F_PLUS;
+            else if (f[1] == ' ') flags |= F_SPACE;
+            else if (f[1] == '#') flags |= F_ALT;
+            else break;
+        }
+        if (f[1] == '*') {
+            width = va_arg(ap, int);
+            if (width < 0) {
+                flags |= F_LEFT;
+                width = -width;
+            }
+            f++;
+        }
+        for (; f[1] >= '0' && f[1] <= '9'; f++)
+            width = width * 10 + f[1] - '0';
+        if (f[1] == '.') {
+            f++;
+            prec = 0;
+            if (f[1] == '*') {
+                prec = va_arg(ap, int);
+                f++;
+            }
+            for (; f[1] >= '0' && f[1] <= '9'; f++)
+                prec = prec * 10 + f[1] - '0';
+        }
+        for (; f[1] == 'h' || f[1] == 'l' || f[1] == 'L' || f[1] == 'q' || f[1] == 'j'
+               || f[1] == 'z' || f[1] == 't'; f++)
+            if (f[1] == 'q' || f[1] == 'j' || (f[1] == 'l' && size == 1))
+                size = 2;
+            else if (f[1] == 'l')
+                size = 1;
+        switch (*++f) {
+        case 'd':
+        case 'i':
+            if (size == 2) {
+                long long x = va_arg(ap, long long);
+                klog_int(x < 0 ? -(unsigned long long)x : (unsigned long long)x, x < 0, 10, 0,
+                         width, prec, flags);
+            } else {
+                long x = size ? va_arg(ap, long) : va_arg(ap, int);
+                klog_int(x < 0 ? -(unsigned long)x : (unsigned long)x, x < 0, 10, 0, width, prec, flags);
+            }
+            break;
+        case 'u':
+        case 'x':
+        case 'X':
+        case 'o':
+            v = size == 2 ? va_arg(ap, unsigned long long)
+                : size ? va_arg(ap, unsigned long) : va_arg(ap, unsigned int);
+            klog_int(v, 0, *f == 'u' ? 10 : *f == 'o' ? 8 : 16, *f == 'X', width, prec,
+                     flags & ~(F_PLUS | F_SPACE));
+            break;
+        case 'p':
+            klog_int((unsigned long)va_arg(ap, void *), 0, 16, 0, width, 8, F_ALT);
+            break;
+        case 'c': {
+            char c = (char)va_arg(ap, int);
+            klog_field("", &c, 1, width, flags & F_LEFT);
+            break;
+        }
+        case 's':
+            str = va_arg(ap, const char *);
+            if (!str)
+                str = "(null)";
+            for (n = 0; str[n] && (prec < 0 || n < prec); n++)
+                ;
+            klog_field("", str, n, width, flags & F_LEFT);
+            break;
+        case 'f':
+        case 'F':
+        case 'e':
+        case 'E':
+        case 'g':
+        case 'G':
+            klog_double(va_arg(ap, double), width, prec, flags);
+            break;
+        case 'n':
+            (void)va_arg(ap, int *);
+            break;
+        case '%':
+            klog_putc('%');
+            break;
+        case 0:
+            return;
+        default:
+            klog_putc('%');
+            klog_putc(*f);
+            break;
+        }
+    }
+}
+
+/* The jump-table entries lead here, with the program's registers and stack */
+int stub_kprintf(const char *fmt, ...)
+{
+    unsigned long start = klog_in;
+    va_list ap;
+
+    va_start(ap, fmt);
+    klog_vprintf(fmt, ap);
+    va_end(ap);
+    return (int)(klog_in - start);
+}
+
+/* A player's BIOS has no console: _FileWrite on 1 or 2 fails (EBADF or EIO),
+   and the C library then marks the stream bad and writes nothing more to it.
+   The debugger took the text, so the program is told it went out. */
+int stub_filewrite(int fd, char *buf, int len, int *err)
+{
+    int (*bios)(int, char *, int, int *) = (int (*)(int, char *, int, int *))BIOS_FILEWRITE;
+    int i, r, e = 0;
+
+    if (fd != 1 && fd != 2)
+        return bios(fd, buf, len, err);
+    for (i = 0; i < len; i++)
+        klog_putc(buf[i]);
+    r = bios(fd, buf, len, &e);
+    return r < 0 ? len : r;
+}
+
+/* The BIOS's entry, or an earlier stub's (jmp ...,nop into 0x80700000 to
+   0x8075ffff), gets a jump to the stub's */
+static __attribute__((noinline)) int hook_entry(volatile unsigned char *entry, const unsigned char *bios, const unsigned char *patch)
+{
+    int k;
+
+    for (k = 0; k < 8 && entry[k] == bios[k]; k++)
+        ;
+    if (k < 8 && !(entry[0] == 0x8c && entry[1] == 0x03 && entry[4] == 0x92 && entry[6] == 0xba
+                   && (entry[2] & 0xf8) >= 0x80 && (entry[2] & 0xf8) < 0xb0))
+        return 0;
+    for (k = 0; k < 8; k++)
+        entry[k] = patch[k];
+    return 1;
 }
 
 static void tty_puts(const char *s)
@@ -1165,6 +1508,18 @@ static void command(int cmd, const unsigned char *p, int n)
         }
         send_msg('H', reply, 4 * i);
         break;
+    case 'k':
+        /* the program's output since the last k */
+        len = klog_in - klog_out;
+        if (len > MAX_READ - 4)
+            len = MAX_READ - 4;
+        put32(reply, klog_lost);
+        klog_lost = 0;
+        for (i = 0; i < (int)len; i++)
+            reply[4 + i] = (unsigned char)klog[(klog_out + i) & (KLOG_SIZE - 1)];
+        klog_out += len;
+        send_msg('k', reply, 4 + (int)len);
+        break;
     case 'K':
         /* break-in while the program runs: on (1) or off (0) */
         if (n > 0)
@@ -1271,6 +1626,8 @@ static int install(void)
         for (k = 0; k < 8; k++)
             insn[k] = stub_patch[k];
     }
+    hook_entry(JT_KPRINTF, jt_kprintf_bios, stub_kprintf_patch);
+    hook_entry(JT_FILEWRITE, jt_filewrite_bios, stub_filewrite_patch);
     caches_sync();
     ST_CTRL(intvec1, (unsigned long)stub_vec);
     LD_CTRL(inten1, v);

@@ -16,6 +16,13 @@ loaded the mml2d `life` sample (built with clang `-g`) and LLDB debugged it
 at source level (breakpoints by name and line, `next`, variables, detach,
 reconnect).
 
+**2026-12-13:** Doom (the SDK's port, linked by `mgcc`) runs under the
+debugger on the N501 with its 4 MB WAD file written over the link instead
+of read from the disc. Stops in the middle of its play (a breakpoint at
+`P_DamageMobj`, Ctrl-C) continue fine with all its MPEs halted, and its
+startup log comes to LLDB's console. The wiki's Debugging page walks
+through it.
+
 ## The debug monitor disc
 
 The usual way in: a CD-R that carries the program to debug.
@@ -71,10 +78,30 @@ interrupt. (MPE3 does run code from SDRAM.) A program that sets its own
 heap limit, or uses more than 64 KB of stack, can still reach the
 monitor.
 
+## Monitor commands and program output
+
+LLDB passes `process plugin packet monitor ...` to `nuondbg.py`:
+
+- `break-in [on|off]`: whether Ctrl-C can stop the running program (see
+  Break-in below). Off for a program that drives the HAL hard itself.
+- `all-stop [on|off]`: on (the default), a stop halts all the program's
+  MPEs and `continue` runs them again. Off, only the MPEs with
+  breakpoints are halted; the others run on while the program is stopped,
+  and a step on their threads is refused.
+- `write ADDR FILE`: writes a file into the program's memory, each 32 KB
+  checked by CRC and written again if it came out wrong. About 4 KB/s:
+  Doom's 4 MB WAD file takes 17 minutes, so raise LLDB's
+  `plugin.process.gdb-remote.packet-timeout` above that first.
+
+What the program prints with `kprintf`, or writes to stdout and stderr,
+appears in LLDB's console (and on `nuondbg.py`'s stderr) each time the
+program stops (nuonstub 20). The stub keeps the last 2 KB; when more came
+between two stops, the console says how many characters were lost.
+
 ## Loading the stub with linkboot
 
 For working on the stub itself: boot `linkboot` (see the README), then load
-the stub into the 64 KB at `0x80740000` (about 13 KB, 5 minutes over the
+the stub into the 64 KB at `0x80740000` (about 31 KB, 12 minutes over the
 tty):
 
 ```sh
@@ -164,6 +191,22 @@ controller port, and the HAL link to the PC with it.
   three while the reads went on, and its `iso_read` still reported no
   error; with them off it loaded (one boot so far). `detach` turns them back
   on, so that the next debugger can stop the program.
+- **Program output** (nuonstub 20). The stub points two entries of the
+  BIOS's jump table at itself: `kprintf` (`0x80000488`, an `rts` that
+  returns -1 on the N501) and `_FileWrite` (`0x800001b0`). Its own
+  `kprintf` formats into a 2 KB ring (no 64-bit division; `%e` and `%g`
+  print as `%f`); its `_FileWrite` copies what goes to 1 and 2 into the
+  ring and calls the BIOS's. A player's BIOS has no console and fails
+  those writes (EBADF or EIO), after which the C library marks the stream
+  bad and writes nothing more to it, so the stub reports them written.
+  `nuondbg.py` takes the ring with the `k` command at each stop and sends
+  it to LLDB as `O` packets. The entries the stub writes are `jmp X,nop`,
+  which a later stub (after `swap`) recognizes and replaces.
+- **The memory map.** `nuondbg.py` refuses reads, writes and breakpoints
+  outside the regions it reports to LLDB (MPE windows, SDRAM, main memory,
+  the ROM). LLDB unwinding the threads of MPEs 1 and 2 at a stop in Doom
+  read where their `r30` pointed, `0x10000`: the stub's load from there
+  never finished, and MPE3 stopped with it.
 - **Stepping.** The PC decodes the packet at the pc with `llvm-mc`, plants
   temporary traps on every way out of it (both delay slots of a branch),
   resumes, and removes them at the stop.
@@ -232,6 +275,9 @@ controller port, and the HAL link to the PC with it.
   not diagnose this yet.
 - `push r0,cc,rzi1,rz` stores the four words in operand order: after a
   further `push v1`, the pushed `rzi1` is at `sp+24`.
+- **A load from an address with nothing behind it hangs MPE3** (`0x10000`
+  on the N501): no exception, the load never finishes. The player goes on
+  polling the controllers, but the stub is gone until a power cycle.
 - A store to `intsrc` takes effect a packet late: the packet after
   `st_s #1,intsrc` runs, and the interrupt arrives with `rzi1` at the one
   after that.
@@ -296,16 +342,12 @@ controller port, and the HAL link to the PC with it.
   `rti (rzi1)` before any `rts` (it looks at the next 1 KB). The program's
   callbacks that the BIOS runs from its interrupt end with `rts` like any
   function, so they are not caught: keep breakpoints out of them.
-- **Stops while other MPEs are busy.** On the N501, a stop in the middle
-  of Doom's play (at `P_DamageMobj`, with its blitters on MPEs 1 and 2
-  halted by all-stop) and a stop while its CD library had MPE 1 were fine
-  until the next `continue`, or the stop after it: then the stub stopped
-  answering, and the player needed a power cycle (the BIOS went on
-  polling the controllers). Stops at Doom's title screen, with
-  the blitters idle, resumed fine. Halting an MPE in the middle of its
-  DMA is the suspect; not running all-stop for MPEs without breakpoints
-  would test it. Until then, make a stop in the middle of a game's play
-  the last of the session.
+- **Writes are slow.** `monitor write` moves about 4 KB/s, a quarter of
+  what the link carries: 512-byte messages, four in flight.
+- **Stops while Doom's CD library works the drive.** A stop while it had
+  MPE 1 reading the disc hung the stub once (before the memory map
+  checks, so maybe the same cause). Writing the WAD file over the link
+  avoids the CD phase.
 - **`mgcc`'s debugging information** says where a variable is for its
   whole block. At a function's first line the arguments may not be in
   their registers yet (`mgcc` schedules the copies after it: `next`
