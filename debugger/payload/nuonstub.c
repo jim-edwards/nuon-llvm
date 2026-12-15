@@ -50,6 +50,10 @@
  *   k             -> k lost text           the program's kprintf, stdout and stderr since
  *                                          the last k (up to 508 bytes; lost: 32 bits,
  *                                          what a full buffer dropped)
+ *   b addr size   -> b size                keep that output in memory the PC sets aside
+ *                                          (size a power of two from 2048), or in the
+ *                                          stub's own 2 KB again (size 0); what is kept
+ *                                          so far goes
  *
  * Registers, as 32-bit words: r0-r31, pc, cc, rc0, rc1, rx, ry, ru, rv,
  * rz, rzi1, rzi2, xyctl, uvctl, xyrange, uvrange, acshift, svshift (the
@@ -66,7 +70,7 @@
 #include "hallink.h"
 #include "monitor.h"
 
-#define STUB_VERSION "nuonstub 21"
+#define STUB_VERSION "nuonstub 22"
 #define NREGS   49
 #define REG_PC  32
 #define MAX_MSG 600     /* longest message from the PC */
@@ -386,6 +390,10 @@ __asm__(
 "	nop\n"
 "	add	#4,r1\n"
 "	st_s	r2,(r1)\n"
+/* The stub's C code multiplies with >>acshift, and both compilers count on
+   it being 0; the program may have stopped where it is not (__mulsf3 sets
+   it to 16 for one product). */
+"	st_s	#0,acshift\n"
 "`nocr:\n"
 "	ld_s	excepsrc,r2\n"
 "	nop\n"
@@ -653,8 +661,10 @@ static void send_msg(int cmd, const void *data, int n)
  * run in the program, on its stack, and a break-in never stops the
  * program in the stub's code, so the PC never finds a line half written.
  */
-#define KLOG_SIZE 2048          /* a power of two */
-static char klog[KLOG_SIZE];
+#define KLOG_SIZE 2048          /* the stub's own; b sets a larger one */
+static char klog_own[KLOG_SIZE];
+static char *klog = klog_own;
+static unsigned long klog_size = KLOG_SIZE;     /* a power of two */
 static unsigned long klog_in, klog_out, klog_lost;
 
 #define JT_KPRINTF      ((volatile unsigned char *)0x80000488)
@@ -668,11 +678,11 @@ extern const unsigned char stub_kprintf_patch[8], stub_filewrite_patch[8];
 
 static __attribute__((noinline)) void klog_putc(int c)
 {
-    if (klog_in - klog_out == KLOG_SIZE) {      /* full: the oldest goes */
+    if (klog_in - klog_out == klog_size) {      /* full: the oldest goes */
         klog_out++;
         klog_lost++;
     }
-    klog[klog_in++ & (KLOG_SIZE - 1)] = (char)c;
+    klog[klog_in++ & (klog_size - 1)] = (char)c;
 }
 
 #define F_LEFT  1
@@ -1516,9 +1526,23 @@ static void command(int cmd, const unsigned char *p, int n)
         put32(reply, klog_lost);
         klog_lost = 0;
         for (i = 0; i < (int)len; i++)
-            reply[4 + i] = (unsigned char)klog[(klog_out + i) & (KLOG_SIZE - 1)];
+            reply[4 + i] = (unsigned char)klog[(klog_out + i) & (klog_size - 1)];
         klog_out += len;
         send_msg('k', reply, 4 + (int)len);
+        break;
+    case 'b':
+        /* where the program's output is kept */
+        len = n >= 8 ? get32(p + 4) : 0;
+        if (len >= KLOG_SIZE && !(len & (len - 1))) {
+            klog = (char *)get32(p);
+            klog_size = len;
+        } else {
+            klog = klog_own;
+            klog_size = KLOG_SIZE;
+        }
+        klog_in = klog_out = klog_lost = 0;
+        put32(reply, klog_size);
+        send_msg('b', reply, 4);
         break;
     case 'K':
         /* break-in while the program runs: on (1) or off (0) */

@@ -97,6 +97,33 @@ What the program prints with `kprintf`, or writes to stdout and stderr,
 appears in LLDB's console (and on `nuondbg.py`'s stderr) each time the
 program stops (nuonstub 20). The stub keeps the last 2 KB; when more came
 between two stops, the console says how many characters were lost.
+(`nuondbg.py run`, below, has it keep 64 KB.)
+
+## Running programs on the player
+
+`nuondbg.py run` is for tests: it loads a program, runs it, prints what it
+printed and leaves it stopped, the stub answering for the next one.
+
+```sh
+python3 host/nuondbg.py run prog.elf                        # until main returns
+python3 host/nuondbg.py run prog.elf --stop-after 150 --dump _record:1024:rec.bin
+```
+
+On the player, a program that returns from `main` ends in the BIOS's exit,
+which starts the player again (back to the disc's warning screen), so `run`
+stops it at `main`'s return address instead: a breakpoint at `_main` reads
+`rz` there. It also stops at a halt or a fault (exit status 1), after
+`--timeout` seconds (2), or, for a program that never ends, after
+`--stop-after` seconds (0); `--dump` then saves memory at a symbol or an
+address. The program's output goes in 64 KB under the stub (nuonstub 22,
+the `b` command; the program's heap is capped below it), as the stub's own
+2 KB would lose some: a program that prints in a loop is inside the stub's
+`kprintf` most of the time, where neither a break-in nor a loop trap can
+stop it to collect the output. `--no-break-in` runs it without the link
+reads of break-in.
+
+`utils/nuon-run-tests.py --player` runs nuon-llvm's test programs this way,
+and `bench/cctest` runs with `--stop-after` and `--dump _record:...`.
 
 ## Sessions without anyone at the player
 
@@ -237,6 +264,12 @@ controller port, and the HAL link to the PC with it.
   `nuondbg.py` takes the ring with the `k` command at each stop and sends
   it to LLDB as `O` packets. The entries the stub writes are `jmp X,nop`,
   which a later stub (after `swap`) recognizes and replaces.
+- **acshift** (nuonstub 22). Code from both compilers multiplies with
+  `>>acshift` and counts on it being 0, the stub's C code included; the
+  SDK's `__mulsf3` sets it to 16 for one product. The stub saves the
+  program's `acshift` with its other registers and clears it before its own
+  code runs, so a stop inside `__mulsf3` does not throw off the stub's
+  arithmetic.
 - **The memory map.** `nuondbg.py` refuses reads, writes and breakpoints
   outside the regions it reports to LLDB (MPE windows, SDRAM, main memory,
   the ROM). LLDB unwinding the threads of MPEs 1 and 2 at a stop in Doom

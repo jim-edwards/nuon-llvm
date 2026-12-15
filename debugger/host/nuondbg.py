@@ -5,6 +5,8 @@
     python3 host/nuondbg.py regs
     python3 host/nuondbg.py read ADDR LEN
     python3 host/nuondbg.py serve [--disc [--update NEWER.elf]] [--load PROGRAM.elf] [--listen 5555]
+    python3 host/nuondbg.py run PROGRAM.elf [--timeout S | --stop-after S]
+                            [--dump SYMBOL|ADDR:LEN:FILE ...]
     python3 host/nuondbg.py swap NEW-STUB.elf
     python3 host/nuondbg.py reboot [--no-start]
     python3 host/nuondbg.py start
@@ -26,6 +28,16 @@ start presses A (the adapter taps it) until the monitor answers: from the
 warning screen after a reboot or a power cycle. So a session can end, and
 the next one start with a clean player, without anyone at the power
 button.
+
+`run` loads a program, runs it until main returns (it stops there: on
+the player the exit that follows would start the player again), it halts
+or faults, and prints what it printed; for tests on the player.
+--stop-after stops it after so many seconds instead (a program that never
+ends), --dump then saves memory, at a symbol of the program or an address,
+to a file. The output is kept in 64 KB under the stub (nuonstub 22; the
+program's heap stops below it), else only the last 2 KB. The exit status is 0 when the program halted (or was stopped by
+--stop-after), 1 when it faulted and 2 when it ran out of time. The
+program is left stopped, the stub answering.
 
 `serve` is a GDB remote serial protocol server for LLDB from nuon-llvm:
 
@@ -359,6 +371,12 @@ class Stub:
         for i in range(0, len(words), 128):
             chunk = words[i:i + 128]
             self.call("O", bytes([n, 1]) + struct.pack(">I%dI" % len(chunk), addr + 4 * i, *chunk))
+
+    def output_buffer(self, addr, size):
+        """Where the program's output is kept: size bytes at addr, a power
+        of two from 2048, or the stub's own 2 KB again (size 0)
+        (nuonstub 22)."""
+        return struct.unpack(">I", self.call("b", struct.pack(">II", addr, size)))[0]
 
     def interrupt(self):
         """Asks nuonstub 3 to stop the running program: any bytes do, and
@@ -1335,13 +1353,111 @@ def elf_segments(path):
     return segs, entry
 
 
-def load(target, path, sp):
+def elf_symbols(path):
+    """The ELF file's symbols: name -> value."""
+    with open(path, "rb") as f:
+        elf = f.read()
+    shoff, = struct.unpack_from(">I", elf, 32)
+    shentsize, shnum = struct.unpack_from(">HH", elf, 46)
+    sections = [struct.unpack_from(">IIIIIIIIII", elf, shoff + i * shentsize) for i in range(shnum)]
+    syms = {}
+    for _name, sh_type, _f, _a, off, size, link, _i, _al, entsize in sections:
+        if sh_type != 2 or not entsize:      # SHT_SYMTAB
+            continue
+        stroff = sections[link][4]
+        for k in range(off, off + size, entsize):
+            name, value = struct.unpack_from(">II", elf, k)
+            end = elf.index(b"\0", stroff + name)
+            syms.setdefault(elf[stroff + name:end].decode("latin-1"), value)
+    return syms
+
+
+# run keeps the program's output in this much memory under the stub
+# (nuonstub 22): the stub's own 2 KB would lose some between stops.
+OUTPUT_BUFFER = 0x10000
+
+
+def run_program(target, args):
+    """run: the program until it halts, faults or runs out of time."""
+    syms = elf_symbols(args.program)
+    dumps = []
+    for spec in args.dump:
+        where, length, path = spec.rsplit(":", 2)
+        addr = syms.get(where, syms.get("_" + where))
+        dumps.append((int(where, 16) if addr is None else addr, int(length, 0), path))
+    big = target.stub.number >= 22
+    load(target, args.program, 0, OUTPUT_BUFFER if big else 0)
+    if big:
+        target.stub.output_buffer(target.stub.base() - OUTPUT_BUFFER, OUTPUT_BUFFER)
+    else:
+        print("nuondbg: %s keeps only the last 2 KB of the program's output (nuonstub 22: 64 KB)"
+              % target.stub.version(), file=sys.stderr)
+    target.stub.break_in(not args.no_break_in)
+    # On the player, returning from main ends in the BIOS's exit, which
+    # starts the player again: stop at main's return address instead.
+    main = syms.get("_main")
+    if main is not None:
+        target.insert(main)
+    returned = None
+    out = sys.stdout.buffer
+    limit = args.stop_after or args.timeout
+    end = time.time() + limit
+    status = None
+    while status is None:
+        while target.covering(target.regs[REG_PC]):
+            target.step()
+        target.resume()
+        if not target.wait(max(0.0, end - time.time())):
+            if args.no_break_in:
+                raise SystemExit("nuondbg: out of time, and with break-in off nothing can stop it")
+            target.stub.interrupt()
+            if not target.wait(5.0):
+                raise SystemExit("nuondbg: the program did not stop")
+            status = 0 if args.stop_after else 2
+        text, lost = target.stub.output()
+        if lost:
+            out.write(b"[nuondbg: %d characters of the program's output lost]\n" % lost)
+        out.write(text)
+        out.flush()
+        if status is not None:
+            break
+        pc = target.regs[REG_PC]
+        if target.signal == 5 and pc == main:
+            target.remove(main)
+            returned = target.regs[REG_RZ]
+            target.insert(returned)
+            continue
+        if target.signal == 5 and pc == returned:
+            status = 0
+            break
+        if target.signal == 5:
+            continue
+        # a halt, or a fault
+        status = 0 if target.signal == 6 else 1
+    for addr in list(target.breakpoints):
+        target.remove(addr)
+    why = {0: "halted", 1: "stopped by a fault", 2: "ran out of time"}[status]
+    if returned is not None and target.regs[REG_PC] == returned:
+        why = "main returned %d" % (target.regs[0] - (1 << 32) * (target.regs[0] >> 31))
+    if args.stop_after and status == 0:
+        why = "stopped after %g s" % args.stop_after
+    print("nuondbg: %s, pc %08x, signal %d, excepsrc %08x" % (
+        why, target.regs[REG_PC], target.signal, target.excep), file=sys.stderr)
+    for addr, length, path in dumps:
+        with open(path, "wb") as f:
+            f.write(target.read(addr, length))
+    return status
+
+
+def load(target, path, sp, reserve=0):
+    """Loads the program; reserve bytes under the stub are kept from it
+    (its heap stops below them)."""
     segs, entry = elf_segments(path)
-    lo = target.stub.base()
+    lo = target.stub.base() - reserve
     for addr, data, memsz in segs:
-        if addr < lo + 0x10000 and lo < addr + memsz:
+        if addr < lo + reserve + 0x10000 and lo < addr + memsz:
             raise SystemExit("%s: %08x-%08x overlaps the stub at %08x-%08x" % (
-                path, addr, addr + memsz, lo, lo + 0x10000))
+                path, addr, addr + memsz, lo, lo + reserve + 0x10000))
     start = time.time()
     total = 0
     for addr, data, memsz in segs:
@@ -1408,13 +1524,13 @@ def cap_heap(target, segs, lo):
             i = data.find(pair, i + 1)
         if i >= 0:
             target.write(addr + i, struct.pack(">I", lo))
-            print("nuondbg: the program's heap stops at the stub, %08x" % lo, file=sys.stderr)
+            print("nuondbg: the program's heap stops at %08x" % lo, file=sys.stderr)
             return
     for addr, data, _ in segs:
         at = old_heap_max(data, addr)
         if at is not None and cap_old_heap(target, lo, at):
             return
-    print("nuondbg: the program's heap limit was not found; it may run over the stub at %08x" % lo,
+    print("nuondbg: the program's heap limit was not found; it may run over %08x" % lo,
           file=sys.stderr)
 
 
@@ -1632,6 +1748,15 @@ def main():
     sub.add_parser("start", help="press A at the warning screen until the monitor answers")
     p = sub.add_parser("press", help="the adapter taps a button of its gamepad")
     p.add_argument("button", choices=sorted(BUTTONS))
+    p = sub.add_parser("run", help="run a program until it stops, printing its output")
+    p.add_argument("program", help="an ELF program")
+    p.add_argument("--timeout", type=float, default=120, help="seconds before giving up (default 120)")
+    p.add_argument("--stop-after", type=float, help="stop it after this many seconds")
+    p.add_argument("--no-break-in", action="store_true",
+                   help="no link reads while it runs (as break-in off): only main returning, "
+                   "a halt or a fault stops it")
+    p.add_argument("--dump", action="append", default=[], metavar="WHERE:LEN:FILE",
+                   help="then save LEN bytes at a symbol or (hex) address to FILE")
     p = sub.add_parser("serve")
     p.add_argument("--load", help="an ELF program to load first")
     p.add_argument("--disc", action="store_true",
@@ -1686,6 +1811,8 @@ def main():
         raise SystemExit("nuonstub 1 has no loop traps: load a newer stub, or give --trap intsrc")
     target = Target(stub, Disassembler(find_llvm_mc(args.llvm_mc)), args.trap)
     target.refresh()
+    if args.cmd == "run":
+        return run_program(target, args)
     if args.load:
         load(target, args.load, int(args.sp, 16) if args.sp else 0)
     elif args.disc:
