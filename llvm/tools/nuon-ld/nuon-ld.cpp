@@ -41,6 +41,15 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/BinaryFormat/ELF.h"
+#include "llvm/MC/MCContext.h"
+#include "llvm/MC/MCDisassembler/MCDisassembler.h"
+#include "llvm/MC/MCInst.h"
+#include "llvm/MC/MCInstrInfo.h"
+#include "llvm/MC/MCRegisterInfo.h"
+#include "llvm/MC/MCSubtargetInfo.h"
+#include "llvm/MC/MCAsmInfo.h"
+#include "llvm/MC/MCTargetOptions.h"
+#include "llvm/MC/TargetRegistry.h"
 #include "llvm/Object/Archive.h"
 #include "llvm/Object/ELFObjectFile.h"
 #include "llvm/Object/ObjectFile.h"
@@ -55,9 +64,14 @@
 #include "llvm/Support/StringSaver.h"
 #include "llvm/Support/WithColor.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/TargetParser/Triple.h"
 
 using namespace llvm;
 using namespace llvm::object;
+
+extern "C" void LLVMInitializeNUONTargetInfo();
+extern "C" void LLVMInitializeNUONTargetMC();
+extern "C" void LLVMInitializeNUONDisassembler();
 
 namespace {
 
@@ -84,6 +98,7 @@ struct Options {
   bool ELFOutput = false;
   bool Verbose = false;
   bool SaveTemps = false;
+  bool CacheCheck = true;
   std::string MapFile;
   // ld.lld's: the order to place functions in, one symbol per line, for
   // objects compiled with -ffunction-sections.
@@ -182,6 +197,8 @@ void usage() {
             "  --symbol-ordering-file=FILE\n"
             "                      Place functions in this order (one symbol a line;\n"
             "                      objects compiled with -ffunction-sections)\n"
+            "  --no-warn-cache-lines\n"
+            "                      Don't check for packets that cross cache lines\n"
             "  -v                  Show the commands run\n";
 }
 
@@ -233,6 +250,8 @@ Options parseArgs(ArrayRef<const char *> Args) {
       O.Verbose = true;
     } else if (A == "--save-temps") {
       O.SaveTemps = true;
+    } else if (A == "--no-warn-cache-lines") {
+      O.CacheCheck = false;
     } else if (auto V = Value("--symbol-ordering-file=")) {
       O.SymbolOrdering = V->str();
     } else if (A.starts_with("-b") &&
@@ -281,6 +300,7 @@ private:
   bool updateSizes(StringRef Path, std::vector<Section> &Sections);
   void assignAddresses(std::vector<Section> &Sections);
   std::string writeScript(ArrayRef<Section> Sections);
+  void checkCacheLines(StringRef Path);
 };
 
 std::string Linker::findTool(StringRef Name) {
@@ -742,6 +762,158 @@ std::string Linker::writeScript(ArrayRef<Section> Sections) {
   return Path;
 }
 
+// Code in main memory runs through the instruction cache, and a packet that
+// crosses a 32-byte cache line does not run right there (emulators don't
+// mind). nuon-llvm's assembler and llama -c pad packets so they don't;
+// llama without -c does not, which is right for code that is copied to an
+// MPE's local memory to run, as the SDK's 3D libraries do, and wrong for
+// code that runs in place: the SDK's fixed __mulsf3 was such a case. So a
+// packet that crosses a line is reported in a function that code in main
+// memory calls: directly, or through a register it loaded the address into
+// (code only copied elsewhere, and data, are referred to by address only).
+void Linker::checkCacheLines(StringRef Path) {
+  constexpr uint64_t Line = 32, Lo = 0x40000000, Hi = 0x90000000;
+  auto Buf = MemoryBuffer::getFile(Path);
+  if (!Buf)
+    return;
+  auto Obj = ObjectFile::createObjectFile((*Buf)->getMemBufferRef());
+  if (!Obj)
+    return consumeError(Obj.takeError());
+  auto *ELF = dyn_cast<ELF32BEObjectFile>(Obj->get());
+  if (!ELF)
+    return;
+
+  LLVMInitializeNUONTargetInfo();
+  LLVMInitializeNUONTargetMC();
+  LLVMInitializeNUONDisassembler();
+  Triple TT("nuon");
+  std::string Err;
+  const Target *T = TargetRegistry::lookupTarget(TT, Err);
+  if (!T)
+    return;
+  std::unique_ptr<MCRegisterInfo> MRI(T->createMCRegInfo(TT));
+  MCTargetOptions MCOpts;
+  std::unique_ptr<MCAsmInfo> MAI(T->createMCAsmInfo(*MRI, TT, MCOpts));
+  std::unique_ptr<MCSubtargetInfo> STI(T->createMCSubtargetInfo(TT, "", ""));
+  std::unique_ptr<MCInstrInfo> MII(T->createMCInstrInfo());
+  if (!MRI || !MAI || !STI || !MII)
+    return;
+  MCContext Ctx(TT, *MAI, *MRI, *STI);
+  std::unique_ptr<MCDisassembler> Dis(T->createMCDisassembler(*STI, Ctx));
+  if (!Dis)
+    return;
+
+  // The code in main memory, and the functions in it: global symbols and
+  // ones typed as functions (VM Labs COFF has no types, and its local
+  // labels are branch targets inside functions).
+  struct Code {
+    uint64_t Addr;
+    ArrayRef<uint8_t> Bytes;
+  };
+  std::vector<Code> Codes;
+  for (const SectionRef &S : ELF->sections()) {
+    uint64_t A = S.getAddress();
+    if (!S.isText() || S.isBSS() || A < Lo || A >= Hi)
+      continue;
+    if (Expected<StringRef> C = S.getContents())
+      Codes.push_back({A, arrayRefFromStringRef(*C)});
+    else
+      consumeError(C.takeError());
+  }
+  std::map<uint64_t, std::string> Funcs;
+  for (const ELFSymbolRef &Sym : ELF->symbols()) {
+    Expected<uint64_t> A = Sym.getAddress();
+    Expected<StringRef> Name = Sym.getName();
+    if (!A || !Name || Name->empty()) {
+      if (!A)
+        consumeError(A.takeError());
+      if (!Name)
+        consumeError(Name.takeError());
+      continue;
+    }
+    uint8_t Type = Sym.getELFType();
+    if ((Type == ELF::STT_FUNC || (Type == ELF::STT_NOTYPE &&
+                                   Sym.getBinding() != ELF::STB_LOCAL)) &&
+        llvm::any_of(Codes, [&](const Code &C) {
+          return *A >= C.Addr && *A < C.Addr + C.Bytes.size();
+        }))
+      Funcs.emplace(*A, Name->str());
+  }
+  auto FuncOf = [&](uint64_t A) -> uint64_t {
+    auto It = Funcs.upper_bound(A);
+    return It == Funcs.begin() ? 0 : std::prev(It)->first;
+  };
+
+  // Each function's packets that cross a line, and the functions others
+  // call. Per function, the addresses of functions it loads into each
+  // register, and the registers it calls or jumps through.
+  std::map<uint64_t, std::vector<uint64_t>> Crossing;
+  std::set<uint64_t> Used;
+  std::map<uint64_t, std::map<unsigned, std::set<uint64_t>>> Loads;
+  std::map<uint64_t, std::set<unsigned>> Through;
+  for (const Code &C : Codes) {
+    for (uint64_t Off = 0; Off < C.Bytes.size();) {
+      MCInst Packet;
+      uint64_t Size = 0;
+      uint64_t A = C.Addr + Off;
+      if (Dis->getInstruction(Packet, Size, C.Bytes.slice(Off), A, nulls()) !=
+          MCDisassembler::Success) {
+        Off += 2;
+        continue;
+      }
+      if (A % Line + Size > Line)
+        Crossing[FuncOf(A)].push_back(A);
+      uint64_t F = FuncOf(A);
+      for (const MCOperand &Op : Packet) {
+        if (!Op.isInst())
+          continue;
+        const MCInst &I = *Op.getInst();
+        const MCInstrDesc &D = MII->get(I.getOpcode());
+        bool Jump = D.isCall() || D.isIndirectBranch() || D.isBranch();
+        std::optional<unsigned> Reg;
+        std::optional<uint64_t> Target;
+        for (const MCOperand &Sub : I) {
+          if (Sub.isReg() && !Reg)
+            Reg = Sub.getReg();
+          if (Sub.isImm() && Funcs.count(uint32_t(Sub.getImm())) &&
+              uint32_t(Sub.getImm()) != F)
+            Target = uint32_t(Sub.getImm());
+        }
+        if (Jump && Target)
+          Used.insert(*Target);
+        else if (Jump && Reg)
+          Through[F].insert(*Reg);
+        else if (Target && Reg)
+          Loads[F][*Reg].insert(*Target);
+      }
+      Off += Size;
+    }
+  }
+  for (const auto &[F, Regs] : Through)
+    for (unsigned R : Regs)
+      Used.insert(Loads[F][R].begin(), Loads[F][R].end());
+  if (Expected<uint64_t> E = ELF->getStartAddress())
+    Used.insert(FuncOf(*E));
+
+  unsigned Reported = 0;
+  for (const auto &[F, Packets] : Crossing) {
+    if (!Used.count(F))
+      continue;
+    if (++Reported > 10)
+      continue;
+    bool One = Packets.size() == 1;
+    warn(Twine(Packets.size()) + (One ? " packet" : " packets") + " in " +
+         (Funcs.count(F) ? Funcs[F] : std::string("?")) + " (at 0x" +
+         utohexstr(Packets.front()) + ")" + (One ? " crosses" : " cross") +
+         " a 32-byte cache line: a NUON runs " + (One ? "it" : "them") +
+         " wrongly from main memory (was it assembled with llama without "
+         "-c?)");
+  }
+  if (Reported > 10)
+    warn(Twine(Reported - 10) + " more functions with packets that cross "
+                                 "cache lines");
+}
+
 int Linker::run() {
   if (std::error_code EC =
           sys::fs::createUniqueDirectory("nuon-ld", TempDir))
@@ -800,6 +972,8 @@ int Linker::run() {
       if (Round == 2)
         fatal("section sizes did not settle");
     }
+    if (Opts.CacheCheck)
+      checkCacheLines(ELFOut);
   }
 
   if (Convert) {

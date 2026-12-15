@@ -363,6 +363,18 @@ addresses and links again with a linker script that places every section and
 defines the symbols. COFF inputs are converted with `nuon-cof2elf` first, and
 the output with `nuon-elf2cof`.
 
+Then it looks for packets that cross a 32-byte cache line in code in main
+memory (below the BIOS at $80760000). A NUON runs code there through its
+instruction cache and runs such packets wrongly, though emulators run them;
+our assembler and `llama -c` pad packets so they don't cross, and `llama`
+without `-c` does not. That is right for code that is copied to an MPE's local
+memory before it runs (the SDK's 3D libraries are built that way) and wrong
+for code that runs in place, so the warning comes only for a function that
+code in main memory calls, directly or through a register it loaded the
+address into (`jsr (r28)`): an overlay is only referred to by its address,
+for the copy, and so is data. It found the SDK's fixed `__mulsf3`, which was
+assembled without `-c`. `--no-warn-cache-lines` turns it off.
+
 ## The compiler
 
 `clang --target=nuon` compiles C and C++. For C the goal is to be a drop-in
