@@ -13,8 +13,12 @@ The ABI test is built from two files, abi_callee.c and abi_caller.c. Both
 are compiled by each compiler and linked in all four combinations, so calls
 cross between code from the two compilers.
 
-usage: nuon-run-tests.py --tools DIR --nuance-cli PATH [--mgcc] [--keep DIR]
-                         [test ...]
+With --player, the tests run on a real NUON player instead, through the
+debugger (debugger/host/nuondbg.py run, which needs a player at the debug
+monitor with nuonstub 22): the programs are linked as ELF files for it.
+
+usage: nuon-run-tests.py --tools DIR (--nuance-cli PATH | --player) [--mgcc]
+                         [--keep DIR] [test ...]
 """
 import argparse
 import os
@@ -22,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(ROOT, "test", "run")
@@ -56,16 +61,48 @@ def nuance(cli, cof, out):
         return f.read()
 
 
+NUONDBG = os.path.join(ROOT, "debugger", "host", "nuondbg.py")
+
+
+def player(tools, cof, out):
+    """Runs a program on the player until main returns and returns what it
+    printed."""
+    elf = out + ".elf"
+    run([os.path.join(tools, "nuon-cof2elf"), cof, "-o", elf])
+    txt, log = out + ".txt", out + ".log"
+    env = dict(os.environ, PATH=tools + os.pathsep + os.environ.get("PATH", ""))
+    # The link can drop a message now and then: try again once when the
+    # stub stopped answering.
+    for attempt in range(2):
+        with open(txt, "wb") as f, open(log, "wb") as e:
+            r = subprocess.run([sys.executable, NUONDBG, "run", elf, "--timeout", "120"],
+                               stdin=subprocess.DEVNULL, stdout=f, stderr=e, env=env)
+        with open(log, errors="replace") as e:
+            if not r.returncode or "no answer from nuonstub" not in e.read():
+                break
+        time.sleep(5)
+    if r.returncode:
+        with open(log, errors="replace") as e:
+            raise RuntimeError("the program did not finish on the player:\n" +
+                               e.read())
+    with open(txt, errors="replace") as f:
+        return f.read()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--tools", required=True, help="directory with clang")
-    ap.add_argument("--nuance-cli", required=True)
+    ap.add_argument("--nuance-cli")
+    ap.add_argument("--player", action="store_true",
+                    help="run on a NUON player through the debugger")
     ap.add_argument("--mgcc", action="store_true",
                     help="also build with mgcc ($VMLABS must be set)")
     ap.add_argument("--opt", default="-O2")
     ap.add_argument("--keep", help="keep the build files in this directory")
     ap.add_argument("tests", nargs="*")
     args = ap.parse_args()
+    if not args.nuance_cli and not args.player:
+        ap.error("give --nuance-cli or --player")
 
     clang = os.path.join(os.path.abspath(args.tools), "clang")
     work = args.keep or tempfile.mkdtemp(prefix="nuon-run-")
@@ -115,7 +152,10 @@ def main():
                 builds.append((c, out))
         for what, cof in builds:
             try:
-                got = nuance(args.nuance_cli, cof, cof)
+                if args.player:
+                    got = player(os.path.abspath(args.tools), cof, cof)
+                else:
+                    got = nuance(args.nuance_cli, cof, cof)
             except RuntimeError as e:
                 got = str(e)
             if got == expected:

@@ -365,6 +365,10 @@ compilers too):
 python3 utils/nuon-run-tests.py --tools build/llvm/bin --nuance-cli path/to/nuance-cli --mgcc
 ```
 
+`--player` runs them on a real NUON player instead, through the debugger
+(`debugger/host/nuondbg.py run`, with the player at the debug monitor and
+nuonstub 22): the expected output is what the player prints too.
+
 Every push is built and tested on Linux and Windows. The workflow's artifacts
 contain the tools and the runtime libraries.
 
